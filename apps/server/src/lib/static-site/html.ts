@@ -14,6 +14,18 @@ type Attributes = Record<string, string | number | boolean | null | undefined>;
 
 const voidTags = new Set(['br', 'hr', 'img', 'input', 'col', 'meta', 'link']);
 
+/** Only the start of an element, for one that is written piece by piece. */
+export const openTag = (name: string, attributes: Attributes = {}): string => {
+  const written = Object.entries(attributes)
+    .filter(([, value]) => value !== null && value !== undefined)
+    .filter(([, value]) => value !== false && value !== '')
+    .map(([key, value]) =>
+      value === true ? ` ${key}` : ` ${key}="${escapeHtml(value)}"`
+    )
+    .join('');
+  return `<${name}${written}>`;
+};
+
 /**
  * Writes one element. Attribute values are escaped here. The children are HTML
  * already, so text goes through `escapeHtml` first.
@@ -23,16 +35,8 @@ export const tag = (
   attributes: Attributes = {},
   ...children: string[]
 ): string => {
-  const written = Object.entries(attributes)
-    .filter(([, value]) => value !== null && value !== undefined)
-    .filter(([, value]) => value !== false && value !== '')
-    .map(([key, value]) =>
-      value === true ? ` ${key}` : ` ${key}="${escapeHtml(value)}"`
-    )
-    .join('');
-  return voidTags.has(name)
-    ? `<${name}${written}>`
-    : `<${name}${written}>${children.join('')}</${name}>`;
+  const start = openTag(name, attributes);
+  return voidTags.has(name) ? start : `${start}${children.join('')}</${name}>`;
 };
 
 export const classes = (

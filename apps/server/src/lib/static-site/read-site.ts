@@ -18,6 +18,7 @@ import {
   type SelectedDatabase,
   type SiteView,
 } from '@colanode/server/lib/static-site/select-views';
+import { createTurns, inTurns } from '@colanode/server/lib/static-site/turns';
 import {
   storedFileColumns,
   type StoredFile,
@@ -221,6 +222,7 @@ export const readSite = async (
     unreadableDatabases: 0,
     rootRecord: null,
   };
+  const turns = createTurns();
   const keyOf = (...parts: string[]) => createSiteKey(rootId, ...parts);
   const queue = new Set<SiteEntry>();
   const embeds: { databaseId: string; viewId: string | null }[] = [];
@@ -281,10 +283,11 @@ export const readSite = async (
     });
   };
 
-  const select = (id: string) => {
+  const select = async (id: string) => {
     const entry = site.entries.get(id)!;
     const found = site.databases.get(id)!;
-    found.selected = selectViews({
+    found.selected = await selectViews({
+      turns,
       fields: found.fields,
       views: found.views,
       records: [...found.records.values()],
@@ -299,7 +302,11 @@ export const readSite = async (
         gallery?.cover === 'page-cover' ? recordIds : []
       )
     );
-    for (const recordId of found.selected.records.keys()) {
+    for await (const recordId of inTurns(
+      found.selected.records.keys(),
+      turns
+    )) {
+      signal?.throwIfAborted();
       const node = found.recordNodes.get(recordId)!;
       // Again when the views change, since they decide which cover it needs.
       queue.add(addEntry(node, [...entry.tree, node], id, entry.followed));
@@ -331,7 +338,7 @@ export const readSite = async (
         .orderBy('id', 'asc')
         .limit(RECORD_BATCH)
         .execute();
-      for (const row of rows) {
+      for await (const row of inTurns(rows, turns)) {
         const recordNode = mapNode(row);
         const record = toRecord(recordNode);
         if (
@@ -359,7 +366,7 @@ export const readSite = async (
       selected: { views: [], records: new Map() },
       pageCovers: new Set(),
     });
-    select(entry.id);
+    await select(entry.id);
   };
 
   const visit = async (batch: SiteEntry[]) => {
@@ -491,7 +498,7 @@ export const readSite = async (
       found.views.some(({ id, inline }) => id === viewId && inline)
     ) {
       found.embeddedViewIds.add(viewId);
-      select(databaseId);
+      await select(databaseId);
     }
   }
 

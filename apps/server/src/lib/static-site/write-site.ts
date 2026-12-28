@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 
 import {
@@ -38,6 +38,7 @@ import {
   type SiteFileLink,
   type SiteReferences,
 } from '@colanode/server/lib/static-site/render-document';
+import { createTurns, inTurns } from '@colanode/server/lib/static-site/turns';
 import type { ZipWriter } from '@colanode/server/lib/static-site/zip-writer';
 import {
   staticSiteScript,
@@ -210,7 +211,7 @@ const createRenderer = (site: Site) => {
     databaseId: string,
     path: string,
     viewId: string | null
-  ): string | null => {
+  ): Iterable<string> | null => {
     const found = site.databases.get(databaseId);
     if (!found) return null;
     const references: SiteDatabaseReferences = {
@@ -229,16 +230,41 @@ const createRenderer = (site: Site) => {
         .filter(({ id, inline }) => inline && id !== viewId)
         .map(({ id }) => id)
     );
-    return renderDatabase({
+    const input = {
       views: found.selected.views.filter(({ id }) => !elsewhere.has(id)),
       initialViewId: viewId,
       nameField: found.nameField,
       records: found.records,
       references,
-    });
+    };
+    return { [Symbol.iterator]: () => renderDatabase(input) };
   };
 
-  const references = (path: string): SiteReferences => ({
+  // A table can be far longer than the page around it. Its place is marked, and
+  // it is drawn row by row when the page is written.
+  const mark = randomUUID();
+  const marks = new RegExp(`<!--${mark}:(\\d+)-->`);
+  const placeDatabase = (
+    tables: Iterable<string>[],
+    ...[databaseId, path, viewId]: Parameters<typeof databaseAt>
+  ): string | null => {
+    const table = databaseAt(databaseId, path, viewId);
+    return table && `<!--${mark}:${tables.push(table) - 1}-->`;
+  };
+  /** Can be gone through more than once, and is drawn anew each time. */
+  const fillIn = (html: string, tables: Iterable<string>[]) => ({
+    *[Symbol.iterator]() {
+      // Every second part is the number in a mark.
+      for (const [index, part] of html.split(marks).entries())
+        if (index % 2) yield* tables[Number(part)]!;
+        else yield part;
+    },
+  });
+
+  const references = (
+    path: string,
+    tables: Iterable<string>[]
+  ): SiteReferences => ({
     link: link(path),
     person,
     file: (id) => {
@@ -246,7 +272,7 @@ const createRenderer = (site: Site) => {
       return file ? fileLink(file, path) : null;
     },
     database: (id, viewId) => {
-      const html = databaseAt(id, path, viewId);
+      const html = placeDatabase(tables, id, path, viewId);
       return (
         html &&
         tag(
@@ -324,8 +350,9 @@ const createRenderer = (site: Site) => {
   const renderPage = (
     entry: SiteEntry,
     body: Parameters<typeof renderDocument>[1]
-  ): string => {
-    const refer = references(entry.path);
+  ): Iterable<string> => {
+    const tables: Iterable<string>[] = [];
+    const refer = references(entry.path, tables);
     const placed = new Set(Object.keys(body?.blocks ?? {}));
     // What the text does not place would otherwise have no way in.
     const others = [...entry.children]
@@ -339,14 +366,14 @@ const createRenderer = (site: Site) => {
       entry.kind === 'folder'
         ? [...entry.files].flatMap((id) => refer.file(id) ?? [])
         : [];
-    return renderShell(
+    const html = renderShell(
       entry.path,
       entry.name,
       renderTrail(entry) +
         tag('h1', { class: 'page-title' }, escapeHtml(entry.name)) +
         (entry.kind === 'record' ? renderFields(entry) : '') +
         (entry.kind === 'database'
-          ? (databaseAt(entry.id, entry.path, null) ?? '')
+          ? (placeDatabase(tables, entry.id, entry.path, null) ?? '')
           : '') +
         tag(
           'div',
@@ -368,6 +395,7 @@ const createRenderer = (site: Site) => {
           : ''),
       sidebar.lineOf(entry)
     );
+    return tables.length ? fillIn(html, tables) : [html];
   };
 
   const renderContents = (): string => {
@@ -545,11 +573,32 @@ export const writeSite = async (
   const top = previous ? SITE_UPDATE_ROOT : '';
   const written: Record<string, SiteListFile> = {};
   const renamed: { from: string; to: string }[] = [];
-  const addText = async (path: string, text: string) => {
-    const file = { size: Buffer.byteLength(text), sha256: sha256(text) };
-    written[path] = file;
-    if (previous?.files[path]?.sha256 !== file.sha256)
-      await zip.addText(top + path, text);
+  const turns = createTurns();
+  const addText = async (path: string, text: string | Iterable<string>) => {
+    const pieces = typeof text === 'string' ? [text] : text;
+    const hash = createHash('sha256');
+    let size = 0;
+    const count = (piece: string) => {
+      hash.update(piece);
+      size += Buffer.byteLength(piece);
+      return piece;
+    };
+    if (previous) {
+      // Whether it differs is only known at its end. It is made a second time
+      // then, since a long table is not to be held as a whole.
+      for await (const piece of inTurns(pieces, turns)) count(piece);
+      written[path] = { size, sha256: hash.digest('hex') };
+      if (previous.files[path]?.sha256 !== written[path].sha256)
+        await zip.addText(top + path, pieces);
+      return;
+    }
+    await zip.addText(
+      top + path,
+      (function* () {
+        for (const piece of pieces) yield count(piece);
+      })()
+    );
+    written[path] = { size, sha256: hash.digest('hex') };
   };
 
   for (const [id, { path: from, ...file }] of known) {

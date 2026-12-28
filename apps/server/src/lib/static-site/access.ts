@@ -10,6 +10,7 @@ import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import { mapNode } from '@colanode/server/lib/nodes';
 import { canReadExportTree } from '@colanode/server/lib/page-export';
+import { createTurns, inTurns } from '@colanode/server/lib/static-site/turns';
 
 /** Whoever an export is made for, and what may be in it. */
 export type SiteReader = {
@@ -91,6 +92,7 @@ export const canStillRead = async (
   workspaceId: string,
   { ids, fileIds, parents }: SiteContents
 ): Promise<boolean> => {
+  const turns = createTurns();
   const nodes = new Map<string, Node>();
   const authors = new Map<string, string | null>();
   const known = new Set<string>();
@@ -143,8 +145,9 @@ export const canStillRead = async (
       return false;
     return reader.canRead(tree);
   };
-  for (const id of ids) if (!(await isReadable(treeOf(id)))) return false;
-  for (const id of fileIds) {
+  for await (const id of inTurns(ids, turns))
+    if (!(await isReadable(treeOf(id)))) return false;
+  for await (const id of inTurns(fileIds, turns)) {
     const tree = treeOf(id);
     if (
       !(await isReadable(tree)) ||

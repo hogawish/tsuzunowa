@@ -78,6 +78,11 @@ type ReceivedTraffic = {
 const syncSpace = (access: boolean | string): string | undefined =>
   typeof access === 'string' ? access : undefined;
 
+const isRevision = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  /^[0-9]{1,19}$/.test(value) &&
+  BigInt(value) <= 9223372036854775807n;
+
 const logger = createLogger('server:service:socket-connection');
 
 export class SocketConnection {
@@ -597,9 +602,14 @@ export class SocketConnection {
     if (
       (message.input.type === 'record.activity' ||
         message.input.type === 'document.scoped.updates') &&
-      (typeof cursor !== 'string' ||
-        !/^[0-9]{1,19}$/.test(cursor) ||
-        BigInt(cursor) > 9223372036854775807n)
+      !isRevision(cursor)
+    )
+      return { reason: 'invalid-input' };
+
+    if (
+      message.input.type === 'node.updates' &&
+      message.input.filesAfter !== undefined &&
+      !isRevision(message.input.filesAfter)
     )
       return { reason: 'invalid-input' };
 

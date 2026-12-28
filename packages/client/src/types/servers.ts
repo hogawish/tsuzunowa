@@ -1,5 +1,6 @@
 import {
   ServerAppearance,
+  ServerBrowserStorage,
   ServerIntegrationsConfig,
   ServerNotice,
 } from '@colanode/core';
@@ -13,6 +14,7 @@ export type ServerAccountAttributes = {
 
 export type ServerAttributes = {
   appearance?: ServerAppearance;
+  browserStorage?: ServerBrowserStorage;
   notice?: ServerNotice;
   pathPrefix?: string | null;
   insecure?: boolean;
@@ -25,6 +27,8 @@ export type ServerAttributes = {
   chatEnabled?: boolean;
   /** The server can hand back a node's merged state on request. */
   nodeStates?: boolean;
+  /** A first sync can leave out files, and hand them over on request. */
+  filesOnOpen?: boolean;
 };
 
 export type ServerState = {

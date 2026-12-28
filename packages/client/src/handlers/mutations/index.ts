@@ -15,9 +15,11 @@ import {
   SpaceInvitationAcceptHandler,
 } from './accounts/page-invitation-accept';
 import { ServerAppearanceMutationHandler } from './accounts/server-appearance';
+import { ServerBrowserStorageMutationHandler } from './accounts/server-browser-storage';
 import { ServerNoticeMutationHandler } from './accounts/server-notice';
 import { ServerStorageMutationHandler } from './accounts/server-storage';
 import { WorkspaceCreationGrantMutationHandler } from './accounts/workspace-creation-grant';
+import { BrowserStorageClearMutationHandler } from './apps/browser-storage-clear';
 import { MetadataDeleteMutationHandler } from './apps/metadata-delete';
 import { MetadataUpdateMutationHandler } from './apps/metadata-update';
 import { TabCreateMutationHandler } from './apps/tab-create';
@@ -43,6 +45,8 @@ import { CanvasUpdateMutationHandler } from './nodes/canvas-update';
 import { ContentReviewMutationHandler } from './nodes/content-review';
 import { DatabaseAheadFetchMutationHandler } from './nodes/database-ahead-fetch';
 import { DatabaseOptionsAddMutationHandler } from './nodes/database-options-add';
+import { FileAheadFetchMutationHandler } from './nodes/file-ahead-fetch';
+import { NodeAheadFetchMutationHandler } from './nodes/node-ahead-fetch';
 import { NodeCollaboratorCreateMutationHandler } from './nodes/node-collaborator-create';
 import { NodeCollaboratorDeleteMutationHandler } from './nodes/node-collaborator-delete';
 import { NodeCollaboratorUpdateMutationHandler } from './nodes/node-collaborator-update';
@@ -109,6 +113,8 @@ export const buildMutationHandlerMap = (
     'board.card.reorder': new BoardCardReorderMutationHandler(app),
     'table.order.update': new TableOrderUpdateMutationHandler(app),
     'database.ahead.fetch': new DatabaseAheadFetchMutationHandler(app),
+    'node.ahead.fetch': new NodeAheadFetchMutationHandler(app),
+    'file.ahead.fetch': new FileAheadFetchMutationHandler(app),
     'record.field.set': new RecordFieldSetMutationHandler(app),
     'database.options.add': new DatabaseOptionsAddMutationHandler(app),
     'chat.create': new ChatCreateMutationHandler(app),
@@ -141,6 +147,9 @@ export const buildMutationHandlerMap = (
     'account.verification-settings.change':
       new AccountVerificationMutationHandler(app),
     'server.appearance.change': new ServerAppearanceMutationHandler(app),
+    'server.browser-storage.change': new ServerBrowserStorageMutationHandler(
+      app
+    ),
     'server.notice.change': new ServerNoticeMutationHandler(app),
     'server.storage.change': new ServerStorageMutationHandler(app),
     'agent.key': new AgentKeyMutationHandler(app),
@@ -148,6 +157,7 @@ export const buildMutationHandlerMap = (
     'workspace.space-creation.set': new SpaceCreationMutationHandler(app),
     'document.update': new DocumentUpdateMutationHandler(app),
     'metadata.update': new MetadataUpdateMutationHandler(app),
+    'browser.storage.clear': new BrowserStorageClearMutationHandler(app),
     'metadata.delete': new MetadataDeleteMutationHandler(app),
     'email.password.reset.init': new EmailPasswordResetInitMutationHandler(app),
     'email.password.reset.complete':

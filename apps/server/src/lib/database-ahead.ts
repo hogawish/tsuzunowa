@@ -59,17 +59,19 @@ export const readDatabaseAhead = async (
         .execute();
       const ids = found.slice(0, rows.limit).map((row) => row.id);
       return {
-        nodes: await readNodes(trx, workspace.id, node.root_id, ids),
+        nodes: await readNodesAhead(trx, workspace.id, node.root_id, ids),
         rowCount: ids.length,
         hasMore: found.length > rows.limit,
       };
     });
 
-const readNodes = async (
+/** Whole nodes, in the order asked for, as far as they fit. */
+export const readNodesAhead = async (
   trx: Transaction<DatabaseSchema>,
   workspaceId: string,
   rootId: string,
-  ids: string[]
+  ids: string[],
+  byteLimit = databaseAheadByteLimit
 ): Promise<DatabaseAheadNode[]> => {
   if (ids.length === 0) return [];
   const nodes = await trx
@@ -128,7 +130,7 @@ const readNodes = async (
     if (!node || !data) continue;
     const state = encodeState(mergeUpdates(data));
     bytes += state.length;
-    if (bytes > databaseAheadByteLimit) break;
+    if (bytes > byteLimit) break;
     result.push({
       id,
       rootId,

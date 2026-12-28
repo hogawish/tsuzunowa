@@ -40,8 +40,11 @@ export class WorkspaceFilesCleanJobHandler implements JobHandler<WorkspaceFilesC
       };
     }
 
-    await workspace.files.cleanupFiles();
-    await workspace.synchronizer.trimDocumentCache();
+    const limits = await this.app.storage.getLimits(workspace);
+    await workspace.files.cleanupFiles(limits.files, (fileId) =>
+      this.app.mediator.isFileOpen(input.userId, fileId)
+    );
+    await workspace.synchronizer.trimDocumentCache(limits.text);
     return {
       type: 'success',
     };

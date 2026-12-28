@@ -29,7 +29,10 @@ export const ChannelUpdateDialog = ({
   const workspace = useWorkspace();
   const canEdit = hasNodeRole(role, 'editor');
 
-  const handleSubmit = (values: ChannelFormValues) => {
+  const handleSubmit = (
+    _: ChannelFormValues,
+    edited: Partial<ChannelFormValues>
+  ) => {
     const nodes = workspace.collections.nodes;
     if (!nodes.has(channel.id)) {
       return;
@@ -40,8 +43,7 @@ export const ChannelUpdateDialog = ({
         return;
       }
 
-      draft.name = values.name;
-      draft.avatar = values.avatar;
+      Object.assign(draft, edited);
     });
 
     onOpenChange(false);

@@ -135,6 +135,18 @@ export const appAppearanceRouteMask = createRouteMask({
   },
 });
 
+export const browserStorageRouteMask = createRouteMask({
+  routeTree: routeTree,
+  from: '/workspace/$userId/storage',
+  to: '/$workspaceId/storage',
+  params: (ctx) => {
+    const workspace = collections.workspaces.get(ctx.userId);
+    return {
+      workspaceId: workspace?.workspaceId ?? 'unknown',
+    };
+  },
+});
+
 export const infoRouteMask = createRouteMask({
   routeTree: routeTree,
   from: '/workspace/$userId/info',
@@ -194,5 +206,6 @@ export const routeMasks = [
   serverAdministrationRouteMask,
   accountLogoutRouteMask,
   appAppearanceRouteMask,
+  browserStorageRouteMask,
   infoRouteMask,
 ];

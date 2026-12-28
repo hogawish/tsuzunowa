@@ -9,6 +9,7 @@ import { FilePreview } from '@colanode/ui/components/files/file-preview';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useAwaitsUpload } from '@colanode/ui/hooks/use-awaits-upload';
+import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
 import { canPreviewFile } from '@colanode/ui/lib/files';
 import {
   imageLayoutStyle,
@@ -51,7 +52,25 @@ export const FileBlock = ({
     [workspace.userId, id]
   );
 
-  if (fileGetQuery.isLoading) return <span data-export-file-loading />;
+  const isMissing = !fileGetQuery.isLoading && !fileGetQuery.data;
+  const ahead = useFilesAhead(workspace.userId, 'id', id, isMissing);
+
+  if (
+    fileGetQuery.isLoading ||
+    (isMissing && (ahead === 'asking' || ahead === 'here'))
+  )
+    return <span data-export-file-loading />;
+  if (isMissing && ahead === 'offline')
+    return (
+      <span
+        role="status"
+        data-export-file-unavailable
+        className="text-sm text-muted-foreground"
+      >
+        This file is not on this device yet. It will show once you are
+        connected.
+      </span>
+    );
   if (!fileGetQuery.data || fileGetQuery.data.type !== 'file')
     return <span data-export-file-unavailable />;
 

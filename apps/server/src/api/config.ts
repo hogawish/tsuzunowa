@@ -1,6 +1,11 @@
 import { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 
-import { build, ServerConfig, serverConfigSchema } from '@colanode/core';
+import {
+  browserStoragePolicySchema,
+  build,
+  ServerConfig,
+  serverConfigSchema,
+} from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
 
@@ -14,12 +19,24 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
       },
     },
     handler: async (request) => {
+      const browserStorage = await database
+        .selectFrom('server_browser_storage')
+        .select(['policy', 'version'])
+        .where('id', '=', 1)
+        .executeTakeFirstOrThrow();
+      const policy = browserStoragePolicySchema.safeParse(
+        browserStorage.policy
+      ).data;
       const output: ServerConfig = {
         appearance: await database
           .selectFrom('server_appearance')
           .select(['theme', 'version'])
           .where('id', '=', 1)
           .executeTakeFirstOrThrow(),
+        browserStorage: policy && {
+          ...policy,
+          version: browserStorage.version,
+        },
         notice: await database
           .selectFrom('server_notice')
           .select(['message', 'tone', 'version'])
@@ -37,6 +54,7 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
         chatEnabled: config.chat.enabled,
         cachedNodeAccess: true,
         nodeStates: true,
+        filesOnOpen: true,
         integrations: config.integrations?.bridge
           ? { bridge: { baseUrl: config.integrations.bridge.baseUrl } }
           : undefined,

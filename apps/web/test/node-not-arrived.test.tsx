@@ -2,7 +2,13 @@ import {
   createCollection,
   localOnlyCollectionOptions,
 } from '@tanstack/react-db';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import type { ContextType } from 'react';
 import { expect, it, vi } from 'vitest';
 
@@ -11,6 +17,7 @@ import { generateId, IdType } from '@colanode/core';
 import { NodeErrorContainer } from '@colanode/ui/components/nodes/node-error-container';
 import { NodeProvider } from '@colanode/ui/components/nodes/node-provider';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
+import { useNodeAhead } from '@colanode/ui/hooks/use-node-ahead';
 
 const { useRootsSyncing } = vi.hoisted(() => ({
   useRootsSyncing: vi.fn(() => true),
@@ -64,4 +71,32 @@ it('subscribes to sync only while content is missing and opens it on arrival', a
   await waitFor(() => {
     expect(screen.queryByText(/Workspace sync is pending/)).toBeNull();
   });
+});
+
+it('asks for a missing node while the workspace arrives, and again without an answer', async () => {
+  vi.useFakeTimers();
+  try {
+    const answers = ['failed', 'ready'];
+    const executeMutation = vi.fn(async () => ({
+      success: true,
+      output: { status: answers.shift() },
+    }));
+    vi.stubGlobal('colanode', { executeMutation });
+    const hook = renderHook(
+      ({ syncing }) => useNodeAhead('member', 'page', syncing),
+      { initialProps: { syncing: false } }
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(executeMutation).not.toHaveBeenCalled();
+    hook.rerender({ syncing: true });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(executeMutation.mock.calls).toEqual([
+      [{ type: 'node.ahead.fetch', userId: 'member', nodeId: 'page' }],
+      [{ type: 'node.ahead.fetch', userId: 'member', nodeId: 'page' }],
+    ]);
+    hook.unmount();
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });

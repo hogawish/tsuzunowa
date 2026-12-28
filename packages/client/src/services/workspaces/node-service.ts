@@ -1797,6 +1797,8 @@ export class NodeService {
   private noteServerNodeDelete(tombstone: SyncNodeTombstoneData): void {
     // A reply taken before this delete must not resurrect an absent row.
     this.workspace.databaseAhead?.stop(tombstone.rootId, tombstone.id);
+    this.workspace.nodeAhead?.noteDeleted(tombstone.id);
+    this.workspace.fileAhead?.noteDeleted(tombstone.id);
     if (tombstone.nodeRevision)
       this.leftRoots.set(
         `${tombstone.id}.${tombstone.rootId}`,

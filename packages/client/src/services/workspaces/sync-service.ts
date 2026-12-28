@@ -1,7 +1,12 @@
 import AsyncLock from 'async-lock';
 import { sql } from 'kysely';
 
+import {
+  STANDARD_STORAGE_LIMITS,
+  TextStorageLimits,
+} from '@colanode/client/lib/browser-storage';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { filesOnOpenCursorKey } from '@colanode/client/services/workspaces/file-ahead-service';
 import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import { Event } from '@colanode/client/types/events';
@@ -28,6 +33,8 @@ import {
 
 interface RootSynchronizers {
   initialComplete?: boolean;
+  /** Set when files from before this revision are fetched as they are opened. */
+  filesAfter?: string;
   nodeUpdates: Synchronizer<SyncNodeUpdatesInput>;
   nodeInteractions: Synchronizer<SyncNodeInteractionsInput>;
   nodeReactions: Synchronizer<SyncNodeReactionsInput>;
@@ -62,8 +69,11 @@ export class SyncService {
   private readonly rootSynchronizers: Map<string, RootSynchronizers> =
     new Map();
 
+  // Roots whose way of reading is still being decided.
+  private readonly startingRoots = new Set<string>();
   private readonly rootFlagWrites = new AsyncLock();
   private readonly openDocuments = new Map<string, OpenDocument>();
+  private lastTrim: string | undefined;
 
   // The root of the page the reader has open. While it is behind, the other
   // roots ask for nothing, so a workspace with many nodes shows the page in
@@ -229,9 +239,34 @@ export class SyncService {
     );
   }
 
+  public isReadingAnyFirst() {
+    return [...this.rootSynchronizers.keys()].some((rootId) =>
+      this.isReadingFirst(rootId)
+    );
+  }
+
+  /** Whether something of a space may still be on its way here. */
+  public isReadingAny() {
+    return [...this.rootSynchronizers.values()].some(
+      ({ nodeUpdates }) => !nodeUpdates.caughtUp
+    );
+  }
+
+  public leavesOutFiles(rootId: string) {
+    return this.rootSynchronizers.get(rootId)?.filesAfter !== undefined;
+  }
+
+  public leavesOutAnyFiles() {
+    return [...this.rootSynchronizers.keys()].some((rootId) =>
+      this.leavesOutFiles(rootId)
+    );
+  }
+
   public destroy(): void {
     this.destroyed = true;
     this.workspace.databaseAhead?.invalidate();
+    this.workspace.nodeAhead?.invalidate();
+    this.workspace.fileAhead?.invalidate();
     this.stopPriorityWatch();
     eventBus.unsubscribe(this.eventSubscriptionId);
     this.userSynchronizer?.destroy();
@@ -366,19 +401,36 @@ export class SyncService {
     rootId: string,
     fresh = false
   ): Promise<void> {
-    if (this.rootSynchronizers.has(rootId)) {
+    if (this.rootSynchronizers.has(rootId) || this.startingRoots.has(rootId)) {
       return;
+    }
+
+    let filesAfter: string | undefined;
+    if (this.workspace.account.server?.server.attributes.filesOnOpen) {
+      this.startingRoots.add(rootId);
+      try {
+        filesAfter = await this.workspace.fileAhead.chooseStart(rootId);
+      } finally {
+        this.startingRoots.delete(rootId);
+      }
+      // Access can have ended in the meantime.
+      if (
+        this.destroyed ||
+        !this.workspace.collaborations.getCollaboration(rootId)
+      )
+        return;
     }
 
     debug(
       `Initializing root synchronizers for root ${rootId} in workspace ${this.workspace.workspaceId}`
     );
 
-    const rootSynchronizers = {
-      nodeUpdates: new Synchronizer(
+    const rootSynchronizers: RootSynchronizers = {
+      filesAfter,
+      nodeUpdates: new Synchronizer<SyncNodeUpdatesInput>(
         this.workspace,
-        { type: 'node.updates', rootId },
-        `${rootId}.node.updates`,
+        { type: 'node.updates', rootId, ...(filesAfter && { filesAfter }) },
+        filesAfter ? filesOnOpenCursorKey(rootId) : `${rootId}.node.updates`,
         this.syncHandlers.nodeUpdates
       ),
       nodeInteractions: new Synchronizer(
@@ -433,12 +485,15 @@ export class SyncService {
     // A root that appears while a page is being read waits its turn too.
     if (this.priorityTimer !== undefined && this.activeRootId !== rootId)
       rootSynchronizers.nodeUpdates.defer();
-    const { nodeUpdates, ...others } = rootSynchronizers;
-    const ready = nodeUpdates.init();
+    const ready = rootSynchronizers.nodeUpdates.init();
     await Promise.all([
       ready,
       this.recordRootSync(rootId, false, { ready, fresh }),
-      ...Object.values(others).map((synchronizer) => synchronizer?.init()),
+      rootSynchronizers.nodeInteractions.init(),
+      rootSynchronizers.nodeReactions.init(),
+      rootSynchronizers.nodeTombstones.init(),
+      rootSynchronizers.documentUpdates?.init(),
+      rootSynchronizers.recordActivity?.init(),
     ]);
   }
 
@@ -583,6 +638,9 @@ export class SyncService {
       if (!synchronizers || !synchronizers.nodeUpdates.caughtUp) {
         void this.workspace.nodes.catchUpOpenNode(documentId);
       }
+      // What it holds shows without waiting for each file to be asked for, and
+      // stays here for when there is no connection.
+      void this.workspace.fileAhead?.fetch('parent', documentId);
       // Editing this node needs its state. Fetch it while the page opens, so
       // the edit does not wait for a request, and still works offline.
       void this.workspace.nodes.prepareNodeStates([documentId]);
@@ -635,29 +693,56 @@ export class SyncService {
     }
   }
 
-  public async trimDocumentCache(): Promise<void> {
-    if (!this.workspace.syncOpenDocuments) return;
-    const db = this.workspace.database;
-    const pending = db
+  /** Bodies with an edit that has not reached the server. */
+  private pendingDocuments() {
+    return this.workspace.database
       .selectFrom('mutations')
       .select(sql<string>`json_extract(data, '$.documentId')`.as('document_id'))
       .where('type', '=', 'document.update')
       .where(sql`json_extract(data, '$.documentId')`, 'is not', null);
+  }
+
+  /** Bodies that are on screen, or that an edit is still being stored in. */
+  private get documentsInUse(): string[] {
+    return [
+      ...this.openDocuments.keys(),
+      ...this.workspace.documents.unstoredEdits,
+    ];
+  }
+
+  /** Removes the bodies opened longest ago, down to the limits. */
+  public async trimDocumentCache(
+    limits: TextStorageLimits = STANDARD_STORAGE_LIMITS.text
+  ): Promise<void> {
+    if (!this.workspace.syncOpenDocuments) return;
+    const db = this.workspace.database;
+    const inUse = this.documentsInUse;
+    // Measuring reads through every body, and this runs each minute. The
+    // answer is the same while no row has changed and no page was closed.
+    const { rows } = await sql<{
+      changes: number;
+    }>`select total_changes() as changes`.execute(db);
+    const marker = [
+      rows[0]?.changes,
+      limits.bytes,
+      limits.pages,
+      ...inUse,
+    ].join();
+    if (marker === this.lastTrim) return;
+
     const candidates = db
       .selectFrom('documents as doc')
       .leftJoin('document_states as state', 'state.id', 'doc.id')
       .select([
         'doc.id',
         sql<number>`coalesce(length(state.state), 0)
-          + length(cast(doc.content as blob))`.as('bytes'),
+          + octet_length(doc.content)`.as('bytes'),
         sql<string>`coalesce(doc.last_opened_at, doc.updated_at, doc.created_at)`.as(
           'recent'
         ),
       ])
-      .where('doc.id', 'not in', pending)
-      .$if(this.openDocuments.size > 0, (query) =>
-        query.where('doc.id', 'not in', [...this.openDocuments.keys()])
-      );
+      .where('doc.id', 'not in', this.pendingDocuments())
+      .$if(inUse.length > 0, (query) => query.where('doc.id', 'not in', inUse));
     const evictions = await db
       .with('candidates', () => candidates)
       .with('ranked', (query) =>
@@ -677,23 +762,52 @@ export class SyncService {
       .select('id')
       .where((eb) =>
         eb.or([
-          eb('position', '>', 128),
-          eb('cumulative_bytes', '>', 32 * 1024 * 1024),
+          ...(limits.pages === null ? [] : [eb('position', '>', limits.pages)]),
+          eb('cumulative_bytes', '>', limits.bytes),
         ])
       )
       .execute();
+    await this.evictDocuments(evictions.map(({ id }) => id));
+    this.lastTrim = marker;
+  }
 
-    for (let i = 0; i < evictions.length; i += 256) {
-      await db.transaction().execute(async (trx) => {
-        const ids = evictions
+  /**
+   * Removes every body that can be fetched again. Returns how many stayed
+   * because an edit has not reached the server, or because they are open.
+   */
+  public async clearDocumentCache(): Promise<{ unsent: number; open: number }> {
+    const db = this.workspace.database;
+    const kept = { unsent: 0, open: 0 };
+    // Without scoped sync every body is streamed here, and would only return.
+    if (!this.workspace.syncOpenDocuments) return kept;
+    const documents = await db.selectFrom('documents').select('id').execute();
+    await this.evictDocuments(documents.map(({ id }) => id));
+    const pending = new Set(
+      (await this.pendingDocuments().distinct().execute()).map(
+        ({ document_id }) => document_id
+      )
+    );
+    for (const id of this.workspace.documents.unstoredEdits) pending.add(id);
+    const rest = await db.selectFrom('documents').select('id').execute();
+    for (const { id } of rest) {
+      if (pending.has(id)) kept.unsent++;
+      else kept.open++;
+    }
+    return kept;
+  }
+
+  private async evictDocuments(documentIds: string[]): Promise<void> {
+    for (let i = 0; i < documentIds.length; i += 256) {
+      await this.workspace.database.transaction().execute(async (trx) => {
+        const inUse = new Set(this.documentsInUse);
+        const ids = documentIds
           .slice(i, i + 256)
-          .map(({ id }) => id)
-          .filter((id) => !this.openDocuments.has(id));
+          .filter((id) => !inUse.has(id));
         if (!ids.length) return;
         const removed = await trx
           .deleteFrom('documents')
           .where('id', 'in', ids)
-          .where('id', 'not in', pending)
+          .where('id', 'not in', this.pendingDocuments())
           .returning('id')
           .execute();
         if (!removed.length) return;
@@ -717,6 +831,8 @@ export class SyncService {
 
   public async revokeRoot(rootId: string): Promise<void> {
     this.workspace.databaseAhead?.invalidate(rootId);
+    this.workspace.nodeAhead?.invalidate(rootId);
+    this.workspace.fileAhead?.invalidate(rootId);
     const synchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     if (this.activeRootId === rootId) this.prioritizeRoot(undefined);
@@ -741,6 +857,8 @@ export class SyncService {
 
   private removeRootSynchronizers(rootId: string): void {
     this.workspace.databaseAhead?.invalidate(rootId);
+    this.workspace.nodeAhead?.invalidate(rootId);
+    this.workspace.fileAhead?.invalidate(rootId);
     const rootSynchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     void this.recordRootSync(rootId);

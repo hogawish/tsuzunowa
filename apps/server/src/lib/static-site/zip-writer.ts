@@ -1,10 +1,16 @@
-import { crc32, deflateRawSync } from 'node:zlib';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { crc32, createDeflateRaw, deflateRawSync } from 'node:zlib';
+
+import { createTurns } from '@colanode/server/lib/static-site/turns';
 
 const LIMIT_32 = 0xffffffff;
 const LIMIT_16 = 0xffff;
 /** From this size on, a file says in advance that it may pass 4 GiB. */
 const LARGE_FILE = 0xf0000000;
 const STORED_BLOCK = 0xffff;
+/** A text up to this length is packed at once, and a longer one bit by bit. */
+const TEXT_AT_ONCE = 64 * 1024;
 // A name in UTF-8, and sizes that follow the bytes of the file.
 const FLAGS = 0x0808;
 const DEFLATED = 8;
@@ -38,6 +44,18 @@ const dosTime = (date: Date): [time: number, day: number] => [
     date.getUTCDate(),
 ];
 
+/** The same text in parts of about the length that is packed at once. */
+function* gather(pieces: Iterable<string>): Generator<Buffer> {
+  let text = '';
+  for (const piece of pieces) {
+    text += piece;
+    if (text.length < TEXT_AT_ONCE) continue;
+    yield Buffer.from(text, 'utf8');
+    text = '';
+  }
+  if (text) yield Buffer.from(text, 'utf8');
+}
+
 /** The bytes as they are, in the blocks that deflate has for such data. */
 function* storedBlocks(chunk: Uint8Array): Generator<Uint8Array> {
   for (let start = 0; start < chunk.length; start += STORED_BLOCK) {
@@ -62,6 +80,7 @@ const LAST_BLOCK = Buffer.from([1, 0, 0, 0xff, 0xff]);
 export class ZipWriter {
   private readonly entries: Entry[] = [];
   private readonly time: [number, number];
+  private readonly turns = createTurns();
   private offset = 0;
 
   constructor(
@@ -75,6 +94,8 @@ export class ZipWriter {
   private async put(chunk: Uint8Array) {
     this.offset += chunk.length;
     await this.write(chunk);
+    // An output that has room for all of it never makes anybody wait.
+    if (this.turns.isOver()) await this.turns.next();
   }
 
   private async begin(name: string, isLarge: boolean): Promise<Entry> {
@@ -124,14 +145,45 @@ export class ZipWriter {
     this.entries.push(entry);
   }
 
-  async addText(name: string, text: string): Promise<void> {
-    const bytes = Buffer.from(text, 'utf8');
-    const packed = deflateRawSync(bytes);
+  /**
+   * Adds a text. One that comes in pieces is made while it is written, so that
+   * a page with a very long table is never held as a whole.
+   */
+  async addText(name: string, text: string | Iterable<string>): Promise<void> {
+    const parts = gather(typeof text === 'string' ? [text] : text);
+    const first = parts.next().value ?? Buffer.alloc(0);
+    const second = parts.next().value;
     const entry = await this.begin(name, false);
-    entry.crc = crc32(bytes);
-    entry.size = bytes.length;
-    entry.packed = packed.length;
-    await this.put(packed);
+    const count = (part: Buffer) => {
+      entry.crc = crc32(part, entry.crc);
+      entry.size += part.length;
+      return part;
+    };
+    if (!second) {
+      const packed = deflateRawSync(count(first));
+      entry.packed = packed.length;
+      await this.put(packed);
+      return this.finish(entry, false);
+    }
+
+    const source = function* () {
+      yield count(first);
+      yield count(second);
+      for (const part of parts) yield count(part);
+    };
+    const packer = createDeflateRaw();
+    // The packing is done beside the event loop, which is free meanwhile.
+    const feeding = pipeline(
+      Readable.from(source(), { highWaterMark: 1 }),
+      packer
+    );
+    // Whatever ends it also ends the loop below, which tells of it.
+    feeding.catch(() => {});
+    for await (const packed of packer as AsyncIterable<Buffer>) {
+      entry.packed += packed.length;
+      await this.put(packed);
+    }
+    await feeding;
     await this.finish(entry, false);
   }
 

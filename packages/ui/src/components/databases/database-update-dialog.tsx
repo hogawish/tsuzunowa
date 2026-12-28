@@ -29,7 +29,10 @@ export const DatabaseUpdateDialog = ({
   const workspace = useWorkspace();
   const canEdit = hasNodeRole(role, 'editor');
 
-  const handleSubmit = (values: DatabaseFormValues) => {
+  const handleSubmit = (
+    _: DatabaseFormValues,
+    edited: Partial<DatabaseFormValues>
+  ) => {
     const nodes = workspace.collections.nodes;
     if (!nodes.has(database.id)) {
       return;
@@ -40,8 +43,7 @@ export const DatabaseUpdateDialog = ({
         return;
       }
 
-      draft.name = values.name;
-      draft.avatar = values.avatar;
+      Object.assign(draft, edited);
     });
 
     onOpenChange(false);

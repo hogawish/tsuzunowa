@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import type { Readable } from 'node:stream';
 
@@ -134,7 +135,7 @@ it('writes only as fast as it is read, and stops with the reader', async () => {
   let written = 0;
   vi.mocked(writeSite).mockImplementation(async (_, zip) => {
     for (;;) {
-      await zip.addText(`${written}.txt`, String(Math.random()).repeat(5_000));
+      await zip.addText(`${written}.txt`, randomBytes(50_000).toString('hex'));
       written++;
     }
   });

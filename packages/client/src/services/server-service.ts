@@ -16,6 +16,7 @@ import {
   ServerConfig,
   serverIntegrationsConfigSchema,
   serverAppearanceSchema,
+  serverBrowserStorageSchema,
   serverNoticeSchema,
 } from '@colanode/core';
 
@@ -120,6 +121,7 @@ export class ServerService {
         workspaceBrowse: config.workspaceBrowse,
         scopedDocumentSync: config.scopedDocumentSync,
         nodeStates: config.nodeStates,
+        filesOnOpen: config.filesOnOpen,
         chatEnabled: config.chatEnabled,
         appearance: late
           ? this.attributes.appearance
@@ -127,6 +129,9 @@ export class ServerService {
         notice: late
           ? this.attributes.notice
           : serverNoticeSchema.safeParse(config.notice).data,
+        browserStorage: late
+          ? this.attributes.browserStorage
+          : serverBrowserStorageSchema.safeParse(config.browserStorage).data,
         integrations: serverIntegrationsConfigSchema.safeParse(
           config.integrations
         ).data,
@@ -198,6 +203,7 @@ export class ServerService {
       { cache: 'no-store', retry: 0, timeout: ms('2 seconds') }
     ).then((config) => {
       this.attributes.nodeStates = config?.nodeStates;
+      if (config) this.attributes.filesOnOpen = config.filesOnOpen;
       return config?.nodeStates === true;
     });
     return this.startupNodeStatesCheck;

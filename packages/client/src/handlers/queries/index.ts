@@ -29,6 +29,7 @@ import {
   ServerUsageSeriesQueryHandler,
 } from './accounts/server-usage';
 import { WorkspaceCreationGrantsQueryHandler } from './accounts/workspace-creation-grants';
+import { BrowserStorageUsageQueryHandler } from './apps/browser-storage-usage';
 import { MetadataListQueryHandler } from './apps/metadata-list';
 import { TabsListQueryHandler } from './apps/tabs-list';
 import { AvatarGetQueryHandler } from './avatars/avatar-get';
@@ -91,6 +92,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'group.target': new GroupQueryHandler<GroupTargetQueryInput>(app),
     'group.access': new GroupQueryHandler<GroupAccessQueryInput>(app),
     'group.sources': new GroupQueryHandler<GroupSourcesQueryInput>(app),
+    'browser.storage.usage': new BrowserStorageUsageQueryHandler(app),
     'metadata.list': new MetadataListQueryHandler(app),
     'avatar.get': new AvatarGetQueryHandler(app),
     'account.list': new AccountListQueryHandler(app),
