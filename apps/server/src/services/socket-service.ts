@@ -2,12 +2,16 @@ import { randomBytes } from 'node:crypto';
 
 import { WebSocket } from 'ws';
 
-import { SESSION_EXPIRED_SOCKET_CODE } from '@colanode/core';
+import {
+  IP_NOT_ALLOWED_SOCKET_CODE,
+  SESSION_EXPIRED_SOCKET_CODE,
+} from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { redis } from '@colanode/server/data/redis';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { createLogger } from '@colanode/server/lib/logger';
 import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
+import { ipRestriction } from '@colanode/server/services/ip-restriction-service';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
 import { ClientContext, AccountContext } from '@colanode/server/types/api';
 import { SocketContext } from '@colanode/server/types/sockets';
@@ -21,6 +25,7 @@ class SocketService {
   private readonly documentUpdates = new DocumentUpdateRouter();
 
   constructor() {
+    ipRestriction.onApplied(() => this.closeRefused());
     eventBus.subscribe((event) => {
       if (event.type === 'device.deleted') {
         const connection = this.connections.get(event.deviceId);
@@ -35,6 +40,7 @@ class SocketService {
       }
 
       if (event.type === 'document.updated') return;
+      if (event.type === 'ip-restriction.updated') return;
       if (event.type === 'document.update.created') {
         this.documentUpdates
           .publish(event)
@@ -49,6 +55,15 @@ class SocketService {
           .catch((error) => connection.logEventFailure(error));
       }
     });
+  }
+
+  /** Ends the connections whose address may no longer use the server. */
+  private closeRefused() {
+    for (const [deviceId, connection] of this.connections) {
+      if (ipRestriction.check(connection.getAddress()) !== 'refused') continue;
+      this.connections.delete(deviceId);
+      connection.close(IP_NOT_ALLOWED_SOCKET_CODE);
+    }
   }
 
   /** How many are connected. Who they are does not leave this class. */
@@ -80,7 +95,11 @@ class SocketService {
     return id;
   }
 
-  public async addConnection(id: string, socket: WebSocket): Promise<boolean> {
+  public async addConnection(
+    id: string,
+    socket: WebSocket,
+    ip?: string
+  ): Promise<boolean> {
     // The peer may send its first subscription as soon as the upgrade is
     // acknowledged, while the one-time socket context is still in Redis.
     socket.pause();
@@ -105,6 +124,8 @@ class SocketService {
         socket.readyState !== WebSocket.OPEN
       )
         return false;
+      // The ticket may have been asked for from another address.
+      if (ip !== undefined) context.client.ip = ip;
 
       const existingConnection = this.connections.get(context.deviceId);
       const connection = new SocketConnection(
@@ -118,6 +139,12 @@ class SocketService {
       );
       this.connections.set(context.deviceId, connection);
       existingConnection?.close();
+      // The setting can have changed since the request was let in.
+      if (ipRestriction.check(connection.getAddress()) === 'refused') {
+        this.connections.delete(context.deviceId);
+        connection.close(IP_NOT_ALLOWED_SOCKET_CODE);
+        return false;
+      }
 
       // Register before checking the device so deletion during the query
       // closes this connection too. Messages stay paused until both checks.

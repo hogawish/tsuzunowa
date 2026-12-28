@@ -9,6 +9,7 @@ import {
   AdminManagementKeys,
 } from '@colanode/ui/components/accounts/agent-keys';
 import { AgentMembershipDelegations } from '@colanode/ui/components/accounts/agent-membership-delegations';
+import { IpRestrictionSettings } from '@colanode/ui/components/accounts/ip-restriction-settings';
 import { ServerAppearanceSettings } from '@colanode/ui/components/accounts/server-appearance-settings';
 import { ServerBrowserStorageSettings } from '@colanode/ui/components/accounts/server-browser-storage-settings';
 import { ServerNoticeSettings } from '@colanode/ui/components/accounts/server-notice-settings';
@@ -64,6 +65,10 @@ const ServerAdministration = () => {
             />
             <ServerBrowserStorageSettings
               key={'browser-storage-' + accountId}
+              accountId={accountId}
+            />
+            <IpRestrictionSettings
+              key={`ip-restriction-${accountId}`}
               accountId={accountId}
             />
             <AccountSuspensions accountId={accountId} />

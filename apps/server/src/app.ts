@@ -9,6 +9,7 @@ import { apiRoutes } from '@colanode/server/api';
 import { clientDecorator } from '@colanode/server/api/client/plugins/client';
 import { corsPlugin } from '@colanode/server/api/client/plugins/cors';
 import { errorHandler } from '@colanode/server/api/client/plugins/error-handler';
+import { ipRestrictionGuard } from '@colanode/server/api/client/plugins/ip-restriction';
 import { startAccessHistory } from '@colanode/server/lib/access-monitor/retention';
 import { config } from '@colanode/server/lib/config';
 import { startDocumentHistoryRetention } from '@colanode/server/lib/document-history-retention';
@@ -58,6 +59,7 @@ export const initApp = () => {
   server.register(corsPlugin);
   server.register(fastifyWebsocket);
   server.register(clientDecorator);
+  server.register(ipRestrictionGuard);
   server.register(apiRoutes);
 
   server.listen({ port: 3000, host: '0.0.0.0' }, (err, address) => {

@@ -17,6 +17,10 @@ import { AccountListQueryHandler } from './accounts/accounts-list';
 import { AgentKeysQueryHandler } from './accounts/agent-keys';
 import { CreationCapabilityQueryHandler } from './accounts/creation-capabilities';
 import {
+  IpRestrictionPreviewQueryHandler,
+  IpRestrictionQueryHandler,
+} from './accounts/ip-restriction';
+import {
   ServerStoragePreviewQueryHandler,
   ServerStorageQueryHandler,
 } from './accounts/server-storage';
@@ -106,6 +110,8 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'account.suspensions': new AccountSuspensionsQueryHandler(app),
     'user.previous-access': new UserPreviousAccessQueryHandler(app),
     'account.verification-settings': new AccountVerificationQueryHandler(app),
+    'ip-restriction.get': new IpRestrictionQueryHandler(app),
+    'ip-restriction.preview': new IpRestrictionPreviewQueryHandler(app),
     'agent.keys': new AgentKeysQueryHandler(app),
     'server.storage': new ServerStorageQueryHandler(app),
     'server.storage.preview': new ServerStoragePreviewQueryHandler(app),

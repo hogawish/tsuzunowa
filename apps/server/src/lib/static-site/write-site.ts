@@ -1,12 +1,18 @@
-import { randomUUID } from 'node:crypto';
-import type { Readable } from 'node:stream';
+import { createHash, randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
 
 import {
   compareString,
+  createSiteList,
   type FieldAttributes,
   generateFractionalIndex,
   readContainerImage,
+  SITE_LIST,
+  SITE_UPDATE_ROOT,
+  type SiteList,
+  type SiteListFile,
   type StaticSiteProblem,
+  type StaticSiteUpdate,
 } from '@colanode/core';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
@@ -33,6 +39,7 @@ import {
   type SiteFileLink,
   type SiteReferences,
 } from '@colanode/server/lib/static-site/render-document';
+import { createTurns, inTurns } from '@colanode/server/lib/static-site/turns';
 import type { ZipWriter } from '@colanode/server/lib/static-site/zip-writer';
 import {
   staticSiteScript,
@@ -228,14 +235,15 @@ const createRenderer = (
         .filter(({ id, inline }) => inline && id !== viewId)
         .map(({ id }) => id)
     );
-    return renderDatabase({
+    const input = {
       views: found.selected.views.filter(({ id }) => !elsewhere.has(id)),
       initialViewId: viewId,
       nameField: found.nameField,
       records: found.records,
       rollupNotes: found.rollupNotes,
       references,
-    });
+    };
+    return { [Symbol.iterator]: () => renderDatabase(input) };
   };
 
   // A table can be far longer than the page around it. Its place is marked, and
@@ -249,12 +257,15 @@ const createRenderer = (
     const table = databaseAt(databaseId, path, viewId);
     return table && `<!--${mark}:${tables.push(table) - 1}-->`;
   };
-  const fillIn = function* (html: string, tables: Iterable<string>[]) {
-    // Every second part is the number in a mark.
-    for (const [index, part] of html.split(marks).entries())
-      if (index % 2) yield* tables[Number(part)]!;
-      else yield part;
-  };
+  /** Can be gone through more than once, and is drawn anew each time. */
+  const fillIn = (html: string, tables: Iterable<string>[]) => ({
+    *[Symbol.iterator]() {
+      // Every second part is the number in a mark.
+      for (const [index, part] of html.split(marks).entries())
+        if (index % 2) yield* tables[Number(part)]!;
+        else yield part;
+    },
+  });
 
   const references = (
     path: string,
@@ -502,11 +513,49 @@ type WriteOptions = {
   loadBodies?: typeof readBodies;
   onProgress?: (progress: SiteProgress) => void;
   signal?: AbortSignal;
+  /** Only writes what differs from this. */
+  previous?: SiteList | null;
 };
 
+const sha256 = (content: string) =>
+  createHash('sha256').update(content).digest('hex');
+
+export const siteKeyOf = (rootId: string) => createSiteKey(rootId, 'site');
+
+/** Attachments that the list has as they are now. They need not be read. */
+export const findKnownFiles = (
+  site: Site,
+  previous: SiteList | null | undefined
+): Map<string, SiteListFile & { path: string }> => {
+  const bySource = new Map(
+    Object.entries(previous?.files ?? {}).flatMap(([path, file]) =>
+      file.source ? [[file.source, { ...file, path }] as const] : []
+    )
+  );
+  return new Map(
+    [...site.files.values()].flatMap((file) => {
+      const known = file.stored && bySource.get(file.source);
+      return known && known.size === file.size
+        ? [[file.id, known] as const]
+        : [];
+    })
+  );
+};
+
+const HOW_TO_UPDATE = `This archive holds only what changed since an earlier export. Unpacking it into
+that export does not update it: pages that were deleted or hidden would stay.
+
+In Tsuzunowa, open the page, choose Export page, and then "Update a folder".
+Agents use the program that docs/agent-api-keys.md describes.
+
+By hand: delete the files that update.json lists as "removed", rename those that
+it lists as "renamed", and copy everything in "new" over the export.
+`;
+
 /**
- * Writes the whole export. The files go first: only when one has been read to
- * its end is it certain that a page may point to it.
+ * Writes the whole export, or what differs from an earlier one. The files go
+ * first: only when one has been read to its end is it certain that a page may
+ * point to it.
  */
 export const writeSite = async (
   site: Site,
@@ -517,9 +566,13 @@ export const writeSite = async (
     loadBodies = readBodies,
     onProgress,
     signal,
+    previous,
   }: WriteOptions
-): Promise<void> => {
-  const files = [...site.files.values()].filter(({ stored }) => stored);
+): Promise<StaticSiteUpdate | null> => {
+  const known = findKnownFiles(site, previous);
+  const files = [...site.files.values()].filter(
+    ({ id, stored }) => stored && !known.has(id)
+  );
   const entries = [...site.entries.values()];
   const progress: SiteProgress = {
     pages: 0,
@@ -532,26 +585,70 @@ export const writeSite = async (
   const report = () => onProgress?.({ ...progress });
   report();
 
+  const top = previous ? SITE_UPDATE_ROOT : '';
+  const written: Record<string, SiteListFile> = {};
+  const renamed: { from: string; to: string }[] = [];
+  const turns = createTurns();
+  const addText = async (path: string, text: string | Iterable<string>) => {
+    const pieces = typeof text === 'string' ? [text] : text;
+    const hash = createHash('sha256');
+    let size = 0;
+    const count = (piece: string) => {
+      hash.update(piece);
+      size += Buffer.byteLength(piece);
+      return piece;
+    };
+    if (previous) {
+      // Whether it differs is only known at its end. It is made a second time
+      // then, since a long table is not to be held as a whole.
+      for await (const piece of inTurns(pieces, turns)) count(piece);
+      written[path] = { size, sha256: hash.digest('hex') };
+      if (previous.files[path]?.sha256 !== written[path].sha256)
+        await zip.addText(top + path, pieces);
+      return;
+    }
+    await zip.addText(
+      top + path,
+      (function* () {
+        for (const piece of pieces) yield count(piece);
+      })()
+    );
+    written[path] = { size, sha256: hash.digest('hex') };
+  };
+
+  for (const [id, { path: from, ...file }] of known) {
+    const { path } = site.files.get(id)!;
+    written[path] = file;
+    if (from !== path) renamed.push({ from, to: path });
+  }
   for (const file of files) {
     signal?.throwIfAborted();
     try {
       const { stream } = await openFile(file.stored!);
+      const hash = createHash('sha256');
       const counted = async function* () {
         for await (const chunk of stream) {
           signal?.throwIfAborted();
+          hash.update(chunk as Uint8Array);
           progress.bytes += chunk.length;
           report();
           yield chunk as Uint8Array;
         }
       };
       const { size, error } = await zip.addStream(
-        file.path,
+        top + file.path,
         counted(),
         file.size
       );
       if (error) throw new UnreadableFileError(error);
       if (size !== file.size)
         file.problem = 'Its content on the server is not complete';
+      else
+        written[file.path] = {
+          size,
+          sha256: hash.digest('hex'),
+          source: file.source,
+        };
     } catch (error) {
       signal?.throwIfAborted();
       // A failure to write is the end of the export, and one to read is not.
@@ -571,8 +668,20 @@ export const writeSite = async (
       const { stream, type } = await openIcon(id);
       const extension = type === 'image/png' ? 'png' : 'jpeg';
       const path = `files/${createSiteKey(site.rootId, id)}-icon.${extension}`;
-      const { error } = await zip.addStream(path, stream, 0);
-      if (error) throw new UnreadableFileError(error);
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of stream) chunks.push(chunk as Uint8Array);
+      // It is small, as every uploaded icon was made to be.
+      const data = Buffer.concat(chunks);
+      const hash = createHash('sha256').update(data).digest('hex');
+      if (previous?.files[path]?.sha256 !== hash) {
+        const { error } = await zip.addStream(
+          top + path,
+          Readable.from([data]),
+          data.length
+        );
+        if (error) throw new UnreadableFileError(error);
+      }
+      written[path] = { size: data.length, sha256: hash };
       icons.set(id, path);
     } catch (error) {
       signal?.throwIfAborted();
@@ -599,7 +708,7 @@ export const writeSite = async (
         if (icon) await addIcon(icon);
       }
     for (const entry of part) {
-      await zip.addText(
+      await addText(
         entry.path,
         renderer.renderPage(entry, bodies.get(entry.id) ?? null)
       );
@@ -607,13 +716,44 @@ export const writeSite = async (
     }
     report();
   }
-  await zip.addText(CONTENTS, renderer.renderContents());
+  await addText(CONTENTS, renderer.renderContents());
   if (listProblems(site).length)
-    await zip.addText(PROBLEMS, renderer.renderProblems());
-  await zip.addText('assets/site.css', staticSiteStyle);
-  await zip.addText('assets/site.js', staticSiteScript);
-  await zip.addText('assets/sidebar.js', renderer.sidebar);
+    await addText(PROBLEMS, renderer.renderProblems());
+  await addText('assets/site.css', staticSiteStyle);
+  await addText('assets/site.js', staticSiteScript);
+  await addText('assets/sidebar.js', renderer.sidebar);
+
+  const list = createSiteList(siteKeyOf(site.rootId), written, sha256);
+  await zip.addText(top + SITE_LIST, JSON.stringify(list, null, 1));
+  if (!previous) {
+    await zip.end();
+    return null;
+  }
+  const removed = Object.keys(previous.files).filter((path) => !written[path]);
+  await zip.addText(
+    'update.json',
+    JSON.stringify({ removed, renamed }, null, 1)
+  );
+  await zip.addText('README.txt', HOW_TO_UPDATE);
   await zip.end();
+  const paths = Object.keys(written);
+  const newNames = new Set(renamed.map(({ to }) => to));
+  const added = paths.filter(
+    (path) => !previous.files[path] && !newNames.has(path)
+  ).length;
+  const changed = paths.filter(
+    (path) =>
+      previous.files[path] &&
+      previous.files[path].sha256 !== written[path]!.sha256
+  ).length;
+  return {
+    added,
+    changed,
+    renamed: renamed.length,
+    // The old name of a renamed one goes, and the file does not.
+    removed: removed.length - renamed.length,
+    unchanged: paths.length - added - changed - renamed.length,
+  };
 };
 
 class UnreadableFileError extends Error {

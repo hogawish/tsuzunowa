@@ -1,0 +1,12 @@
+# Add this file to release.yaml when another proxy or load balancer handles HTTPS
+# and sends requests to the two services itself. The web service then serves the
+# app's files only. See docs/gateway.md.
+services:
+  server:
+    ports:
+      - '${TSUZUNOWA_BIND_ADDRESS:-127.0.0.1}:${TSUZUNOWA_API_PORT:-3000}:3000'
+  web:
+    command: !override [caddy, run, --config, /etc/caddy/Caddyfile]
+    ports: !override
+      - '${TSUZUNOWA_BIND_ADDRESS:-127.0.0.1}:${TSUZUNOWA_HTTP_PORT:-4000}:8080'
+    volumes: !reset []

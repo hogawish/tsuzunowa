@@ -4,7 +4,7 @@
 everything below it as one ZIP. Unpack it and open `index.html`; it needs no
 server and no Tsuzunowa.
 
-There are two ways to get it, and both write the same archive:
+There are two ways to get all of it, and both write the same archive:
 
 - **Download web pages** starts at once. The server writes the archive while it
   is being downloaded, so its size is not limited by the memory of the browser.
@@ -12,7 +12,10 @@ There are two ways to get it, and both write the same archive:
   window can be closed meanwhile. The same window lists the exports of the page
   that are ready, for a day.
 
-An Agent key can ask for the second way too: see
+**Update a folder** brings an earlier export on the computer up to date and
+downloads only what changed: see [below](#updating-an-earlier-export).
+
+An Agent key can ask for the second way, and update a folder too: see
 [Static web pages](agent-api-keys.md#static-web-pages).
 
 ## What is in it
@@ -78,6 +81,51 @@ Whether an attachment may be in an export at all is decided in one place,
 `canTakeFile` in `apps/server/src/lib/static-site/access.ts`, for people and for
 keys, when the archive is written and each time that a kept one is fetched. One
 that may not is listed like one that cannot be read.
+
+## Updating an earlier export
+
+**Do not unpack a new export over an old one.** Pages and rows that were
+deleted, closed or hidden since then would stay in the folder. Instead:
+
+- **In the app:** choose **Update a folder**, then the folder of the earlier
+  export. This needs Chrome or Edge and an https address. The window has to stay
+  open. Other browsers can only export everything again, into an empty folder.
+- **With an Agent key:** run the program that
+  [the server hands out](agent-api-keys.md#updating-an-earlier-export).
+
+Both also fill an empty folder. With many thousands of pages and rows it is much
+faster to export everything as a ZIP the first time, unpack that into an empty
+folder, and update this folder from then on. Every file is written twice here, so
+that nothing is lost when the computer stops.
+
+Afterwards the folder has the same files as a new export, byte for byte.
+Whatever the export would not contain now is deleted: deleted pages and rows,
+those that a view hides by now, those that may not be read any more, and
+attachments above the size chosen this time. Copies that were passed on before
+do not change.
+
+How it works:
+
+- Each export has a list of its files in `export.json`, with size and SHA-256.
+  The folder is compared with it first, so a file that was changed or deleted by
+  hand is fetched again. The size alone is compared for attachments, unless the
+  program is told to `--verify`.
+- The list goes to the server, which writes only what differs. It keeps nothing
+  about earlier exports. An attachment whose version is the same is not read.
+- File names come from ids and not from titles or positions. Titles of other
+  pages are only in the shared `assets/sidebar.js` and `contents.html`. A new
+  title therefore changes those, the page itself, and pages that link to it.
+- All new files are received and checked before a page is replaced. If the
+  download breaks off or a file is not as it was sent, the export stays as it
+  was. If replacing the pages fails, they are put back. If the computer stops
+  meanwhile, the next update finishes the job first. Until then pages can be of
+  both versions, and the folder has one named `tsuzunowa-update`.
+- Without a usable list everything is written anew, and the result says why: the
+  list is damaged, or from another version of the format. A folder with the
+  export of another page is refused, and so is one with other files and no
+  `export.json`. Files of your own beside an export are left alone and counted.
+- An attachment that the server cannot read any more, while its version is the
+  same, stays in the folder. A new export would list it as missing.
 
 ## When the download breaks off
 

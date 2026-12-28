@@ -164,6 +164,10 @@ export type DocumentUpdateCreatedEvent = {
   workspaceId: string;
 };
 
+export type IpRestrictionUpdatedEvent = {
+  type: 'ip-restriction.updated';
+};
+
 export type Event =
   | NodeCreatedEvent
   | NodeUpdatedEvent
@@ -188,4 +192,5 @@ export type Event =
   | FileDeletedEvent
   | FileInteractionUpdatedEvent
   | DocumentUpdatedEvent
-  | DocumentUpdateCreatedEvent;
+  | DocumentUpdateCreatedEvent
+  | IpRestrictionUpdatedEvent;

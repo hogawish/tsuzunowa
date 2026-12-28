@@ -26,8 +26,21 @@ for (const [file, content] of [
   );
   assert.match(await response.text(), content);
 }
-const missing = await fetch(base + '/assets/not-a-real-bundle.js');
-assert.equal(missing.status, 404);
+const worker = await fetch(base + '/service.js');
+assert.equal(worker.status, 200);
+assert.match(worker.headers.get('content-type'), /javascript/);
+assert.equal(worker.headers.get('cache-control'), 'no-cache');
+const page = await fetch(base + '/index.html', { redirect: 'manual' });
+assert.equal(page.status, 200);
+const [bundle] = (await page.text()).match(/\/assets\/[^"]+\.js/);
+const script = await fetch(base + bundle);
+assert.equal(script.status, 200);
+assert.match(script.headers.get('content-encoding'), /zstd|gzip/);
+for (const file of ['/assets/not-a-real-bundle.js', '/not-a-real-file.txt']) {
+  const missing = await fetch(base + file);
+  assert.equal(missing.status, 404);
+  assert.doesNotMatch(await missing.text(), /<title>/);
+}
 console.log(
   JSON.stringify({ root: 200, deepLink: 200, icon: 200, missingAsset: 404 })
 );

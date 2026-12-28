@@ -1,0 +1,34 @@
+# The Web app's files. Both Caddyfiles import this, so the files are served the
+# same way with and without the built-in gateway.
+(web-app) {
+	root /srv
+	encode zstd gzip
+
+	# These exist or they do not. Answering a missing one with the app's HTML
+	# would break the page that asked for it.
+	@files path /assets/* /service.js *.txt
+	handle @files {
+		header /service.js Cache-Control "no-cache"
+		@text path *.txt
+		header @text Content-Type "text/plain; charset=utf-8"
+		file_server
+	}
+
+	# Any other address opens the app, which reads the address itself.
+	handle {
+		route {
+			header Cache-Control "no-store"
+			try_files {path} /index.html
+			# Scripts come from the app itself, and from Google for its sign-in.
+			# The local database needs WebAssembly.
+			header /index.html Content-Security-Policy "script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; object-src 'none'; base-uri 'self'"
+			file_server
+		}
+	}
+}
+
+# For the container's health check only.
+http://:8081 {
+	bind 127.0.0.1
+	respond 200
+}

@@ -17,6 +17,7 @@ import {
 } from '@colanode/server/lib/agent-keys';
 import { setTransactionActor } from '@colanode/server/lib/change-actor';
 import { config } from '@colanode/server/lib/config';
+import { currentKeyUse } from '@colanode/server/lib/request-address';
 
 type Tx = Transaction<DatabaseSchema>;
 export const managementMetadata = [
@@ -236,7 +237,7 @@ export async function withManagementKey<T>(
     );
     await tx
       .updateTable('agent_management_keys')
-      .set({ last_used_at: new Date() })
+      .set(currentKeyUse())
       .where('id', '=', key.id)
       .execute();
     return result;

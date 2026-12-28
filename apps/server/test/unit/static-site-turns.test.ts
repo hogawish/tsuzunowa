@@ -2,7 +2,7 @@ import { inflateRawSync } from 'node:zlib';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import type { FieldAttributes, SortableRecord } from '@colanode/core';
+import type { FieldAttributes, SiteList, SortableRecord } from '@colanode/core';
 import { canStillRead } from '@colanode/server/lib/static-site/access';
 import type {
   Site,
@@ -186,26 +186,36 @@ it('lets others go first while a long table is written', async () => {
     rootRecord: null,
   } as unknown as Site;
 
-  let written = 0;
-  let largest = 0;
-  const zip = new ZipWriter(async (chunk) => {
-    // It always has room, which is when nothing else makes the export wait.
-    written += chunk.length;
-    largest = Math.max(largest, chunk.length);
-  });
-  const most = await watch((count) => {
-    touch = count;
-    return writeSite(site, zip, {
-      loadBodies: async () => new Map(),
-      openIcon: async () => Promise.reject(new Error('No icons here')),
+  const write = async (previous: SiteList | null) => {
+    let written = 0;
+    let largest = 0;
+    const zip = new ZipWriter(async (chunk) => {
+      // It always has room, which is when nothing else makes the export wait.
+      written += chunk.length;
+      largest = Math.max(largest, chunk.length);
     });
-  });
-  expect(written).toBeGreaterThan(ROWS * 100);
-  expect(most).toBeGreaterThan(0);
-  expect(most).toBeLessThan(AT_ONCE);
-  // The page with the table never exists as a whole.
-  expect(largest).toBeLessThan(200_000);
-});
+    const most = await watch((count) => {
+      touch = count;
+      return writeSite(site, zip, {
+        loadBodies: async () => new Map(),
+        openIcon: async () => Promise.reject(new Error('No icons here')),
+        previous,
+      });
+    });
+    expect(written).toBeGreaterThan(ROWS * 100);
+    expect(most).toBeGreaterThan(0);
+    expect(most).toBeLessThan(AT_ONCE);
+    // The page with the table never exists as a whole.
+    expect(largest).toBeLessThan(200_000);
+    return written;
+  };
+  const whole = await write(null);
+  // Everything differs from an empty export. It is compared, and then written.
+  const update = await write({ format: 1, site: '', files: {}, check: '' });
+  expect(update).toBeGreaterThan(whole);
+  // It writes thousands of files twice, which takes its time on a
+  // busy computer.
+}, 60_000);
 
 it('lets others go first while access is looked up again', async () => {
   const ids = Array.from({ length: ROWS }, (_, index) => `r${index}`);

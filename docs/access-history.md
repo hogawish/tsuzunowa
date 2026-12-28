@@ -24,6 +24,8 @@ itself (sign-in, a background job, or the configuration).
   spaces, permission to create workspaces, and the account verification mode
 - Pages that move to another place, because that changes what they inherit
 - Server operators, when the server starts with a changed configuration
+- The IP restriction: whether it is on, and that its addresses changed, but not
+  the addresses (see [IP restriction](ip-restriction.md))
 
 Using a key, opening a page, and signing in are not recorded here. Neither are
 other configuration changes, such as the server's own lists of who may create

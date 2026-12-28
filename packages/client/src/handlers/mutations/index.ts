@@ -11,6 +11,10 @@ import { AccountUpdateMutationHandler } from './accounts/account-update';
 import { AccountVerificationMutationHandler } from './accounts/account-verification';
 import { AgentKeyMutationHandler } from './accounts/agent-key';
 import {
+  IpRestrictionChangeMutationHandler,
+  IpRestrictionFinishMutationHandler,
+} from './accounts/ip-restriction';
+import {
   PageInvitationAcceptHandler,
   SpaceInvitationAcceptHandler,
 } from './accounts/page-invitation-accept';
@@ -148,6 +152,8 @@ export const buildMutationHandlerMap = (
     'account.suspension': new AccountSuspensionMutationHandler(app),
     'account.verification-settings.change':
       new AccountVerificationMutationHandler(app),
+    'ip-restriction.change': new IpRestrictionChangeMutationHandler(app),
+    'ip-restriction.finish': new IpRestrictionFinishMutationHandler(app),
     'server.appearance.change': new ServerAppearanceMutationHandler(app),
     'server.browser-storage.change': new ServerBrowserStorageMutationHandler(
       app

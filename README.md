@@ -19,7 +19,7 @@ who can work with it.
 > or service. We retain the upstream Apache 2.0 license and attribution.
 > See [FORK.md](FORK.md) for the development history and changes.
 
-[Latest alpha release](https://github.com/hogawish/tsuzunowa/releases/tag/v0.2.0-alpha.3)
+[Latest alpha release](https://github.com/hogawish/tsuzunowa/releases/tag/v0.4.0-alpha.3)
 · [Roadmap](https://github.com/hogawish/tsuzunowa/issues/1)
 · [Community discussions](https://github.com/hogawish/tsuzunowa/discussions)
 · [Report a problem](https://github.com/hogawish/tsuzunowa/issues)
@@ -105,7 +105,7 @@ browser profile. Desktop and older clients continue to use root-wide sync.
 After upgrading an existing server, [body search may be temporarily
 unavailable while the index is built](docs/body-search-index.md#prepare-an-existing-database).
 
-**Tsuzunowa is in alpha.** `v0.2.0-alpha.3` provides matched, versioned
+**Tsuzunowa is in alpha.** `v0.4.0-alpha.3` provides matched, versioned
 `linux/amd64` container images for the self-hosted Web client and API.
 Earlier source-preview tags remain available. Native desktop/mobile installers
 are not included. The official Colanode apps and cloud service
@@ -116,19 +116,19 @@ do not include these fork-specific features.
 With Git, Docker, and Docker Compose installed:
 
 ```sh
-git clone --branch v0.2.0-alpha.3 https://github.com/hogawish/tsuzunowa.git tsuzunowa
+git clone --branch v0.4.0-alpha.3 https://github.com/hogawish/tsuzunowa.git tsuzunowa
 cd tsuzunowa
 docker compose -p tsuzunowa -f hosting/docker/release.yaml pull
 docker compose -p tsuzunowa -f hosting/docker/release.yaml up -d --wait
 ```
 
 1. Open the [local Web app](http://localhost:4000).
-2. In **Add a server**, enter `http://localhost:3000/config`.
+2. In **Add a server**, enter `http://localhost:4000/config`.
 3. Create a local account and a Workspace.
 
-The preview binds to loopback ports 3000 and 4000 and stores the database and
-uploaded files in named Docker volumes. The examples use the Compose project
-name `tsuzunowa` for a fresh installation.
+The built-in Caddy gateway binds to loopback ports 4000 and 4443. HTTP uses
+port 4000 by default. The database and uploaded files use named Docker volumes.
+The examples use the Compose project name `tsuzunowa` for a fresh installation.
 This configuration is for local evaluation; review the configuration before
 exposing a server to other people.
 
@@ -139,7 +139,7 @@ docker compose -p tsuzunowa -f hosting/docker/release.yaml down
 ```
 
 For upgrades and recovery, follow the
-[release notes](docs/releases/v0.2.0-alpha.3.md) and
+[release notes](https://github.com/hogawish/tsuzunowa/releases/tag/v0.4.0-alpha.3) and
 [container guide](docs/container-images.md), including backing up both
 the database and uploaded files. Deploy matching Web and API versions.
 

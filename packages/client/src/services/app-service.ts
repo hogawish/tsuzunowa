@@ -10,6 +10,7 @@ import {
 } from '@colanode/client/databases/app';
 import { Mediator } from '@colanode/client/handlers';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { refusalOptions } from '@colanode/client/lib/ky';
 import { mapAccount, mapWorkspace } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { AccountSessions } from '@colanode/client/services/accounts/account-sessions';
@@ -118,6 +119,11 @@ export class AppService {
     this.jobs = new JobService(this);
 
     this.client = ky.create({
+      ...refusalOptions((url, { address }) => {
+        for (const server of this.servers.values())
+          if (url.startsWith(`${server.httpBaseUrl}/`))
+            server.markRefused(address);
+      }),
       headers: {
         [ApiHeader.ClientType]: this.meta.type,
         [ApiHeader.ClientPlatform]: this.meta.platform,

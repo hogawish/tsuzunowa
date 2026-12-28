@@ -45,53 +45,44 @@ RUN node scripts/stamp-build.mjs && \
     npm prune --production
 
 
-FROM nginx/nginx-unprivileged:stable-alpine@sha256:637c35e46af7bc0dd3d3bcf7162e004e13ab3b370fde7cd416e2ac410b5a985a
+# The released Caddy was built with versions of Go and of two dependencies that
+# have known vulnerabilities. This builds the same Caddy release with the fixed
+# ones, which go.mod and go.sum pin. Once a newer official image passes
+# hosting/docker/scan-gate.mjs, remove this stage and apps/web/caddy-build.
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS caddy
 
-USER 0
+WORKDIR /build
+COPY apps/web/caddy-build ./
+# A download that breaks off is tried once more; go.sum still checks each one.
+RUN go mod download || go mod download
+RUN go mod vendor && \
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/caddy . && \
+    mkdir -p /out/licenses && \
+    cp "$(go env GOROOT)/LICENSE" /out/licenses/Go-LICENSE && \
+    cd vendor && \
+    find . -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'NOTICE*' -o -iname 'COPYING*' \) > /tmp/licenses && \
+    tar -cf - -T /tmp/licenses | tar -xf - -C /out/licenses
+
+
+FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+
 RUN apk add --no-cache --upgrade \
     busybox=1.37.0-r35 \
     busybox-binsh=1.37.0-r35 \
     libcrypto3=3.5.10-r0 \
     libssl3=3.5.10-r0 \
-    libxml2=2.13.9-r5 \
     ssl_client=1.37.0-r35 \
     zlib=1.4-r0
 
-COPY --from=build /app/apps/web/dist /usr/share/nginx/html
-COPY LICENSE /usr/share/nginx/html/license.txt
-COPY THIRD-PARTY-NOTICES /usr/share/nginx/html/third-party-notices.txt
+COPY --from=caddy /out/caddy /usr/bin/caddy
+COPY --from=caddy /out/licenses /usr/share/licenses/caddy
+COPY --from=build /app/apps/web/dist /srv
+COPY LICENSE /srv/license.txt
+COPY THIRD-PARTY-NOTICES /srv/third-party-notices.txt
+COPY apps/web/caddy /etc/caddy
 
-RUN cat <<'EOF' > /etc/nginx/conf.d/default.conf
-server {
-    listen 8080;
-    server_name _;
-    root /usr/share/nginx/html;
-    index index.html;
+USER 1000:1000
+EXPOSE 8080 8443
 
-    location = /index.html {
-        add_header Cache-Control "no-store" always;
-        # Scripts come from the app itself, and from Google for its sign-in.
-        # The local database needs WebAssembly.
-        add_header Content-Security-Policy "script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; object-src 'none'; base-uri 'self'" always;
-    }
-    location = /service.js {
-        add_header Cache-Control "no-cache" always;
-        try_files $uri =404;
-    }
-    location ~ \.txt$ {
-        charset utf-8;
-    }
-    location /assets/ {
-        try_files $uri =404;
-    }
-    location / {
-        add_header Cache-Control "no-store" always;
-        try_files $uri $uri/ /index.html;
-    }
-}
-EOF
-
-USER 101
-EXPOSE 8080
-
-CMD ["nginx", "-g", "daemon off;"]
+# Serves the files only. For the built-in gateway, run gateway.Caddyfile.
+CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile"]

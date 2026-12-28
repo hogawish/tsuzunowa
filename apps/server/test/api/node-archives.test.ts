@@ -11,7 +11,6 @@ import {
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
-import { refreshBodySearchBatch } from '@colanode/server/jobs/body-search-refresh';
 import { createDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { createNode, updateNode } from '@colanode/server/lib/nodes';
@@ -21,6 +20,7 @@ import { NodeArchivesSynchronizer } from '@colanode/server/synchronizers/node-ar
 import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
 
 import { buildTestApp } from '../helpers/app';
+import { refreshBodySearch } from '../helpers/body-search';
 import {
   buildAuthHeader,
   createAccount,
@@ -307,7 +307,7 @@ it('leaves archives out of what people and agents find, unless asked', async () 
     nodeId: plan,
     content: { type: 'rich_text', blocks: {} },
   });
-  await refreshBodySearchBatch();
+  await refreshBodySearch();
   await f.archive(f.top, true);
 
   const find = async (archived?: true) =>

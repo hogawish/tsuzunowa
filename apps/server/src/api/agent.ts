@@ -44,6 +44,7 @@ import {
   answerRollups,
   readResults,
 } from '@colanode/server/lib/record-results';
+import { currentKeyUse } from '@colanode/server/lib/request-address';
 import { setFileHeaders } from '@colanode/server/lib/storage/file-response';
 import { sendReadFailure } from '@colanode/server/lib/storage/read-failure';
 import {
@@ -95,7 +96,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
       }
       await tx
         .updateTable('agent_keys')
-        .set({ last_used_at: new Date() })
+        .set(currentKeyUse())
         .where('id', '=', key.id)
         .execute();
       await recordAgentEvent(
