@@ -5,7 +5,7 @@ import { findLocalNodes } from '@colanode/ui/lib/transfer/client';
 
 afterEach(() => vi.unstubAllGlobals());
 
-const answer = (executeMutation: () => Promise<unknown>) => {
+const answer = (executeMutation: (input: object) => Promise<unknown>) => {
   const executeQuery = vi.fn(async () => []);
   vi.stubGlobal('window', { colanode: { executeMutation, executeQuery } });
   return executeQuery;
@@ -22,14 +22,17 @@ it('does not take a file for gone while nobody could be asked', async () => {
 });
 
 it('looks here once the server has answered, or cannot be asked this', async () => {
-  const known = vi.fn(async () => ({
+  const known = vi.fn(async (_input: object) => ({
     success: true,
     output: { status: 'missing' },
   }));
   answer(known);
   expect(await findLocalNodes('me', ids)).toEqual([]);
-  // Only files are left out of the sync.
-  expect(known).toHaveBeenCalledTimes(1);
+  // What is not a file can still be archived.
+  expect(known.mock.calls).toMatchObject([
+    [{ by: 'id', id: ids[0] }],
+    [{ by: 'node', id: ids[1] }],
+  ]);
   // A tab from before an update may own the data. It reads files with the sync.
   answer(() => Promise.reject(new Error('Unknown mutation')));
   expect(await findLocalNodes('me', ids)).toEqual([]);

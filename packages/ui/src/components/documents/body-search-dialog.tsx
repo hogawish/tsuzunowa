@@ -45,6 +45,7 @@ export const BodySearchDialog = () => {
               ? 'chat-disabled'
               : 'chat-enabled'
           }
+          canIncludeArchived={server.attributes?.archives === true}
           close={() => setOpen(false)}
         />
       )}
@@ -52,10 +53,17 @@ export const BodySearchDialog = () => {
   );
 };
 
-const BodySearchContents = ({ close }: { close: () => void }) => {
+const BodySearchContents = ({
+  canIncludeArchived,
+  close,
+}: {
+  canIncludeArchived: boolean;
+  close: () => void;
+}) => {
   const { userId, workspaceId, accountId } = useWorkspace();
   const request = useRef(0);
   const [query, setQuery] = useState('');
+  const [archived, setArchived] = useState(false);
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState<BodySearchPage | null>();
   const [online, setOnline] = useState(navigator.onLine);
@@ -108,6 +116,7 @@ const BodySearchContents = ({ close }: { close: () => void }) => {
         userId,
         query: query.trim(),
         cursor,
+        ...(archived && { archived: true }),
       });
       if (id === request.current) setPage(response);
     } catch {
@@ -149,6 +158,21 @@ const BodySearchContents = ({ close }: { close: () => void }) => {
           Search
         </Button>
       </form>
+      {canIncludeArchived && (
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={archived}
+            onChange={(event) => {
+              request.current++;
+              setLoading(false);
+              setPage(undefined);
+              setArchived(event.target.checked);
+            }}
+          />
+          Include archived
+        </label>
+      )}
       {!online && <p role="status">Content search is unavailable offline.</p>}
       {loading && <p role="status">Searching…</p>}
       {page === null && <p role="status">Search is unavailable. Try again.</p>}
@@ -180,6 +204,12 @@ const BodySearchContents = ({ close }: { close: () => void }) => {
                 >
                   <span className="break-words font-medium">
                     {result.name ?? 'Untitled'}
+                    {result.archived && (
+                      <span className="font-normal text-muted-foreground">
+                        {' '}
+                        (archived)
+                      </span>
+                    )}
                   </span>
                   <span className="block break-words text-sm text-muted-foreground">
                     {result.snippet || kindLabels[result.kind]}

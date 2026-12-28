@@ -16,7 +16,10 @@ export class PageSearchQueryHandler
     input: PageSearchQueryInput
   ): Promise<LocalPageNode[]> {
     const workspace = this.getWorkspace(input.userId);
-    const { sql, parameters } = buildPageSearchQuery(input);
+    const { sql, parameters } = buildPageSearchQuery({
+      ...input,
+      archived: workspace.archives?.ids,
+    });
     const result = await workspace.database.executeQuery(
       CompiledQuery.raw(sql, parameters) as CompiledQuery<SelectNode>
     );

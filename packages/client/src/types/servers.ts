@@ -29,6 +29,7 @@ export type ServerAttributes = {
   nodeStates?: boolean;
   /** A first sync can leave out files, and hand them over on request. */
   filesOnOpen?: boolean;
+  archives?: boolean;
 };
 
 export type ServerState = {

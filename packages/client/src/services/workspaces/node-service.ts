@@ -1799,6 +1799,8 @@ export class NodeService {
     this.workspace.databaseAhead?.stop(tombstone.rootId, tombstone.id);
     this.workspace.nodeAhead?.noteDeleted(tombstone.id);
     this.workspace.fileAhead?.noteDeleted(tombstone.id);
+    if (!tombstone.movedToRootId)
+      this.workspace.archives?.noteDeleted(tombstone.id);
     if (tombstone.nodeRevision)
       this.leftRoots.set(
         `${tombstone.id}.${tombstone.rootId}`,

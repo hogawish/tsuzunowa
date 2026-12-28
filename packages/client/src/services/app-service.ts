@@ -355,6 +355,7 @@ export class AppService {
       scopedDocumentSync: config.scopedDocumentSync,
       nodeStates: config.nodeStates,
       filesOnOpen: config.filesOnOpen,
+      archives: config.archives,
       chatEnabled: config.chatEnabled,
       appearance: serverAppearanceSchema.safeParse(config.appearance).data,
       browserStorage: serverBrowserStorageSchema.safeParse(

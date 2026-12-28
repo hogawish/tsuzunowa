@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 
-import type { FileAheadFetchMutationOutput } from '@colanode/client/mutations';
-import type { FileAheadInput } from '@colanode/core';
+import type {
+  FileAheadFetchMutationInput,
+  FileAheadFetchMutationOutput,
+} from '@colanode/client/mutations';
 
 const RETRY_DELAYS = [1_000, 3_000, 10_000];
 const LAST_RETRY_DELAY = 30_000;
@@ -14,11 +16,11 @@ export type FilesAhead = 'asking' | 'here' | 'none' | 'offline';
 
 /**
  * Asks for files that the sync left out: all that a page, folder or row holds,
- * or one by its own id. Goes on asking for as long as it is on screen.
+ * one by its own id, or any node where something is archived. Goes on asking for as long as it is on screen.
  */
 export const useFilesAhead = (
   userId: string,
-  by: FileAheadInput['by'],
+  by: FileAheadFetchMutationInput['by'],
   id: string,
   wanted = true
 ): FilesAhead => {

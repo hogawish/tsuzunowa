@@ -265,6 +265,19 @@ A request that cannot be stored gets status 422, and nothing of it is written:
 }
 ```
 
+Every write to something that is archived, or that is inside an archive, gets
+status 409, also when it adds a child or a file. Nothing of it is written:
+
+```json
+{
+  "message": "Nothing was written. This is archived. Restore it in the app before writing to it."
+}
+```
+
+Reading the revision again does not help here. Someone who manages the Space
+has to restore it first. Restoring changes the revisions, so read again before
+writing. Reading an archive works as before.
+
 An older server answers these routes with 404. The earlier routes for text,
 text fields and names are unchanged.
 

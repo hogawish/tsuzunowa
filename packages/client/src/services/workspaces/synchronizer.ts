@@ -347,7 +347,9 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       userId: this.workspace.userId,
       input: this.input,
       cursor: this.cursor.toString(),
-      ...(this.input.type === 'node.updates' && !this.drained
+      ...((this.input.type === 'node.updates' ||
+        this.input.type === 'node.archives') &&
+      !this.drained
         ? { notifyCaughtUp: true as const }
         : {}),
       chatEnabled: this.cursorKey === this.baseCursorKey,
