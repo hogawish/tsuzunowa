@@ -276,7 +276,7 @@ test('only sorts with a known order are restored, and the others are named', asy
     whole({
       ...tasks,
       [`Home/Tasks ${TASKS}_all.csv`]:
-        'Name,Owner,Count,Due,Label,Late,Unknown\nFirst,A,2,"January 2, 2026",x,"January 2, 2026 9:00 AM",1\n',
+        'Name,Owner,Count,Due,Label,Late,Unknown\nFirst,A,2,"January 2, 2026",x,"January 2, 2026 9:00 AM → 10:00 AM",1\n',
       [`Home/Tasks/First ${ROW}.html`]: page(
         '',
         row([
@@ -284,7 +284,7 @@ test('only sorts with a known order are restored, and the others are named', asy
           ['Count', 'number', '2'],
           ['Due', 'date', '<time datetime="2026-01-02">January 2, 2026</time>'],
           ['Label', 'select', '<span class="selected-value">x</span>'],
-          ['Late', 'date', '<time>January 2, 2026 9:00 AM</time>'],
+          ['Late', 'date', '<time>January 2, 2026 9:00 AM → 10:00 AM</time>'],
         ])
       ),
       [`Home ${HOME}.html`]: page(

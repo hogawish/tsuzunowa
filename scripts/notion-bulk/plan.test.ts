@@ -4919,6 +4919,213 @@ test('with no zone named, a time of day with no zone is said once', () => {
   assert.deepEqual(warned, []);
 });
 
+type FieldRows = Parameters<typeof planNotionFields>[1];
+/** Columns by name with their type, and each row's values by column name. */
+const readFields = (
+  rows: FieldRows,
+  api?: Parameters<typeof planNotionFields>[5],
+  zone: string | undefined = 'Asia/Tokyo',
+  headings = ['Name', 'When']
+) => {
+  const columns = planNotionFields(
+    headings,
+    rows,
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    api,
+    undefined,
+    zone
+  );
+  return {
+    types: Object.fromEntries(
+      columns.map(({ field }) => [field.name, field.type])
+    ),
+    values: rows.map((row) => {
+      const fields = buildNotionRecordFields(columns, row);
+      return Object.fromEntries(
+        columns.flatMap(({ field, options }) => {
+          const value = (fields[field.id] as { value?: unknown } | undefined)
+            ?.value;
+          if (value === undefined) return [];
+          const names = new Map(
+            [...(options?.values() ?? [])].map(({ id, name }) => [id, name])
+          );
+          return [
+            [
+              field.name,
+              Array.isArray(value)
+                ? value.map((id) => names.get(id as string))
+                : value,
+            ],
+          ];
+        })
+      );
+    }),
+  };
+};
+const csvRow = (cell: string) => ({ values: ['Row', cell] });
+const dated = stampRow('date', '2026-01-05', 'January 5, 2026');
+const KEPT = 'When(文字列変換)';
+
+test('a row with only its CSV has its dates read', () => {
+  const read = (cell: string, zone?: string) =>
+    readFields([dated, csvRow(cell)], { When: { type: 'date' } }, zone)
+      .values[1]!;
+  for (const [cell, instant] of [
+    ['March 4, 2030 11:26 AM', '2030-03-04T02:26:00.000Z'],
+    ['March 4, 2030 11:26 PM', '2030-03-04T14:26:00.000Z'],
+    // 12 AM opens the day and 12 PM is noon.
+    ['March 4, 2030 12:05 AM', '2030-03-03T15:05:00.000Z'],
+    ['March 4, 2030 12:05 PM', '2030-03-04T03:05:00.000Z'],
+    ['March 4, 2030 17:00', '2030-03-04T08:00:00.000Z'],
+    ['2030/03/04 17:00', '2030-03-04T08:00:00.000Z'],
+    ['2030/03/04 5:00 PM', '2030-03-04T08:00:00.000Z'],
+    ['2030/03/04', '2030-03-04T00:00:00.000Z'],
+    // A zone in the cell wins over the one the run names.
+    ['March 4, 2030 8:06 AM (UTC)', '2030-03-04T08:06:00.000Z'],
+    ['2030/03/04 13:15 (GMT+9)', '2030-03-04T04:15:00.000Z'],
+    ['2030/03/04 13:15 (GMT-3:30)', '2030-03-04T16:45:00.000Z'],
+  ] as const)
+    assert.deepEqual(read(cell), { When: instant }, cell);
+  assert.deepEqual(read('March 4, 2030 11:26 AM', 'America/New_York'), {
+    When: '2030-03-04T16:26:00.000Z',
+  });
+  for (const cell of [
+    // The day or the month first: which is not said.
+    '02/03/2026',
+    'February 30, 2024 11:26 AM',
+    '2024/02/30',
+    'March 4, 2030 13:24 PM',
+    'March 4, 2030 0:24 AM',
+    'March 4, 2030 24:00',
+    'March 4, 2030 11:26 AM (EST)',
+    'March 4, 2030 11:26 AM (GMT+99)',
+    // A date column holds days, so a range with a time stays text.
+    'March 4, 2030 10:00 AM → 11:00 AM',
+    '2030/03/04 10:00 (GMT+9) → 2030/03/05 11:00 (GMT+9)',
+  ])
+    assert.deepEqual(read(cell), { [KEPT]: cell }, cell);
+});
+
+test('a time in the CSV agrees with the same time in the HTML', () => {
+  const read = (html: string, text: string, cell: string) => ({
+    ...readFields(
+      [dated, { ...stampRow('date', html, text), values: ['Row', cell] }],
+      { When: { type: 'date' } }
+    ).values[1],
+  });
+  const shown = 'March 4, 2030 11:26 AM';
+  // The CSV stops at the minute.
+  assert.deepEqual(read('2030-03-04T11:26:37', shown, shown), {
+    When: '2030-03-04T02:26:37.000Z',
+  });
+  assert.deepEqual(read('2030-03-04T11:25', shown, shown), { [KEPT]: shown });
+  // The datetime never names the zone. The text or the CSV may.
+  const utc = shown + ' (UTC)';
+  assert.deepEqual(read('2030-03-04T11:26', utc, utc), {
+    When: '2030-03-04T11:26:00.000Z',
+  });
+  assert.deepEqual(read('2030-03-04T11:26', shown, utc), {
+    When: '2030-03-04T11:26:00.000Z',
+  });
+  const unread = shown + ' (EST)';
+  assert.deepEqual(read('2030-03-04T11:26', shown, unread), {
+    [KEPT]: unread,
+  });
+});
+
+test('a range keeps its last day where the schema types the column', () => {
+  const range = '2026/01/05 → 2026/01/09';
+  const timed = '2026/01/05 10:00 (GMT+9) → 11:00';
+  const { types, values } = readFields([dated, csvRow(range), csvRow(timed)], {
+    When: { type: 'date' },
+  });
+  assert.deepEqual(types, {
+    When: 'date',
+    'When(終了)': 'date',
+    [KEPT]: 'text',
+  });
+  assert.deepEqual(values.slice(1), [
+    {
+      When: '2026-01-05T00:00:00.000Z',
+      'When(終了)': '2026-01-09T00:00:00.000Z',
+    },
+    { [KEPT]: timed },
+  ]);
+  // With the name of the last day taken, the column stays text whole.
+  assert.deepEqual(
+    readFields(
+      [dated, csvRow(range), csvRow(timed)],
+      { When: { type: 'date' } },
+      undefined,
+      ['Name', 'When', 'When(終了)']
+    ).types,
+    { When: 'text', 'When(終了)': 'text' }
+  );
+});
+
+test('one row with only its CSV does not turn a column into text', () => {
+  const stamp = 'March 27, 2023 5:42 PM';
+  assert.deepEqual(
+    readFields([
+      stampRow('created_time', '2023-03-27T17:42', stamp),
+      csvRow('March 4, 2030 11:26 AM'),
+    ]).types,
+    { When: 'date' }
+  );
+  const tagged = (...names: string[]) => ({
+    values: ['Row', names.join(', ')],
+    properties: new Map([
+      [
+        'When',
+        {
+          type: 'multi_select',
+          text: names.join(''),
+          tags: names.map((name) => ({ name })),
+        },
+      ],
+    ]),
+  });
+  const { types, values } = readFields([
+    tagged('Red', 'Blue'),
+    tagged('Green'),
+    csvRow('Green, Red'),
+  ]);
+  assert.deepEqual(types, { When: 'multi_select' });
+  assert.deepEqual(values[2], { When: ['Green', 'Red'] });
+  // A part that is no option may be half of a name with a comma in it.
+  assert.deepEqual(
+    readFields([tagged('Red', 'Blue'), csvRow('Red, Pink')]).types,
+    { When: 'text' }
+  );
+  assert.deepEqual(
+    readFields([tagged('Red, Blue'), tagged('Red'), csvRow('Red, Red')]).types,
+    { When: 'text' }
+  );
+});
+
+test('a time found only in the CSV asks for a zone too', () => {
+  const warned: string[] = [];
+  const plan = (cell: string) =>
+    planNotionFields(
+      ['Name', 'When'],
+      [dated, csvRow(cell)],
+      new Set<string>(),
+      'Tasks',
+      undefined,
+      { When: { type: 'date' } },
+      undefined,
+      undefined,
+      () => warned.push(cell)
+    );
+  plan('March 4, 2030');
+  plan('March 4, 2030 11:26 AM (UTC)');
+  assert.deepEqual(warned, []);
+  plan('March 4, 2030 11:26 AM');
+  assert.deepEqual(warned, ['March 4, 2030 11:26 AM']);
+});
+
 const relationCell = (name: string, file: string) =>
   name + ' (Folder/' + name.replaceAll(' ', '%20') + '%20' + file + '.html)';
 

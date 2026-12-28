@@ -833,7 +833,8 @@ from a confirmed HTML row can retain types such as multi-select, select, number,
 checkbox and date. A date column that holds ranges becomes two: the start keeps
 the column's name and the last day goes to `<name>(終了)`. Ranges with a time of
 day stay as text. Multi-select uses the exported tags and colors where
-available. Ambiguous values stay as text, and any typed-field fallback appears
+available; a row with only its CSV is split at the commas where every part is
+an option the column is known to have. Ambiguous values stay as text, and any typed-field fallback appears
 in the local report.
 
 Where the exported rows cannot settle a column's type and the harvest holds
@@ -868,7 +869,12 @@ checked, so it is left out and listed with the reason `not-checked`.
 
 A time of day is read on the clock the run's `timeZone` names. Notion writes a
 time with no zone after it, so without that setting the machine running the
-import decides, and the plan warns once that it did. When the row was made and
+import decides, and the plan warns once that it did. A zone written in the cell,
+as in `(UTC)` or `(GMT+9)`, is used instead; the HTML may show it where its
+own `datetime` leaves it out. A row with only its CSV is read the same way,
+from `March 4, 2030 11:26 AM`, `March 4, 2030 17:00` or `2030/03/04 17:00`.
+A date such as `02/03/2026` does not say whether the day or the month comes
+first, and other zone names are not read, so those stay text. When the row was made and
 when it was last touched arrive as ordinary date columns, never as the app's
 own created_at and updated_at, which here would show the day of the import.
 
