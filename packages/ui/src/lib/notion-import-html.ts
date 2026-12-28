@@ -527,19 +527,15 @@ export function rowValuesTable(
       const text = rollupText(name, value);
       if (text !== value) cell.textContent = text;
     }
-    cell
-      .querySelectorAll('.user-icon,.status-dot')
-      .forEach((icon) => icon.remove());
+    cell.querySelectorAll('.status-dot').forEach((icon) => icon.remove());
     cell
       .querySelectorAll('.checkbox-on,.checkbox-off')
       .forEach((box) =>
         box.replaceWith(box.matches('.checkbox-on') ? '☑' : '☐')
       );
     const files = row.matches('.property-row-file');
-    // The export separates several labels or people by style only.
-    cell
-      .querySelectorAll('.selected-value,.user')
-      .forEach((value, index) => index && value.before(', '));
+    // The export separates several labels by style only.
+    cell.querySelectorAll('.selected-value').forEach(separateFromPrevious);
     if (!cell.textContent?.trim() && !cell.querySelector('img,a[href]'))
       continue;
     const value = document.createDocumentFragment();
@@ -614,6 +610,26 @@ function readPageIcon(root: ParentNode, path: string) {
   };
 }
 
+/**
+ * Leaves people as their names, the way a CSV writes them. Notion draws the
+ * first letter of a name for a person without a picture, and separates the
+ * people of one value by style only. Everything that reads the page takes
+ * its text from here, so neither the values nor what is compared with the
+ * CSV has to know about it.
+ */
+function readPeopleAsNames(content: DocumentFragment) {
+  content
+    .querySelectorAll('.user span.user-icon')
+    .forEach((icon) => icon.remove());
+  content.querySelectorAll('td > .user').forEach(separateFromPrevious);
+}
+
+/** Text between two values already separates them. */
+function separateFromPrevious(value: Element) {
+  if (value.previousSibling && value.previousSibling.nodeType === 1)
+    value.before(', ');
+}
+
 export function parseNotionDocument(
   document: Document,
   path: string,
@@ -631,6 +647,7 @@ export function parseNotionDocument(
   template.content
     .querySelectorAll('script,style,link,meta,nav')
     .forEach((node) => node.remove());
+  readPeopleAsNames(template.content);
   const title =
     template.content
       .querySelector('h1.page-title,header h1,title')
