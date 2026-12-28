@@ -113,6 +113,7 @@ export class PageShareMutationHandler
                 everything: input.everything,
                 maxFileSize: input.maxFileSize,
                 keep: true,
+                previous: input.previous,
               },
               retry: 0,
             })

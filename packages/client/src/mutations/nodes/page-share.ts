@@ -11,6 +11,7 @@ import type {
   PageShareSubject,
   PageShareFolderPreview,
   KeptStaticSite,
+  SiteList,
   StaticSiteProgress,
 } from '@colanode/core';
 
@@ -88,6 +89,8 @@ type PageShareAction =
       action: 'keep-static-site';
       everything: boolean;
       maxFileSize: number | null;
+      /** The list of an earlier export, to get only what changed. */
+      previous?: SiteList;
     }
   | { action: 'list-static-sites' }
   | { action: 'download-static-site' | 'delete-static-site'; exportId: string }

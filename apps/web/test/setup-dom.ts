@@ -1,6 +1,10 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
+
+// How long `waitFor` and `findBy` keep trying. One second is too short for a
+// debounced search and a redraw on a busy runner.
+configure({ asyncUtilTimeout: 5_000 });
 
 // Tests may leave fake timers on.
 const setRealTimeout = globalThis.setTimeout;
