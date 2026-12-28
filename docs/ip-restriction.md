@@ -71,8 +71,10 @@ return to the saved settings.
 - A server that cannot read the settings answers 503 for as long as that lasts:
   at startup, and after 30 seconds while the restriction is on. It recovers
   within a few seconds after the database returns.
-- Do not remove `trustedProxies` while the restriction is on. The server would
-  then refuse everyone and log an error at startup.
+- Before switching between the built-in gateway and an external proxy, turn off
+  IP restriction or update `trustedProxies` at the same time. With an incorrect
+  proxy setting the server can refuse everyone. Verify access from an allowed
+  address before turning the restriction back on.
 - With several servers, the screen shows when some have not applied the current
   settings yet.
 - Refusals are logged once a minute per address.
