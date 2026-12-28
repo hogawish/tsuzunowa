@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import type { StaticSiteProgress } from '@colanode/core';
 import { KeptStaticSites } from '@colanode/ui/components/pages/kept-static-sites';
+import { StaticSiteFolderUpdate } from '@colanode/ui/components/pages/static-site-folder-update';
 import {
   describeStaticSite,
   StaticSiteProblems,
@@ -183,6 +184,12 @@ export const StaticSiteExport = ({
       )}
       {error && <p role="alert">{error}</p>}
       {progress && <StaticSiteProblems progress={progress} />}
+      <StaticSiteFolderUpdate
+        nodeId={nodeId}
+        everything={everything}
+        maxFileSize={sizes[size]!.value}
+        disabled={busy || disabled}
+      />
       <KeptStaticSites
         nodeId={nodeId}
         revision={keptRevision}
