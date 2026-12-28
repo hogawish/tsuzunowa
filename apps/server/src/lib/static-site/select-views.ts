@@ -8,6 +8,12 @@ import {
   type FieldAttributes,
   type SortableRecord,
 } from '@colanode/core';
+import {
+  createTurns,
+  inTurns,
+  sortInTurns,
+  type Turns,
+} from '@colanode/server/lib/static-site/turns';
 
 export type SiteView = DatabaseViewAttributes & { id: string };
 
@@ -61,6 +67,8 @@ type SelectInput = {
   embeddedViewIds?: ReadonlySet<string>;
   /** Adds a table of every row and column, which the person has to ask for. */
   everything?: { name: string };
+  /** A database can have very many rows, and others are waiting. */
+  turns?: Turns;
 };
 
 const boardGroupTypes = new Set<FieldAttributes['type']>([
@@ -94,53 +102,64 @@ const groupValues = (field: FieldAttributes, record: SortableRecord) => {
   return typeof value === 'string' ? [value] : [];
 };
 
-const selectBoard = (
+const selectBoard = async (
   view: SiteView,
   field: FieldAttributes,
   records: SortableRecord[],
-  fields: Record<string, FieldAttributes>
-): SelectedView['board'] | undefined => {
+  fields: Record<string, FieldAttributes>,
+  turns: Turns
+): Promise<SelectedView['board'] | undefined> => {
   if (!boardGroupTypes.has(field.type)) return undefined;
   const hasOptions = field.type === 'select' || field.type === 'multi_select';
 
+  // The records arrive in the order of the view; only an arranged column
+  // departs from it.
+  const held = new Map<string | null, SortableRecord[]>();
+  for await (const record of inTurns(records, turns)) {
+    const values = new Set(groupValues(field, record));
+    for (const value of values.size ? values : [null]) {
+      const column = held.get(value);
+      if (column) column.push(record);
+      else held.set(value, [record]);
+    }
+  }
   const values = hasOptions
     ? Object.values(field.options ?? {})
         .sort((a, b) => compareString(a.index, b.index))
         .map(({ id }) => id)
-    : [...new Set(records.flatMap((record) => groupValues(field, record)))];
-  const inColumn = (value: string | null) => {
+    : [...held.keys()].filter((value) => value !== null);
+  const inColumn = async (value: string | null) => {
     const saved =
       view.boardCardOrder?.[
         // As boardColumnOrderKey writes it.
         JSON.stringify([field.id, value])
       ];
-    const found = records.filter((record) => {
-      const held = groupValues(field, record);
-      return value === null ? held.length === 0 : held.includes(value);
-    });
-    // The records arrive in the order of the view; only an arranged column
-    // departs from it.
+    const found = held.get(value) ?? [];
     return saved?.length
-      ? found.sort(
-          buildRecordComparator(Object.values(view.sorts ?? {}), fields, saved)
+      ? sortInTurns(
+          found,
+          buildRecordComparator(Object.values(view.sorts ?? {}), fields, saved),
+          turns
         )
       : found;
   };
-  return {
-    field,
-    columns: [...values, ...(field.type === 'created_by' ? [] : [null])].map(
-      (value) => ({
-        value,
-        recordIds: inColumn(value).map(({ id }) => id),
-      })
-    ),
-  };
+  const columns: SiteBoardColumn[] = [];
+  for (const value of [
+    ...values,
+    ...(field.type === 'created_by' ? [] : [null]),
+  ])
+    columns.push({
+      value,
+      recordIds: (await inColumn(value)).map(({ id }) => id),
+    });
+  return { field, columns };
 };
 
-const selectView = (
+const selectView = async (
   view: SiteView,
-  { fields, records, userId }: SelectInput
-): SelectedView => {
+  { fields, records, userId }: SelectInput,
+  turns: Turns
+): Promise<SelectedView> => {
   const layout = getDatabaseViewLayout(view);
   const sorts = Object.values(view.sorts ?? {});
   const chosen =
@@ -157,13 +176,19 @@ const selectView = (
     fields,
     userId
   );
-  const shown = records
-    .filter((record) => (!chosen || chosen.has(record.id)) && matches(record))
-    .sort(buildRecordComparator(sorts, fields, saved));
+  const matching: SortableRecord[] = [];
+  for await (const record of inTurns(records, turns))
+    if ((!chosen || chosen.has(record.id)) && matches(record))
+      matching.push(record);
+  const shown = await sortInTurns(
+    matching,
+    buildRecordComparator(sorts, fields, saved),
+    turns
+  );
   const group = view.groupBy ? fields[view.groupBy] : undefined;
   const board =
     layout === 'board' && group
-      ? selectBoard(view, group, shown, fields)
+      ? await selectBoard(view, group, shown, fields, turns)
       : undefined;
   const placedBy = findPlacingFields(view, layout, fields);
   // These layouts show no rows, only a prompt, until somebody picks a field.
@@ -218,14 +243,18 @@ const selectView = (
  * Picks what an exported database shows, which is exactly what its views show.
  * It is the only way for a record or a field to get into the files.
  */
-export const selectViews = (input: SelectInput): SelectedDatabase => {
-  const views = input.views
+export const selectViews = async (
+  input: SelectInput
+): Promise<SelectedDatabase> => {
+  const turns = input.turns ?? createTurns();
+  const views: SelectedView[] = [];
+  for (const view of input.views
     .filter((view) => !view.inline || input.embeddedViewIds?.has(view.id))
-    .sort((a, b) => compareString(a.index, b.index))
-    .map((view) => selectView(view, input));
+    .sort((a, b) => compareString(a.index, b.index)))
+    views.push(await selectView(view, input, turns));
   if (input.everything)
     views.push(
-      selectView(
+      await selectView(
         {
           id: 'everything',
           type: 'database_view',
@@ -234,7 +263,8 @@ export const selectViews = (input: SelectInput): SelectedDatabase => {
           name: input.everything.name,
           index: '',
         },
-        input
+        input,
+        turns
       )
     );
 
@@ -242,7 +272,7 @@ export const selectViews = (input: SelectInput): SelectedDatabase => {
   for (const view of views) {
     const ids = view.fields.map(({ field }) => field.id);
     ids.push(...view.placedBy.map(({ id }) => id));
-    for (const recordId of view.recordIds) {
+    for await (const recordId of inTurns(view.recordIds, turns)) {
       const shown = records.get(recordId) ?? new Set();
       for (const id of ids) shown.add(id);
       records.set(recordId, shown);

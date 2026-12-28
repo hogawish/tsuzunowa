@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 
 import {
@@ -202,7 +203,7 @@ const createRenderer = (site: Site) => {
     databaseId: string,
     path: string,
     viewId: string | null
-  ): string | null => {
+  ): Iterable<string> | null => {
     const found = site.databases.get(databaseId);
     if (!found) return null;
     const references: SiteDatabaseReferences = {
@@ -230,7 +231,28 @@ const createRenderer = (site: Site) => {
     });
   };
 
-  const references = (path: string): SiteReferences => ({
+  // A table can be far longer than the page around it. Its place is marked, and
+  // it is drawn row by row when the page is written.
+  const mark = randomUUID();
+  const marks = new RegExp(`<!--${mark}:(\\d+)-->`);
+  const placeDatabase = (
+    tables: Iterable<string>[],
+    ...[databaseId, path, viewId]: Parameters<typeof databaseAt>
+  ): string | null => {
+    const table = databaseAt(databaseId, path, viewId);
+    return table && `<!--${mark}:${tables.push(table) - 1}-->`;
+  };
+  const fillIn = function* (html: string, tables: Iterable<string>[]) {
+    // Every second part is the number in a mark.
+    for (const [index, part] of html.split(marks).entries())
+      if (index % 2) yield* tables[Number(part)]!;
+      else yield part;
+  };
+
+  const references = (
+    path: string,
+    tables: Iterable<string>[]
+  ): SiteReferences => ({
     link: link(path),
     person,
     file: (id) => {
@@ -238,7 +260,7 @@ const createRenderer = (site: Site) => {
       return file ? fileLink(file, path) : null;
     },
     database: (id, viewId) => {
-      const html = databaseAt(id, path, viewId);
+      const html = placeDatabase(tables, id, path, viewId);
       return (
         html &&
         tag(
@@ -316,8 +338,9 @@ const createRenderer = (site: Site) => {
   const renderPage = (
     entry: SiteEntry,
     body: Parameters<typeof renderDocument>[1]
-  ): string => {
-    const refer = references(entry.path);
+  ): Iterable<string> => {
+    const tables: Iterable<string>[] = [];
+    const refer = references(entry.path, tables);
     const placed = new Set(Object.keys(body?.blocks ?? {}));
     // What the text does not place would otherwise have no way in.
     const others = [...entry.children]
@@ -331,14 +354,14 @@ const createRenderer = (site: Site) => {
       entry.kind === 'folder'
         ? [...entry.files].flatMap((id) => refer.file(id) ?? [])
         : [];
-    return renderShell(
+    const html = renderShell(
       entry.path,
       entry.name,
       renderTrail(entry) +
         tag('h1', { class: 'page-title' }, escapeHtml(entry.name)) +
         (entry.kind === 'record' ? renderFields(entry) : '') +
         (entry.kind === 'database'
-          ? (databaseAt(entry.id, entry.path, null) ?? '')
+          ? (placeDatabase(tables, entry.id, entry.path, null) ?? '')
           : '') +
         tag(
           'div',
@@ -360,6 +383,7 @@ const createRenderer = (site: Site) => {
           : ''),
       sidebar.lineOf(entry)
     );
+    return tables.length ? fillIn(html, tables) : [html];
   };
 
   const renderContents = (): string => {

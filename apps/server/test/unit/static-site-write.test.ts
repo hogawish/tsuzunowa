@@ -189,7 +189,7 @@ const entry = (
   ...extra,
 });
 
-const buildSite = (everything = false): Site => {
+const buildSite = async (everything = false): Promise<Site> => {
   const views = [
     view('a'),
     view('b', {
@@ -207,7 +207,7 @@ const buildSite = (everything = false): Site => {
     }),
     view('elsewhere', { inline: true, name: 'HIDDEN-VIEW', filters: {} }),
   ];
-  const selected = selectViews({
+  const selected = await selectViews({
     fields,
     views,
     records,
@@ -337,7 +337,8 @@ const bodies = new Map([
   ['r1', body('r1', { type: 'paragraph', content: text('Body of a row') })],
 ]);
 
-const write = async (site = buildSite()) => {
+const write = async (given?: Site) => {
+  const site = given ?? (await buildSite());
   const chunks: Uint8Array[] = [];
   const zip = new ZipWriter(async (chunk) => {
     chunks.push(Uint8Array.from(chunk));
@@ -378,7 +379,9 @@ it('keeps what no view shows out of every file', () => {
 });
 
 it('includes hidden rows and columns only when asked to', async () => {
-  const all = Buffer.concat([...unpack(await write(buildSite(true))).values()]);
+  const all = Buffer.concat([
+    ...unpack(await write(await buildSite(true))).values(),
+  ]);
   for (const name of ['HIDDEN-ROW', 'HIDDEN-FIELD', 'HIDDEN-VALUE-r3'])
     expect(all.includes(name)).toBe(true);
   // A view kept for another page is not a row or a column.
@@ -439,7 +442,7 @@ it('gives the sidebar the exported page at the top, and no rows', () => {
 });
 
 it('keeps the order of the sidebar in the app', async () => {
-  const site = buildSite();
+  const site = await buildSite();
   site.entries.get('page')!.tree = [
     { type: 'space', children: { db: { id: 'db', index: 'Zz' } } } as never,
   ];
@@ -495,7 +498,7 @@ it('stops when nobody takes the archive any more', async () => {
   });
   const closed = vi.fn();
   await expect(
-    writeSite(buildSite(), zip, {
+    writeSite(await buildSite(), zip, {
       loadBodies: async () => new Map(),
       openFile: async () => {
         const stream = Readable.from([Buffer.alloc(100_000), Buffer.alloc(9)]);
@@ -508,7 +511,7 @@ it('stops when nobody takes the archive any more', async () => {
 });
 
 it('ends an unfinished circle of blocks', async () => {
-  const site = buildSite();
+  const site = await buildSite();
   bodies.set(
     'child',
     body(

@@ -8,6 +8,7 @@ import {
   classes,
   colorClass,
   escapeHtml,
+  openTag,
   tag,
 } from '@colanode/server/lib/static-site/html';
 import type {
@@ -190,12 +191,12 @@ type ViewInput = {
   references: SiteDatabaseReferences;
 };
 
-const renderView = ({
+const renderView = function* ({
   view,
   nameField,
   records,
   references,
-}: ViewInput): string => {
+}: ViewInput): Generator<string> {
   // A calendar, a timeline and a canvas are written as the rows they show,
   // with the date or the field that gives each its place.
   const isRows = view.layout === 'table' || view.layout in layoutNames;
@@ -208,7 +209,15 @@ const renderView = ({
       ]
     : view.fields;
   const number = new Map(view.recordIds.map((id, index) => [id, index]));
-  const rows = (ids: string[]) => ids.flatMap((id) => records.get(id) ?? []);
+  const rows = function* (
+    ids: string[],
+    draw: (record: SortableRecord) => string
+  ) {
+    for (const id of ids) {
+      const record = records.get(id);
+      if (record) yield draw(record);
+    }
+  };
   const nameOf = (record: SortableRecord) =>
     record.name
       ? tag('span', { class: 'row-name' }, escapeHtml(record.name))
@@ -247,7 +256,7 @@ const renderView = ({
       nameOf(record)
     );
 
-  const renderTable = () => {
+  const renderTable = function* () {
     const widths = [
       Math.max(view.nameWidth ?? 300, 300),
       ...columns.map(({ field, width }) =>
@@ -255,183 +264,158 @@ const renderView = ({
       ),
     ];
     const total = widths.reduce((sum, width) => sum + width, 0);
-    return tag(
-      'div',
-      { class: 'table-scroll', tabindex: 0 },
+    yield openTag('div', { class: 'table-scroll', tabindex: 0 }) +
+      openTag('table', {
+        class: classes('rows', view.wrapCells && 'wrap'),
+        style: `width:${total}px`,
+      }) +
       tag(
-        'table',
-        {
-          class: classes('rows', view.wrapCells && 'wrap'),
-          style: `width:${total}px`,
-        },
+        'colgroup',
+        {},
+        ...widths.map((width) => tag('col', { style: `width:${width}px` }))
+      ) +
+      tag(
+        'thead',
+        {},
         tag(
-          'colgroup',
+          'tr',
           {},
-          ...widths.map((width) => tag('col', { style: `width:${width}px` }))
-        ),
-        tag(
-          'thead',
-          {},
-          tag(
-            'tr',
-            {},
-            tag('th', { scope: 'col' }, escapeHtml(nameField)),
-            ...columns.map(({ field }) =>
-              tag('th', { scope: 'col' }, escapeHtml(field.name))
-            )
-          )
-        ),
-        tag(
-          'tbody',
-          { 'data-rows': true },
-          ...rows(view.recordIds).map((record) =>
-            tag(
-              'tr',
-              rowAttributes(record),
-              tag(
-                'td',
-                { 'data-field': 'name', 'data-key': record.name },
-                link(record, 'row-link', nameOf(record))
-              ),
-              ...columns.map(({ field }, index) => {
-                const value = renderValue(field, record, references);
-                return tag(
-                  'td',
-                  valueAttributes(index, value),
-                  value.html && tag('div', { class: 'cell' }, value.html)
-                );
-              })
-            )
+          tag('th', { scope: 'col' }, escapeHtml(nameField)),
+          ...columns.map(({ field }) =>
+            tag('th', { scope: 'col' }, escapeHtml(field.name))
           )
         )
+      ) +
+      openTag('tbody', { 'data-rows': true });
+    yield* rows(view.recordIds, (record) =>
+      tag(
+        'tr',
+        rowAttributes(record),
+        tag(
+          'td',
+          { 'data-field': 'name', 'data-key': record.name },
+          link(record, 'row-link', nameOf(record))
+        ),
+        ...columns.map(({ field }, index) => {
+          const value = renderValue(field, record, references);
+          return tag(
+            'td',
+            valueAttributes(index, value),
+            value.html && tag('div', { class: 'cell' }, value.html)
+          );
+        })
       )
     );
+    yield '</tbody></table></div>';
   };
 
-  const renderList = () =>
-    tag(
-      'ul',
-      { class: 'list', 'data-rows': true },
-      ...rows(view.recordIds).map((record) => {
-        const values = cardFields(record);
-        return tag(
-          'li',
-          rowAttributes(record),
-          link(record, 'list-name', name(record)),
-          values && tag('div', { class: 'list-fields' }, values)
-        );
-      })
-    );
+  const renderList = function* () {
+    yield openTag('ul', { class: 'list', 'data-rows': true });
+    yield* rows(view.recordIds, (record) => {
+      const values = cardFields(record);
+      return tag(
+        'li',
+        rowAttributes(record),
+        link(record, 'list-name', name(record)),
+        values && tag('div', { class: 'list-fields' }, values)
+      );
+    });
+    yield '</ul>';
+  };
 
-  const renderGallery = () => {
+  const renderGallery = function* () {
     const mode = view.gallery?.cover ?? 'first-image';
-    return tag(
-      'div',
-      { class: 'gallery', 'data-rows': true },
-      ...rows(view.recordIds).map((record) => {
-        const cover =
-          mode === 'none' ? null : references.cover(record.id, mode);
-        const values = cardFields(record);
-        return tag(
+    yield openTag('div', { class: 'gallery', 'data-rows': true });
+    yield* rows(view.recordIds, (record) => {
+      const cover = mode === 'none' ? null : references.cover(record.id, mode);
+      const values = cardFields(record);
+      return tag(
+        'div',
+        { class: 'gallery-card', ...rowAttributes(record) },
+        cover?.href
+          ? tag(
+              'div',
+              {
+                class: classes(
+                  'cover',
+                  `cover-${view.gallery?.size ?? 'medium'}`,
+                  view.gallery?.aspect === 'contain' && 'cover-contain'
+                ),
+              },
+              tag('img', { src: cover.href, loading: 'lazy' })
+            )
+          : '',
+        tag(
           'div',
-          { class: 'gallery-card', ...rowAttributes(record) },
-          cover?.href
-            ? tag(
-                'div',
-                {
-                  class: classes(
-                    'cover',
-                    `cover-${view.gallery?.size ?? 'medium'}`,
-                    view.gallery?.aspect === 'contain' && 'cover-contain'
-                  ),
-                },
-                tag('img', { src: cover.href, loading: 'lazy' })
-              )
-            : '',
-          tag(
-            'div',
-            { class: 'gallery-details' },
-            link(record, 'card-link', name(record)),
-            values &&
-              tag(
-                'div',
-                {
-                  class: classes(
-                    'card-fields',
-                    view.gallery?.compact && 'compact'
-                  ),
-                },
-                values
-              )
-          )
-        );
-      })
-    );
+          { class: 'gallery-details' },
+          link(record, 'card-link', name(record)),
+          values &&
+            tag(
+              'div',
+              {
+                class: classes(
+                  'card-fields',
+                  view.gallery?.compact && 'compact'
+                ),
+              },
+              values
+            )
+        )
+      );
+    });
+    yield '</div>';
   };
 
-  const renderBoard = () => {
-    if (!view.board)
-      return tag('p', { class: 'empty' }, 'This board has no group.');
+  const renderBoard = function* () {
+    if (!view.board) {
+      yield tag('p', { class: 'empty' }, 'This board has no group.');
+      return;
+    }
     const { field, columns: lanes } = view.board;
     const options =
       field.type === 'select' || field.type === 'multi_select'
         ? (field.options ?? {})
         : null;
-    return tag(
-      'div',
-      { class: 'board', tabindex: 0 },
-      ...lanes
-        // An option without cards still names itself on the board, as there.
-        .map(({ value, recordIds }) => {
-          const option = value && options ? options[value] : undefined;
-          const title =
-            value === null
-              ? tag(
-                  'span',
-                  { class: 'unnamed' },
-                  escapeHtml(`No ${field.name}`)
-                )
-              : option
-                ? tag(
-                    'span',
-                    {
-                      class: classes(
-                        'badge',
-                        colorClass('option', option.color)
-                      ),
-                    },
-                    escapeHtml(option.name)
-                  )
-                : tag('span', {}, escapeHtml(references.person(value)));
-          return tag(
-            'div',
-            { class: 'lane' },
-            tag(
-              'div',
-              { class: 'lane-title' },
-              title,
-              tag(
+    yield openTag('div', { class: 'board', tabindex: 0 });
+    // An option without cards still names itself on the board, as there.
+    for (const { value, recordIds } of lanes) {
+      const option = value && options ? options[value] : undefined;
+      const title =
+        value === null
+          ? tag('span', { class: 'unnamed' }, escapeHtml(`No ${field.name}`))
+          : option
+            ? tag(
                 'span',
-                { class: 'lane-count', 'data-count': true },
-                String(recordIds.length)
+                {
+                  class: classes('badge', colorClass('option', option.color)),
+                },
+                escapeHtml(option.name)
               )
-            ),
-            tag(
-              'div',
-              { class: 'lane-cards', 'data-rows': true },
-              ...rows(recordIds).map((record) => {
-                const values = cardFields(record);
-                return tag(
-                  'div',
-                  { class: 'board-card', ...rowAttributes(record) },
-                  link(record, 'card-link', name(record)),
-                  values && tag('div', { class: 'card-fields' }, values)
-                );
-              })
-            )
-          );
-        })
-    );
+            : tag('span', {}, escapeHtml(references.person(value)));
+      yield openTag('div', { class: 'lane' }) +
+        tag(
+          'div',
+          { class: 'lane-title' },
+          title,
+          tag(
+            'span',
+            { class: 'lane-count', 'data-count': true },
+            String(recordIds.length)
+          )
+        ) +
+        openTag('div', { class: 'lane-cards', 'data-rows': true });
+      yield* rows(recordIds, (record) => {
+        const values = cardFields(record);
+        return tag(
+          'div',
+          { class: 'board-card', ...rowAttributes(record) },
+          link(record, 'card-link', name(record)),
+          values && tag('div', { class: 'card-fields' }, values)
+        );
+      });
+      yield '</div></div>';
+    }
+    yield '</div>';
   };
 
   const draw =
@@ -443,50 +427,52 @@ const renderView = ({
           ? renderBoard
           : renderTable;
   const shownAs = layoutNames[view.layout];
-  return tag(
-    'section',
-    {
-      class: 'view',
-      'data-view': true,
-      'data-name': view.name || 'Unnamed',
-      // Only what is on show can be chosen in a filter.
-      'data-fields': JSON.stringify([
-        { id: 'name', name: nameField, type: 'text' },
-        ...columns.map(({ field }, index) => ({
-          id: String(index),
-          name: field.name,
-          type: field.type,
-        })),
-      ]),
-    },
-    tag('h3', { class: 'view-name' }, escapeHtml(view.name || 'Unnamed')),
-    shownAs
+  yield openTag('section', {
+    class: 'view',
+    'data-view': true,
+    'data-name': view.name || 'Unnamed',
+    // Only what is on show can be chosen in a filter.
+    'data-fields': JSON.stringify([
+      { id: 'name', name: nameField, type: 'text' },
+      ...columns.map(({ field }, index) => ({
+        id: String(index),
+        name: field.name,
+        type: field.type,
+      })),
+    ]),
+  }) +
+    tag('h3', { class: 'view-name' }, escapeHtml(view.name || 'Unnamed')) +
+    (shownAs
       ? tag(
           'p',
           { class: 'view-note' },
           `${shownAs} view, written here as a table.`
         )
-      : '',
-    draw(),
-    view.recordIds.length ? '' : tag('p', { class: 'empty' }, 'No records')
-  );
+      : '');
+  yield* draw();
+  if (!view.recordIds.length) yield tag('p', { class: 'empty' }, 'No records');
+  yield '</section>';
 };
 
-/** Draws the tabs of a database. The script of the page only picks one. */
-export const renderDatabase = (
+/**
+ * Draws the tabs of a database, row by row. The script of the page only picks
+ * one of them.
+ */
+export const renderDatabase = function* (
   input: Omit<ViewInput, 'view'> & {
     views: SelectedView[];
     /** The tab that stands open first, and otherwise the first of them. */
     initialViewId?: string | null;
   }
-): string => {
+): Generator<string> {
   const { views, initialViewId, ...rest } = input;
   const initial = views.findIndex(({ id }) => id === initialViewId);
-  return tag(
-    'div',
-    { class: 'database', 'data-database': Math.max(initial, 0) },
-    ...(views.length
-      ? views.map((view) => renderView({ view, ...rest }))
-      : [tag('p', { class: 'empty' }, 'This database has no views.')])
-  );
+  yield openTag('div', {
+    class: 'database',
+    'data-database': Math.max(initial, 0),
+  });
+  for (const view of views) yield* renderView({ view, ...rest });
+  if (!views.length)
+    yield tag('p', { class: 'empty' }, 'This database has no views.');
+  yield '</div>';
 };
