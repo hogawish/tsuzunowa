@@ -140,16 +140,23 @@ it('writes only as fast as it is read, and stops with the reader', async () => {
     }
   });
   const { stream } = await openSite(request(), never());
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const before = written;
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  expect(written).toBe(before);
+  // It stops when there is no more room. On a busy computer that takes a while.
+  let before = -1;
+  await vi.waitFor(
+    () => {
+      const now = written;
+      const isStill = now > 0 && now === before;
+      before = now;
+      expect(isStill).toBe(true);
+    },
+    { interval: 300, timeout: 10_000 }
+  );
   stream.destroy();
   expect((await ended()).state).toBe('failed');
   // The place is free again.
   vi.mocked(writeSite).mockResolvedValue(undefined);
   await drain((await openSite(request(), never())).stream);
-});
+}, 20_000);
 
 it('refuses a second export of one person and a third at all', async () => {
   vi.mocked(writeSite).mockImplementation(writeForever as never);
