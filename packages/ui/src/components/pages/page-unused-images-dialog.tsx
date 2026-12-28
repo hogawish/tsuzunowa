@@ -11,6 +11,7 @@ import {
 } from '@colanode/ui/components/ui/dialog';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
 import { useLiveQuery } from '@colanode/ui/hooks/use-live-query';
 import { overThisPage } from '@colanode/ui/lib/node-modal';
 
@@ -36,6 +37,8 @@ export const PageUnusedImagesDialog = ({
         .orderBy(({ nodes }) => nodes.createdAt, 'desc'),
     [userId, pageId]
   );
+
+  const ahead = useFilesAhead(userId, 'parent', pageId);
 
   const content = document.data?.content;
   const referenced = new Set<string>();
@@ -73,11 +76,11 @@ export const PageUnusedImagesDialog = ({
             settings.
           </DialogDescription>
         </DialogHeader>
-        {document.isError || children.isError ? (
+        {document.isError || children.isError || ahead === 'offline' ? (
           <p role="alert" className="text-sm">
             Could not check the images on this page.
           </p>
-        ) : document.isPending || children.isLoading ? (
+        ) : document.isPending || children.isLoading || ahead === 'asking' ? (
           <p role="status" className="text-sm">
             Checking images…
           </p>

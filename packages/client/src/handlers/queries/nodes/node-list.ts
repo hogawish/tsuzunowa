@@ -33,6 +33,7 @@ export class NodeListQueryHandler
 
   private async fetchNodes(input: NodeListQueryInput): Promise<SelectNode[]> {
     const workspace = this.getWorkspace(input.userId);
+    workspace.fileAhead?.noteQuery(input.filters);
 
     const filterQuery = buildNodeFiltersQuery(input.filters);
     const sortQuery = buildNodeSortsQuery(input.sorts);

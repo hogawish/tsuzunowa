@@ -8,6 +8,7 @@ import { GridLayout } from '@colanode/ui/components/folders/grids/grid-layout';
 import { ListLayout } from '@colanode/ui/components/folders/lists/list-layout';
 import { FolderContext } from '@colanode/ui/contexts/folder';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
 import { overThisPage } from '@colanode/ui/lib/node-modal';
 
 const FILES_PER_PAGE = 100;
@@ -41,6 +42,8 @@ export const FolderFiles = ({
     [workspace.userId, id]
   );
 
+  const ahead = useFilesAhead(workspace.userId, 'parent', id);
+
   const files = fileListQuery.data.map((node) => node as LocalFileNode);
 
   return (
@@ -62,6 +65,13 @@ export const FolderFiles = ({
         onMove: () => {},
       }}
     >
+      {(ahead === 'offline' || (ahead === 'asking' && files.length === 0)) && (
+        <p role="status" className="p-2 text-sm text-muted-foreground">
+          {ahead === 'offline'
+            ? 'Some files in this folder may not be on this device yet. They will show once you are connected.'
+            : 'Loading files…'}
+        </p>
+      )}
       {match(folderLayout)
         .with('grid', () => <GridLayout />)
         .with('list', () => <ListLayout />)
