@@ -768,6 +768,26 @@ it('invites a new guest and edits the original body only for a page editor', asy
       .execute()
   ).toEqual([]);
 
+  // Locked by someone in the Workspace while the guest has the page open.
+  const lock = (locked: boolean) =>
+    updateNode({
+      nodeId: pageId,
+      userId: admin.id,
+      workspaceId: workspace.id,
+      updater: (current) =>
+        current.type === 'page' ? { ...current, locked } : null,
+    });
+  await lock(true);
+  expect((await read()).json()).toMatchObject({ canEdit: false, locked: true });
+  const late = await edit((await read()).json().revision, 'Typed before');
+  expect(late.json()).toEqual({ revision: expect.any(String), locked: true });
+  expect((await read()).json().content.blocks[blockId].content[0].text).toBe(
+    'Typed before'
+  );
+  await lock(false);
+  expect((await read()).json()).toMatchObject({ canEdit: true });
+  expect((await read()).json()).not.toHaveProperty('locked');
+
   const setChildShare = (enabled: boolean) =>
     app.inject({
       method: 'PUT',

@@ -28,6 +28,8 @@ import { editorColors } from '@colanode/ui/lib/editor';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface TableCellContextMenuProps extends NodeViewProps {
+  /** Leaves the right click to what is around the cell. */
+  disabled: boolean;
   children: React.ReactNode;
 }
 
@@ -35,6 +37,7 @@ export const TableCellContextMenu = ({
   editor,
   node,
   updateAttributes,
+  disabled,
   children,
 }: TableCellContextMenuProps) => {
   const textAlign = node.attrs.align ?? 'left';
@@ -42,7 +45,9 @@ export const TableCellContextMenu = ({
 
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+      <ContextMenuTrigger asChild disabled={disabled}>
+        {children}
+      </ContextMenuTrigger>
       <ContextMenuContent className="w-52">
         <ContextMenuLabel>Cell Actions</ContextMenuLabel>
         <ContextMenuSub>

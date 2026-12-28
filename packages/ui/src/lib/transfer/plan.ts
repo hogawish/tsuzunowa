@@ -665,7 +665,14 @@ export const planTransfer = (
     };
     switch (item.kind) {
       case 'page':
-        return { ...planned, attributes: { type: 'page', ...base } };
+        return {
+          ...planned,
+          attributes: {
+            type: 'page',
+            ...base,
+            ...(item.locked && { locked: true }),
+          },
+        };
       case 'folder':
         return { ...planned, attributes: { type: 'folder', ...base } };
       case 'record':

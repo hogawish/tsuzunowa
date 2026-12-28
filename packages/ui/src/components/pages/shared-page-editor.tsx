@@ -5,6 +5,7 @@ import { UndoRedo } from '@tiptap/extensions';
 import { EditorContent, useEditor, type JSONContent } from '@tiptap/react';
 import { isEqual } from 'lodash-es';
 import { useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 
 import { buildEditorContent, mapContentsToBlocks } from '@colanode/client/lib';
 import { getBlockIndent, type RichTextContent } from '@colanode/core';
@@ -86,7 +87,10 @@ import { ActionMenu, ToolbarMenu } from '@colanode/ui/editor/menus';
 interface SharedPageEditorProps {
   pageId: string;
   content: RichTextContent;
-  onSave: (content: RichTextContent) => Promise<void>;
+  /** Resolves to whether the page is locked now. */
+  onSave: (content: RichTextContent) => Promise<boolean>;
+  /** Called once all that was typed before the lock is saved. */
+  onLocked: () => void;
   onUnsupported: () => void;
 }
 
@@ -95,6 +99,7 @@ export const SharedPageEditor = ({
   pageId,
   content,
   onSave,
+  onLocked,
   onUnsupported,
 }: SharedPageEditorProps) => {
   const [externalReference, setExternalReference] =
@@ -102,6 +107,7 @@ export const SharedPageEditor = ({
   const [pending, setPending] = useState<JSONContent | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [locked, setLocked] = useState(false);
   const [unsupported, setUnsupported] = useState(false);
   const referencePlacement = useRef(
     Object.values(content.blocks).filter((block) =>
@@ -266,11 +272,15 @@ export const SharedPageEditor = ({
             ([, block]) => !referenceTypes.has(block.type)
           )
         );
-        await saveRef.current({ type: 'rich_text', blocks: editable });
+        const lockedNow = await saveRef.current({
+          type: 'rich_text',
+          blocks: editable,
+        });
         indexes.current = new Map(
           Object.values(blocks).map(({ id, index }) => [id, index])
         );
         setSaved(pending);
+        if (lockedNow) setLocked(true);
       } catch (cause) {
         setError(
           cause instanceof Error ? cause.message : 'Could not save the page.'
@@ -281,6 +291,38 @@ export const SharedPageEditor = ({
     }, 500);
     return () => window.clearTimeout(timer);
   }, [pageId, pending, saved, saving, unsupported]);
+
+  const onLockedRef = useRef(onLocked);
+  onLockedRef.current = onLocked;
+  const [stopped, setStopped] = useState(false);
+  useEffect(() => {
+    if (!locked || !editor?.isEditable) return;
+    const stop = () => {
+      editor.setEditable(false, false);
+      editor.view.dispatch(editor.state.tr);
+      setStopped(true);
+    };
+    if (!editor.view.composing) {
+      stop();
+      return;
+    }
+    // Stopped in the middle, the text being composed would be cut short.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const composed = () => {
+      timer = setTimeout(stop, 0);
+    };
+    const { dom } = editor.view;
+    dom.addEventListener('compositionend', composed, { once: true });
+    return () => {
+      clearTimeout(timer);
+      dom.removeEventListener('compositionend', composed);
+    };
+  }, [locked, editor]);
+  useEffect(() => {
+    if (!stopped || dirty) return;
+    toast.info('This page was locked. What you typed before is saved.');
+    onLockedRef.current();
+  }, [stopped, dirty]);
 
   useEffect(() => {
     if (unsupported) onUnsupported();

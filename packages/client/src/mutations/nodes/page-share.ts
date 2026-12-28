@@ -40,6 +40,8 @@ export type SharedPage = {
   content: RichTextContent | null;
   revision: string | null;
   canEdit: boolean;
+  /** Why it cannot be edited here. Left out by an older server. */
+  locked?: boolean;
   groupSources?: import('@colanode/core').GroupAccessSource[];
   pages: SharedChild[];
   /** Folder-only paths of the additional pages in pages. No folder access. */
@@ -153,7 +155,7 @@ export type PageShareMutationOutput =
     }
   | { action: 'invite'; token?: string }
   | { action: 'set' | 'cancel-invitation' }
-  | { action: 'edit'; revision?: string };
+  | { action: 'edit'; revision?: string; locked?: boolean };
 
 declare module '@colanode/client/mutations' {
   interface MutationMap {

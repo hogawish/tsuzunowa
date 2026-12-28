@@ -11,6 +11,7 @@ import {
   IdType,
   richTextContentSchema,
   recordAttributesSchema,
+  type Node,
   type RecordAttributes,
   type RichTextContent,
 } from '@colanode/core';
@@ -29,6 +30,7 @@ import {
   readAgentCredential,
   recordAgentEvent,
   withAgentKey,
+  refuseLockedPage,
 } from '@colanode/server/lib/agent-keys';
 import { isArchived } from '@colanode/server/lib/archive-filter';
 import { persistDocumentUpdate } from '@colanode/server/lib/documents';
@@ -64,6 +66,9 @@ const visibleTypes = [
   'record',
   'file',
 ] as const;
+
+const isLocked = (node: Node) =>
+  (node.type === 'page' || node.type === 'database') && !!node.locked;
 
 export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
   instance.addHook('onRequest', async (request, reply) => {
@@ -186,6 +191,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             rootId: tree[0]!.id,
             name: 'name' in node ? node.name : null,
             revision: tree.at(-1)!.revision,
+            ...(isLocked(node) ? { locked: true } : {}),
             ...(node.type === 'record'
               ? {
                   databaseId: node.databaseId,
@@ -269,6 +275,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
               type: node.type,
               name: 'name' in node ? node.name : null,
               ...(row.archived ? { archived: true } : {}),
+              ...(isLocked(node) ? { locked: true } : {}),
             });
           }
           return {
@@ -320,6 +327,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           return {
             id: leaf.id,
             revision: doc?.revision ?? null,
+            ...(isLocked(mapNode(leaf)) ? { locked: true } : {}),
             content: content?.data
               ? {
                   type: 'rich_text',
@@ -365,6 +373,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           if (!tree) return null;
           const leaf = tree.at(-1)!;
           if (leaf.type !== 'page' && leaf.type !== 'record') return null;
+          refuseLockedPage(leaf);
           const node = mapNode(leaf);
           const model = getNodeModel(leaf.type);
           if (

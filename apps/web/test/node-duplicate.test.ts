@@ -344,7 +344,7 @@ const addPage = async (
 
 it('copies a page beside the original without what belongs to the original', async () => {
   const env = await setup();
-  const page = await addPage(env);
+  const page = await addPage(env, { locked: true });
   const list = block(page, 'a1', { type: 'bulletList' });
   const item = block(list.id, 'a0', { type: 'listItem' });
   const line = block(item.id, 'a0', { content: text('Inside a list') });

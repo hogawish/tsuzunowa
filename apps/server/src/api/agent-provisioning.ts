@@ -24,6 +24,7 @@ import {
   readAgentCredential,
   recordAgentEvent,
   withAgentKey,
+  refuseLockedPage,
 } from '@colanode/server/lib/agent-keys';
 import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 import { persistDocumentUpdate } from '@colanode/server/lib/documents';
@@ -462,6 +463,7 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
             !('name' in leaf.attributes)
           )
             return null;
+          refuseLockedPage(leaf);
           if (leaf.revision !== request.body.expectedRevision)
             return 'conflict' as const;
           const ydoc = new YDoc(
@@ -533,6 +535,7 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
           const leaf = tree?.at(-1);
           if (!leaf || !tree || !['page', 'record'].includes(leaf.type))
             return null;
+          refuseLockedPage(leaf);
           const node = mapNode(leaf);
           if (
             !getNodeModel(leaf.type).canUpdateDocument({

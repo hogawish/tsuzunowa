@@ -493,7 +493,10 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       content: body,
       revision: document?.revision ?? null,
       canEdit:
-        shareRole === 'editor' || Boolean(role && hasNodeRole(role, 'editor')),
+        !page.locked &&
+        (shareRole === 'editor' ||
+          Boolean(role && hasNodeRole(role, 'editor'))),
+      ...(page.locked && { locked: true }),
       pages,
       folderPaths,
       pagePlacements,
@@ -1204,7 +1207,14 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           message:
             'Could not save this version. Copy your changes and reload the page.',
         });
-      return { revision: savedRevision };
+      // Written before the lock was known of, so it is kept. This screen does
+      // not hear of changes, and learns here that it has to stop.
+      const saved = await fetchNode(pageId);
+      return {
+        revision: savedRevision,
+        ...(saved?.attributes.type === 'page' &&
+          saved.attributes.locked && { locked: true }),
+      };
     }
   );
 

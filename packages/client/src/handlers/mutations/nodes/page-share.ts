@@ -212,12 +212,12 @@ export class PageShareMutationHandler
           });
           return { action: 'cancel-invitation' };
         case 'edit': {
-          const { revision } = await client
+          const { revision, locked } = await client
             .put(path, {
               json: { revision: input.revision, content: input.content },
             })
-            .json<{ revision?: string }>();
-          return { action: 'edit', revision };
+            .json<{ revision?: string; locked?: boolean }>();
+          return { action: 'edit', revision, ...(locked && { locked }) };
         }
       }
     } catch (error) {

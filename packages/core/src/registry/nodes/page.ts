@@ -13,6 +13,8 @@ export const pageAttributesSchema = z.object({
   name: z.string(),
   avatar: z.string().nullable().optional(),
   parentId: z.string(),
+  /** Set to keep the page itself from being changed by accident. */
+  locked: z.boolean().nullable().optional(),
 });
 
 export type PageAttributes = z.infer<typeof pageAttributesSchema>;

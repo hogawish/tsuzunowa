@@ -22,11 +22,12 @@ export const TableHeaderNodeView = (props: NodeViewProps) => {
           props.node.type.name,
           props.node.attrs
         ),
+        isEditable: context.editor.isEditable,
       };
     },
   });
 
-  const isActive = state.isActive;
+  const { isActive, isEditable } = state;
   const colWidth = props.node.attrs.colwidth ?? 100;
   const align = props.node.attrs.align;
   const backgroundColor = editorColors.find(
@@ -35,7 +36,7 @@ export const TableHeaderNodeView = (props: NodeViewProps) => {
 
   return (
     <NodeViewWrapper>
-      <TableCellContextMenu {...props}>
+      <TableCellContextMenu {...props} disabled={!isEditable}>
         <Resizable
           className={cn(
             defaultClasses.tableHeader,
@@ -59,7 +60,7 @@ export const TableHeaderNodeView = (props: NodeViewProps) => {
             bottomLeft: false,
             bottomRight: false,
             left: false,
-            right: !isActive,
+            right: isEditable && !isActive,
             top: false,
             topLeft: false,
             topRight: false,
@@ -76,14 +77,14 @@ export const TableHeaderNodeView = (props: NodeViewProps) => {
           onResizeStop={(_e, _direction, ref) => {
             const newWidth = ref.offsetWidth;
             const pos = props.getPos();
-            if (!pos) {
+            if (!pos || !props.editor.isEditable) {
               return;
             }
 
             updateColumnWidth(props.editor.view, pos, newWidth);
           }}
         >
-          {isActive && <TableCellDropdownMenu {...props} />}
+          {isActive && isEditable && <TableCellDropdownMenu {...props} />}
           <NodeViewContent className="z-0 w-full h-full" />
         </Resizable>
       </TableCellContextMenu>

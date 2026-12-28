@@ -352,7 +352,12 @@ export const collectTransfer = async (
     } else if (item.kind === 'folder') nodes.push({ ...base, kind: 'folder' });
     else {
       const body = readBody(item);
-      nodes.push({ ...base, kind: 'page', ...(body && { body }) });
+      nodes.push({
+        ...base,
+        kind: 'page',
+        ...(transfer.locked && { locked: true }),
+        ...(body && { body }),
+      });
     }
   }
 
