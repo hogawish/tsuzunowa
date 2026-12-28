@@ -80,6 +80,8 @@ export type SiteFile = {
   size: number;
   path: string;
   stored: StoredFile | null;
+  /** Changes with its content, and is known without reading it. */
+  source: string;
   /** Why it is not in the export. */
   problem?: string;
   /** Left out because the person chose so, which is not a failure. */
@@ -170,8 +172,9 @@ const toFileName = (name: string) => {
   const dot = clean.lastIndexOf('.');
   const extension = dot > 0 ? [...clean.slice(dot)].slice(0, 12).join('') : '';
   const stem = dot > 0 ? clean.slice(0, dot) : clean;
-  return (
-    [...stem].slice(0, 40).join('').trim() + extension.replace(/[. ]+$/, '')
+  return ([...stem].slice(0, 40).join('').trim() + extension).replace(
+    /[. ]+$/,
+    ''
   );
 };
 
@@ -284,6 +287,7 @@ export const readSite = async (
       // one that an earlier page still shows.
       path: `files/${keyOf(node.id, node.version)}-${toFileName(node.name)}`,
       stored: null,
+      source: '',
       ...(node.status !== FileStatus.Ready && {
         problem: 'It was never uploaded completely',
       }),
@@ -547,6 +551,7 @@ const readUploads = async (
         'size',
         'uploaded_at',
         'created_by',
+        'version_id',
         ...storedFileColumns,
       ])
       .where('workspace_id', '=', site.workspaceId)
@@ -579,6 +584,12 @@ const readUploads = async (
         continue;
       }
       file.stored = upload;
+      file.source = createSiteKey(
+        site.rootId,
+        file.id,
+        upload.version_id,
+        String(file.size)
+      );
     }
   }
 };

@@ -65,7 +65,7 @@ export const staticSiteRoutes: FastifyPluginCallbackZod = (
           await readAsPerson(workspaceId, userId)
         );
         return archive && archive !== 'changed'
-          ? sendKeptSite(reply, archive)
+          ? sendKeptSite(reply, archive, request.headers.range)
           : unavailable();
       }
       const gone = new AbortController();

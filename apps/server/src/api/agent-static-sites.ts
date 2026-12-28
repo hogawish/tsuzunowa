@@ -1,11 +1,14 @@
+import { readFile } from 'node:fs/promises';
+
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
-import type {
-  KeptStaticSite,
-  StaticSiteProgress,
-  StaticSiteSummary,
+import {
+  SITE_LIST_LIMIT,
+  type KeptStaticSite,
+  type StaticSiteProgress,
+  type StaticSiteSummary,
 } from '@colanode/core';
 import {
   agentId,
@@ -47,6 +50,8 @@ const createSchema = z
     everything: z.boolean().default(false),
     wait,
     download: z.boolean().default(false),
+    /** The content of export.json in an earlier export. */
+    previous: z.unknown().optional(),
   })
   .prefault({});
 
@@ -72,6 +77,20 @@ const describeMissing = (
   unreadableDatabases: summary.unreadableDatabases,
   namesOfPeople: summary.peopleHidden,
 });
+
+const wholeBecause = {
+  damaged: 'The list of the earlier export is damaged.',
+  'other-page': 'The list belongs to the export of another page.',
+  'other-format': 'The earlier export is from another version.',
+};
+const describeUpdate = (update: NonNullable<StaticSiteProgress['update']>) =>
+  'reason' in update
+    ? {
+        applied: false,
+        reason: update.reason,
+        message: `${wholeBecause[update.reason]} The file is a whole export.`,
+      }
+    : { applied: true, ...update };
 
 const describeProgress = (progress: StaticSiteProgress) => {
   const { summary, problems, archive } = progress;
@@ -102,6 +121,7 @@ const describeProgress = (progress: StaticSiteProgress) => {
       /** The first of them. The archive lists all in missing-files.html. */
       attachments: problems,
     },
+    ...(progress.update && { update: describeUpdate(progress.update) }),
     ...(archive && {
       file: {
         name: `${archive.name}.zip`,
@@ -136,6 +156,20 @@ export const agentStaticSiteRoutes: FastifyPluginCallbackZod = (
   done
 ) => {
   guardAgentRequests(instance);
+
+  // A program for whoever has a key: it applies updates to a folder. It is the
+  // same for everyone, and in the public source, so it needs no key.
+  instance.get('/static-site-folder.mjs', async (_request, reply) => {
+    try {
+      const program = await readFile(
+        new URL('./static-site-folder.js', import.meta.url)
+      );
+      return reply.type('text/javascript').send(program);
+    } catch {
+      // Only a built server has it.
+      return reply.code(404).send(unavailable);
+    }
+  });
 
   /** Runs with the current access of the key, not with that at the start. */
   const asKey = <T>(
@@ -205,10 +239,19 @@ export const agentStaticSiteRoutes: FastifyPluginCallbackZod = (
 
   instance.post(
     '/workspaces/:workspaceId/nodes/:nodeId/static-site',
-    { schema: { params: agentNodeParams, body: createSchema } },
+    {
+      bodyLimit: SITE_LIST_LIMIT,
+      schema: { params: agentNodeParams, body: createSchema },
+    },
     async (request, reply) => {
       const { workspaceId, nodeId } = request.params;
-      const { attachments, everything, wait: seconds, download } = request.body;
+      const {
+        attachments,
+        everything,
+        previous,
+        wait: seconds,
+        download,
+      } = request.body;
       const allowed = await withAgentKey(
         request.headers.authorization,
         workspaceId,
@@ -239,6 +282,7 @@ export const agentStaticSiteRoutes: FastifyPluginCallbackZod = (
             ...owner,
             rootId: nodeId,
             options: { everything, maxFileSize: attachmentSizes[attachments] },
+            previous,
           },
           reader
         );

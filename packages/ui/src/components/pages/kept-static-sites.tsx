@@ -87,9 +87,13 @@ export const KeptStaticSites = ({
       {kept.map(({ id, startedAt, progress }) => {
         const { state, archive, error } = progress;
         return (
+          // An update that was cut off, as the window deletes it otherwise.
           <li key={id} className="space-y-2 rounded-md border p-2">
             <p>
               {new Date(startedAt).toLocaleString()}
+              {progress.update &&
+                'added' in progress.update &&
+                ' · only changes, for updating a folder'}
               {archive &&
                 ` · ${formatMegabytes(archive.size)} · kept until ${new Date(archive.expiresAt).toLocaleString()}`}
             </p>

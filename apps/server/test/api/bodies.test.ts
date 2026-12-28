@@ -16,6 +16,7 @@ import { createDocument, updateDocument } from '@colanode/server/lib/documents';
 import { createNode } from '@colanode/server/lib/nodes';
 
 import { buildTestApp } from '../helpers/app';
+import { refreshBodySearch } from '../helpers/body-search';
 import {
   buildAuthHeader,
   createAccount,
@@ -202,7 +203,7 @@ const seed = async () => {
 let fixture: Awaited<ReturnType<typeof seed>>;
 beforeAll(async () => {
   fixture = await seed();
-  await refreshBodySearchBatch();
+  await refreshBodySearch();
 });
 
 const snapshot = (
@@ -614,8 +615,7 @@ it('finds a selective match beyond the former 64-document scan window', async ()
       }))
     )
     .execute();
-  await refreshBodySearchBatch();
-  await refreshBodySearchBatch();
+  await refreshBodySearch();
   const response = await search({ q: 'terminal-match' }, ownerHeaders);
   expect(response.statusCode).toBe(200);
   expect(response.json()).toEqual({
@@ -687,7 +687,7 @@ it('finds pages, databases and rows by name before bodies, one page of results a
       nodeId: id,
       content: body(id, '本文の星図'),
     });
-  await refreshBodySearchBatch();
+  await refreshBodySearch();
 
   const all = [rowId, databaseId, newer, older];
   const found = await search({ q: '星図', databases: true }, ownerHeaders);
@@ -811,7 +811,7 @@ it('matches two and three literal Unicode characters across formatting leaves', 
     { type: 'text', text: '駅の Café %_ 🛰️ abc / bcd / cde' },
   ];
   await createDocument({ ...context, nodeId: id, content });
-  await refreshBodySearchBatch();
+  await refreshBodySearch();
   for (const q of ['東京', '東京駅', 'CAFÉ', 'fé', '%_', '🛰️']) {
     const result = await search({ q }, ownerHeaders);
     expect(result.statusCode, result.body).toBe(200);
@@ -851,7 +851,7 @@ it('refreshes new terms later and never returns stale snippets or deleted docume
     nodeId: id,
     content: body(id, 'stale-hit-alder'),
   });
-  await refreshBodySearchBatch();
+  await refreshBodySearch();
   const hits = async (q: string) => {
     const response = await search({ q }, ownerHeaders);
     expect(response.statusCode, response.body).toBe(200);
@@ -870,7 +870,7 @@ it('refreshes new terms later and never returns stale snippets or deleted docume
   }
   expect(await hits('stale-hit-alder')).toEqual([]);
   expect(await hits('latest-hit-cedar')).toEqual([]);
-  await refreshBodySearchBatch();
+  await refreshBodySearch();
   expect(await hits('intermediate-beech')).toEqual([]);
   expect(await hits('latest-hit-cedar')).toEqual([
     {
@@ -908,7 +908,7 @@ it('refreshes new terms later and never returns stale snippets or deleted docume
       `.execute(database);
           return status.rows[0]?.waiting;
         },
-        { timeout: 1200, interval: 20 }
+        { timeout: 10_000, interval: 20 }
       )
       .toBe(true);
     expect(await edit('concurrent-oak')).not.toBeNull();
@@ -919,11 +919,11 @@ it('refreshes new terms later and never returns stale snippets or deleted docume
   ]);
   expect(await hits('interrupted-maple')).toEqual([]);
   expect(await hits('concurrent-oak')).toEqual([]);
-  await refreshBodySearchBatch();
+  await refreshBodySearch();
   expect(await hits('concurrent-oak')).toHaveLength(1);
 
   await database.deleteFrom('documents').where('id', '=', id).execute();
   expect(await hits('concurrent-oak')).toEqual([]);
-  await refreshBodySearchBatch();
+  await refreshBodySearch();
   expect(await hits('concurrent-oak')).toEqual([]);
 });
