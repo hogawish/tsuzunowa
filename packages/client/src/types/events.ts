@@ -397,6 +397,11 @@ export type Event =
   | MetadataDeletedEvent
   | DocumentUpdatedEvent
   | {
+      type: 'record.results.updated';
+      workspace: WorkspaceEventData;
+      rootId: string;
+    }
+  | {
       type: 'record.activity.updated';
       workspace: WorkspaceEventData;
       document: Pick<

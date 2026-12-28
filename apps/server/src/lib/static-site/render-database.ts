@@ -2,7 +2,6 @@ import {
   isLinkAddress,
   type DatabaseViewLayout,
   type FieldAttributes,
-  type SortableRecord,
 } from '@colanode/core';
 import {
   classes,
@@ -15,6 +14,7 @@ import type {
   SiteFileLink,
   SiteLink,
 } from '@colanode/server/lib/static-site/render-document';
+import type { SiteRecord } from '@colanode/server/lib/static-site/rollups';
 import type { SelectedView } from '@colanode/server/lib/static-site/select-views';
 
 export type SiteValueReferences = {
@@ -38,6 +38,8 @@ type SiteValue = {
 
 const choice = (html: string) => tag('span', { 'data-choice': true }, html);
 
+const missing = (text: string) => tag('span', { class: 'missing' }, text);
+
 const renderTime = (iso: string): SiteValue => {
   const time = new Date(iso);
   if (Number.isNaN(time.getTime())) return { html: '' };
@@ -56,7 +58,7 @@ const renderTime = (iso: string): SiteValue => {
 /** Draws one value, or an empty text when there is nothing to show. */
 export const renderValue = (
   field: FieldAttributes,
-  record: SortableRecord,
+  record: SiteRecord,
   references: SiteValueReferences
 ): SiteValue => {
   const value = record.fields[field.id]?.value;
@@ -121,7 +123,7 @@ export const renderValue = (
     }
     case 'relation': {
       const links = ids.flatMap((id) => references.link(id) ?? []);
-      const missing = ids.length - links.length;
+      const left = ids.length - links.length;
       return {
         html: [
           ...links.map(({ href, name }) =>
@@ -132,12 +134,19 @@ export const renderValue = (
             )
           ),
           // The name of a row that is not exported stays out.
-          ...(missing > 0
-            ? [tag('span', { class: 'missing' }, `${missing} not included`)]
-            : []),
+          ...(left > 0 ? [missing(`${left} not included`)] : []),
         ].join(' '),
         key: links.map(({ name }) => name).join(', '),
       };
+    }
+    case 'rollup': {
+      const cell = record.rollups?.[field.id];
+      if (cell === null) return { html: missing('Not available') };
+      // An old result must not pass for the current one.
+      if (cell?.isCalculating) return { html: missing('Calculating') };
+      return typeof cell?.value === 'number'
+        ? { html: String(cell.value), key: cell.value }
+        : { html: '' };
     }
     case 'number':
       return typeof value === 'number'
@@ -187,7 +196,9 @@ const layoutNames: Partial<Record<DatabaseViewLayout, string>> = {
 type ViewInput = {
   view: SelectedView;
   nameField: string;
-  records: ReadonlyMap<string, SortableRecord>;
+  records: ReadonlyMap<string, SiteRecord>;
+  /** How the rollups are calculated, by field. */
+  rollupNotes: ReadonlyMap<string, string>;
   references: SiteDatabaseReferences;
 };
 
@@ -195,6 +206,7 @@ const renderView = function* ({
   view,
   nameField,
   records,
+  rollupNotes,
   references,
 }: ViewInput): Generator<string> {
   // A calendar, a timeline and a canvas are written as the rows they show,
@@ -209,27 +221,24 @@ const renderView = function* ({
       ]
     : view.fields;
   const number = new Map(view.recordIds.map((id, index) => [id, index]));
-  const rows = function* (
-    ids: string[],
-    draw: (record: SortableRecord) => string
-  ) {
+  const rows = function* (ids: string[], draw: (record: SiteRecord) => string) {
     for (const id of ids) {
       const record = records.get(id);
       if (record) yield draw(record);
     }
   };
-  const nameOf = (record: SortableRecord) =>
+  const nameOf = (record: SiteRecord) =>
     record.name
       ? tag('span', { class: 'row-name' }, escapeHtml(record.name))
       : tag('span', { class: 'unnamed' }, 'Unnamed');
-  const rowAttributes = (record: SortableRecord) => ({
+  const rowAttributes = (record: SiteRecord) => ({
     'data-row': number.get(record.id),
   });
   const valueAttributes = (index: number, { key }: SiteValue) => ({
     'data-field': index,
     'data-key': key,
   });
-  const cardFields = (record: SortableRecord) =>
+  const cardFields = (record: SiteRecord) =>
     columns
       .map(({ field }, index) => {
         const value = renderValue(field, record, references);
@@ -237,19 +246,24 @@ const renderView = function* ({
         return value.html
           ? tag(
               'div',
-              { title: field.name, ...valueAttributes(index, value) },
+              {
+                title: [field.name, rollupNotes.get(field.id)]
+                  .filter(Boolean)
+                  .join(': '),
+                ...valueAttributes(index, value),
+              },
               value.html
             )
           : '';
       })
       .join('');
-  const link = (record: SortableRecord, className: string, inner: string) =>
+  const link = (record: SiteRecord, className: string, inner: string) =>
     tag(
       'a',
       { class: className, href: references.link(record.id)?.href },
       inner
     );
-  const name = (record: SortableRecord) =>
+  const name = (record: SiteRecord) =>
     tag(
       'div',
       { class: 'card-title', 'data-field': 'name', 'data-key': record.name },
@@ -282,7 +296,11 @@ const renderView = function* ({
           {},
           tag('th', { scope: 'col' }, escapeHtml(nameField)),
           ...columns.map(({ field }) =>
-            tag('th', { scope: 'col' }, escapeHtml(field.name))
+            tag(
+              'th',
+              { scope: 'col', title: rollupNotes.get(field.id) },
+              escapeHtml(field.name)
+            )
           )
         )
       ) +
@@ -437,7 +455,8 @@ const renderView = function* ({
       ...columns.map(({ field }, index) => ({
         id: String(index),
         name: field.name,
-        type: field.type,
+        // The reader's page compares a result like any other number.
+        type: field.type === 'rollup' ? 'number' : field.type,
       })),
     ]),
   }) +
@@ -447,6 +466,13 @@ const renderView = function* ({
           'p',
           { class: 'view-note' },
           `${shownAs} view, written here as a table.`
+        )
+      : '') +
+    (view.isCalculating
+      ? tag(
+          'p',
+          { class: 'view-note' },
+          'Rows may be missing or in another place: a rollup of this view was still being calculated.'
         )
       : '');
   yield* draw();

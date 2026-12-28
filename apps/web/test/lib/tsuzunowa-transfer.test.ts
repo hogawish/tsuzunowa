@@ -18,6 +18,7 @@ import {
   type FieldAttributes,
   type NodeAttributes,
   type RecordAttributes,
+  type RollupFieldAttributes,
 } from '@colanode/core';
 import { applyTransfer } from '@colanode/ui/lib/transfer/apply';
 import { findLocalNodes, matchPeople } from '@colanode/ui/lib/transfer/client';
@@ -523,6 +524,77 @@ describe('a file brought into another workspace', () => {
     const { bytes } = await made.source.export(made.root, true);
     expect(manifestOf(bytes).people).toContainEqual(alice);
   });
+});
+
+it('points a rollup at the new ids of the columns it reads', async () => {
+  const source = new TransferWorkspace(
+    generateId(IdType.Workspace),
+    'https://old.example.test'
+  );
+  const root = source.create(IdType.Page, {
+    type: 'page',
+    parentId: 'space',
+    name: 'Plan',
+  });
+  const [relation, hours, rollup] = [1, 2, 3].map(() =>
+    generateId(IdType.Field)
+  ) as [string, string, string];
+  // Before the database it reads: neither order may matter.
+  const projects = source.create(IdType.Database, {
+    type: 'database',
+    parentId: root,
+    name: 'Projects',
+    fields: {},
+  });
+  const tasks = source.create(IdType.Database, {
+    type: 'database',
+    parentId: root,
+    name: 'Tasks',
+    fields: {
+      [hours]: { id: hours, type: 'number', name: 'Hours', index: 'a0' },
+    },
+  });
+  Object.assign((source.nodes.get(projects) as DatabaseAttributes).fields, {
+    [relation]: {
+      id: relation,
+      type: 'relation',
+      name: 'Tasks',
+      index: 'a0',
+      databaseId: tasks,
+    },
+    [rollup]: {
+      id: rollup,
+      type: 'rollup',
+      name: 'Total',
+      index: 'a1',
+      relationFieldId: relation,
+      targetFieldId: hours,
+      aggregation: 'sum',
+    },
+  });
+  const { bytes } = await source.export(root);
+  const target = emptyWorkspace();
+  await importInto(target, bytes);
+  const [tasksId, newTasks] = nodeNamed(target, 'Tasks') as [
+    string,
+    DatabaseAttributes,
+  ];
+  const [, newProjects] = nodeNamed(target, 'Projects') as [
+    string,
+    DatabaseAttributes,
+  ];
+  const copy = Object.values(newProjects.fields).find(
+    (field) => field.type === 'rollup'
+  ) as RollupFieldAttributes;
+  expect(newProjects.fields[copy.relationFieldId!]).toMatchObject({
+    type: 'relation',
+    databaseId: tasksId,
+  });
+  expect(newTasks.fields[copy.targetFieldId!]).toMatchObject({
+    name: 'Hours',
+  });
+  expect(copy).toMatchObject({ aggregation: 'sum' });
+  expect(copy.targetFieldId).not.toBe(hours);
 });
 
 describe('what the file does not hold', () => {

@@ -6,6 +6,7 @@ import {
   TextStorageLimits,
 } from '@colanode/client/lib/browser-storage';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { saveRecordResults } from '@colanode/client/lib/record-results';
 import { filesOnOpenCursorKey } from '@colanode/client/services/workspaces/file-ahead-service';
 import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -30,6 +31,8 @@ import {
   SyncNodeArchivesInput,
   SyncRecordActivityData,
   SyncDocumentUpdateData,
+  SyncRecordResultsData,
+  SyncRecordResultsInput,
 } from '@colanode/core';
 
 interface RootSynchronizers {
@@ -43,6 +46,7 @@ interface RootSynchronizers {
   documentUpdates?: Synchronizer<SyncDocumentUpdatesInput>;
   recordActivity?: Synchronizer<SyncRecordActivityInput>;
   nodeArchives?: Synchronizer<SyncNodeArchivesInput>;
+  recordResults: Synchronizer<SyncRecordResultsInput>;
 }
 
 type SyncHandlers = {
@@ -63,6 +67,7 @@ type OpenDocument = {
 };
 
 const debug = createDebugger('desktop:service:sync');
+const RESULTS_PER_WRITE = 200;
 
 export class SyncService {
   private readonly workspace: WorkspaceService;
@@ -419,6 +424,7 @@ export class SyncService {
     rootSynchronizers.documentUpdates?.destroy();
     rootSynchronizers.recordActivity?.destroy();
     rootSynchronizers.nodeArchives?.destroy();
+    rootSynchronizers.recordResults.destroy();
   }
 
   private async initRootSynchronizers(
@@ -496,6 +502,22 @@ export class SyncService {
             (data) => this.workspace.archives.syncServerArchive(data)
           )
         : undefined,
+      recordResults: new Synchronizer<SyncRecordResultsInput>(
+        this.workspace,
+        { type: 'record.results', rootId },
+        `${rootId}.record.results`,
+        (item) => this.applyRecordResults([item])
+      ),
+    };
+    // New settings give every row of a database a new result.
+    rootSynchronizers.recordResults.applyBatchSize = RESULTS_PER_WRITE;
+    rootSynchronizers.recordResults.onApplyBatch = async (
+      items,
+      canContinue
+    ) => {
+      if (!canContinue()) return 0;
+      await this.applyRecordResults(items);
+      return items.length;
     };
 
     rootSynchronizers.nodeTombstones.onApplyBatch = (items, canContinue) =>
@@ -542,6 +564,7 @@ export class SyncService {
       rootSynchronizers.documentUpdates?.init(),
       rootSynchronizers.recordActivity?.init(),
       rootSynchronizers.nodeArchives?.init(),
+      rootSynchronizers.recordResults.init(),
     ]);
   }
 
@@ -576,6 +599,19 @@ export class SyncService {
       rootId + '.record.activity',
       (data) => this.applyRecordActivity(data)
     );
+  }
+
+  private async applyRecordResults(items: SyncRecordResultsData[]) {
+    await saveRecordResults(this.workspace.database, items);
+    eventBus.publish({
+      type: 'record.results.updated',
+      workspace: {
+        workspaceId: this.workspace.workspaceId,
+        userId: this.workspace.userId,
+        accountId: this.workspace.accountId,
+      },
+      rootId: items[0]!.rootId,
+    });
   }
 
   private async applyRecordActivity(data: SyncRecordActivityData) {

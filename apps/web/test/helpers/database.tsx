@@ -85,6 +85,8 @@ export const mountDatabase = async ({
   role = 'admin',
   locked = false,
   unread = false,
+  others = [],
+  query,
 }: {
   children?: ReactNode;
   fields?: FieldAttributes[];
@@ -94,6 +96,10 @@ export const mountDatabase = async ({
   locked?: boolean;
   /** Leave the rows for the view to read, as in a browser opened just now. */
   unread?: boolean;
+  /** Databases beside the one that is shown. */
+  others?: object[];
+  /** Answers what the made up worker does not. */
+  query?: (input: { type: string }) => unknown;
 }) => {
   const database = {
     ...base,
@@ -105,7 +111,12 @@ export const mountDatabase = async ({
     locked,
   };
   const saved = new Map<string, object>(
-    [database, ...views, ...records].map((node) => [node.id, node])
+    [
+      database,
+      ...views,
+      ...records,
+      ...others.map((node) => ({ ...base, ...node }) as typeof database),
+    ].map((node) => [node.id, node])
   );
   const listeners = new Set<(event: unknown) => void>();
   const publish = (type: string, node: object) =>
@@ -182,6 +193,8 @@ export const mountDatabase = async ({
   vi.stubGlobal('colanode', {
     executeQuery: async (input: { type: string }) => {
       const { type } = input;
+      const answer = query?.(input);
+      if (answer !== undefined) return answer;
       if (type === 'record.ranked.list')
         return rank(input as RankedRecordsQueryInput);
       return type === 'node.list'
@@ -289,6 +302,7 @@ export const mountDatabase = async ({
       saved.set(id, node);
       publish('node.updated', node);
     },
+    publish,
     path: () => router.state.location.pathname,
   };
 };

@@ -9,6 +9,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 
 import type { SharedDatabase, SharedPage } from '@colanode/client/mutations';
 import type { LocalNode } from '@colanode/client/types';
+import type { FieldValue, RollupCell, RollupResults } from '@colanode/core';
 import { Database } from '@colanode/ui/components/databases/database';
 import { DatabaseViews } from '@colanode/ui/components/databases/database-views';
 import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
@@ -222,6 +223,30 @@ const SharedDatabaseView = ({
   );
 };
 
+/** A server that does not work rollups out says nothing about them. */
+const readSharedRollups = ({
+  database,
+  rollups,
+}: SharedDatabase): RollupResults =>
+  rollups ?? {
+    values: {},
+    unavailable: Object.values(database.fields)
+      .filter(({ type }) => type === 'rollup')
+      .map(({ id }) => id),
+  };
+
+const withRollups = (
+  fields: Record<string, FieldValue>,
+  rollups: Record<string, RollupCell> = {}
+): Record<string, FieldValue> => ({
+  ...fields,
+  ...Object.fromEntries(
+    Object.entries(rollups).flatMap(([id, { value }]) =>
+      value === null ? [] : [[id, { type: 'number' as const, value }]]
+    )
+  ),
+});
+
 const SharedDatabaseContent = ({
   data,
   instanceId,
@@ -236,6 +261,7 @@ const SharedDatabaseContent = ({
   closeRecord?: () => void;
 }) => {
   const workspace = useWorkspace();
+  const rollups = useMemo(() => readSharedRollups(data), [data]);
   const nodes = useMemo(
     () =>
       createCollection(
@@ -243,14 +269,21 @@ const SharedDatabaseContent = ({
           getKey: (node) => node.id,
           defaultIndexType: BasicIndex,
           autoIndex: 'eager',
+          // Nobody edits these rows, so they can hold the results. Filters and
+          // sorts read them there.
           initialData: data.nodes.map((node) => ({
-            ...node,
+            ...(node.type === 'record'
+              ? {
+                  ...node,
+                  fields: withRollups(node.fields, rollups.values[node.id]),
+                }
+              : node),
             localRevision: '0',
             serverRevision: '0',
           })),
         })
       ),
-    [data]
+    [data, rollups]
   );
 
   return (
@@ -268,6 +301,7 @@ const SharedDatabaseContent = ({
         database={{ ...data.database, localRevision: '0', serverRevision: '0' }}
         role="viewer"
         shared
+        rollups={rollups}
       >
         {named && (
           <p className="mb-1 text-sm font-medium">

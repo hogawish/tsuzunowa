@@ -4,6 +4,7 @@ import { WorkspaceQueryHandlerBase } from '@colanode/client/handlers/queries/wor
 import { cachedNodeOutsideChat } from '@colanode/client/lib/chat-policy';
 import { mapNode } from '@colanode/client/lib/mappers';
 import { buildFiltersQuery } from '@colanode/client/lib/records';
+import { readRollups } from '@colanode/client/lib/rollups';
 import { ChangeCheckResult, QueryHandler } from '@colanode/client/lib/types';
 import {
   RecordFieldValueCountQueryInput,
@@ -123,10 +124,17 @@ export class RecordFieldValueCountQueryHandler
       };
     }
 
+    const { sql: rollups } = await readRollups(
+      workspace.database,
+      input.databaseId,
+      database.fields,
+      workspace.chatEnabled
+    );
     const saved = buildFiltersQuery(
       input.filters,
       database.fields,
-      workspace.userId
+      workspace.userId,
+      rollups
     );
 
     const filterQuery = sql`${saved}

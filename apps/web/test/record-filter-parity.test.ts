@@ -95,7 +95,7 @@ const records: SortableRecord[] = Array.from({ length: 16 }, (_, i) => {
       const value =
         type === 'boolean'
           ? { type: 'boolean', value: i % 2 === 0 }
-          : type === 'number'
+          : type === 'number' || type === 'rollup'
             ? { type: 'number', value: (i % 4) - 1 }
             : ['collaborator', 'multi_select', 'relation', 'file'].includes(
                   type
@@ -170,7 +170,7 @@ it.each(['name', 'gone', ...types])(
       }
     expect(different).toEqual([]);
     // A comparison in which neither side filters anything proves nothing.
-    if (!['gone', 'file', 'rollup'].includes(fieldId))
+    if (!['gone', 'file'].includes(fieldId))
       expect(narrowed).toBeGreaterThan(0);
   }
 );

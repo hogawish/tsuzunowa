@@ -46,6 +46,8 @@ export * from './workspaces/workspace-browse';
 export * from './workspaces/workspace-root-headers';
 export * from './avatars/avatar-get';
 export * from './records/record-field-value-count';
+export * from './records/rollup-list';
+export * from './records/rollup-pending';
 export * from './files/upload-list';
 export * from './files/download-list';
 export * from './files/temp-file-list';
