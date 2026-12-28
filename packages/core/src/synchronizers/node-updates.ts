@@ -8,6 +8,8 @@ export type SyncNodeUpdatesInput = {
    * for those files when something that shows them is opened.
    */
   filesAfter?: string;
+  /** Set by devices that read `node.archives`. Leaves out what is archived. */
+  archives?: true;
 };
 
 export type SyncNodeUpdateData = {

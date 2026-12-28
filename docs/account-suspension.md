@@ -32,7 +32,7 @@ You can suspend the person anyway. To avoid spaces that nobody manages, have the
 person add another admin first. The same number is shown before you choose "No
 access" for someone in one workspace.
 
-An active admin has the Admin role on the space itself, belongs to the workspace
+An active admin has the Space admin role on the space itself, belongs to the workspace
 and has an account that can sign in. Groups give viewing or editing only, so
 they do not count. Neither do people who are suspended, were removed or have not
 signed up yet. [Access review](access-history.md) lists the spaces with one

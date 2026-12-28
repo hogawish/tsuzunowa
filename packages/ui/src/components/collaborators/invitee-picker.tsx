@@ -8,9 +8,14 @@ import {
 } from 'react';
 
 import {
+  getSpaceRoleName,
+  getWorkspaceRoleName,
   type InviteeCandidate,
   type InviteeSearchTarget,
   isValidEmail,
+  type NodeRole,
+  shareRoleNames,
+  type WorkspaceRole,
 } from '@colanode/core';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -21,14 +26,12 @@ import { cn } from '@colanode/ui/lib/utils';
 const SEARCH_DELAY = 200;
 const FULL_RESULT = 10;
 
-const roleLabels: Record<string, string> = {
-  viewer: 'Can view',
-  collaborator: 'Collaborator',
-  editor: 'Can edit',
-  admin: 'Admin',
-  owner: 'Owner',
-  guest: 'Guest',
-};
+// Someone found for a space or page is described in the words of its invite
+// form where it has them.
+const accessName = (role: string) =>
+  role === 'viewer' || role === 'editor'
+    ? shareRoleNames[role]
+    : getSpaceRoleName(role as NodeRole);
 const accessRank: Record<string, number> = {
   viewer: 1,
   collaborator: 2,
@@ -115,17 +118,18 @@ export const InviteePicker = ({
   const showList = open && query !== '' && found.query !== '' && !disabled;
 
   const describe = (person: InviteeCandidate) => {
-    const access = person.currentRole
-      ? (roleLabels[person.currentRole] ?? person.currentRole)
-      : '';
     if (target.type === 'workspace') {
       return person.inWorkspace
-        ? { blocked: true, note: `Already a member · ${access}` }
+        ? {
+            blocked: true,
+            note: `Already in this workspace · ${getWorkspaceRoleName(person.currentRole as WorkspaceRole)}`,
+          }
         : { blocked: false, note: 'Not in this workspace' };
     }
     if (!person.inWorkspace)
       return { blocked: false, note: 'Joins as a guest' };
     if (!person.currentRole) return { blocked: false, note: '' };
+    const access = accessName(person.currentRole);
     const blocked =
       !role || (accessRank[person.currentRole] ?? 0) >= (accessRank[role] ?? 0);
     return {
@@ -306,7 +310,7 @@ export const InviteePicker = ({
                     </p>
                   </div>
                   {note && (
-                    <span className="shrink-0 text-xs text-muted-foreground">
+                    <span className="max-w-1/2 shrink-0 text-right text-xs text-muted-foreground">
                       {note}
                     </span>
                   )}

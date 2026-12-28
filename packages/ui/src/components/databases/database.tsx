@@ -1,14 +1,19 @@
-import { ReactNode, useCallback } from 'react';
+import { ReactNode, useCallback, useContext } from 'react';
 
 import { LocalDatabaseNode } from '@colanode/client/types';
-import { NodeRole, hasNodeRole } from '@colanode/core';
+import { NodeRole, hasNodeRole, type RollupResults } from '@colanode/core';
 import { DatabaseContext } from '@colanode/ui/contexts/database';
+import { NodeContext } from '@colanode/ui/contexts/node';
+import { RollupProvider } from '@colanode/ui/contexts/rollups';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useArchivedContents } from '@colanode/ui/hooks/use-archived-contents';
 
 interface DatabaseProps {
   database: LocalDatabaseNode;
   role: NodeRole;
   shared?: boolean;
+  /** The rollups of a shared database, which holds none of the rows behind. */
+  rollups?: RollupResults;
   children: ReactNode;
 }
 
@@ -16,12 +21,17 @@ export const Database = ({
   database,
   role,
   shared = false,
+  rollups,
   children,
 }: DatabaseProps) => {
   const workspace = useWorkspace();
+  const archived = !!useContext(NodeContext)?.archived;
+  // Its rows, also where a page shows it.
+  useArchivedContents(workspace.userId, database.id, archived && !shared);
 
   const canEdit =
     !shared && !database.publicationId && hasNodeRole(role, 'editor');
+  const fields = Object.values(database.fields);
   const isLocked = database.locked ?? false;
   const canCreateRecord = canEdit;
 
@@ -49,7 +59,7 @@ export const Database = ({
         nameField: database.nameField,
         role,
         shared,
-        fields: Object.values(database.fields),
+        fields,
         canEdit: canEdit,
         isLocked,
         canCreateRecord,
@@ -57,7 +67,13 @@ export const Database = ({
         toggleLock,
       }}
     >
-      {children}
+      <RollupProvider
+        databaseId={database.id}
+        fields={fields}
+        results={rollups}
+      >
+        {children}
+      </RollupProvider>
     </DatabaseContext.Provider>
   );
 };

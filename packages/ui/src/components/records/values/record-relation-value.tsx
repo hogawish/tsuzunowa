@@ -13,8 +13,11 @@ import {
   PopoverTrigger,
 } from '@colanode/ui/components/ui/popover';
 import { Separator } from '@colanode/ui/components/ui/separator';
+import { useArchives } from '@colanode/ui/contexts/archives';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
+import { useIsArchived } from '@colanode/ui/hooks/use-is-archived';
 import { useRecordField } from '@colanode/ui/hooks/use-record-field';
 import { cn } from '@colanode/ui/lib/utils';
 
@@ -24,11 +27,19 @@ interface RecordRelationValueProps {
   wrap?: boolean;
 }
 
+/** A row that is not here may be archived. Its name still has to show. */
+const ArchivedRelation = ({ userId, id }: { userId: string; id: string }) => {
+  useFilesAhead(userId, 'node', id);
+  return null;
+};
+
 const RelationBadge = ({
   record,
+  archived,
   wrap,
 }: {
   record: LocalRecordNode;
+  archived?: boolean;
   wrap?: boolean;
 }) => {
   const name = record.name ?? 'Unnamed';
@@ -47,6 +58,7 @@ const RelationBadge = ({
         )}
       >
         {name}
+        {archived && <span className="text-muted-foreground"> (archived)</span>}
       </p>
     </div>
   );
@@ -84,6 +96,16 @@ export const RecordRelationValue = ({
   );
 
   const relations = relationsQuery.data.map((node) => node as LocalRecordNode);
+  const archives = useArchives();
+  const known = new Set(relations.map(({ id }) => id));
+  const missing =
+    archives.size > 0 && !relationsQuery.isLoading
+      ? relationIds.filter((id) => !known.has(id))
+      : [];
+  // All of them are rows of the one database.
+  const isArchived = useIsArchived(
+    relations.length > 0 ? field.databaseId : null
+  );
   if (!field.databaseId) {
     return null;
   }
@@ -92,8 +114,16 @@ export const RecordRelationValue = ({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <div className="flex h-full w-full cursor-pointer flex-wrap gap-1 p-0 overflow-hidden">
+          {missing.map((id) => (
+            <ArchivedRelation key={id} userId={workspace.userId} id={id} />
+          ))}
           {relations.slice(0, 1).map((relation) => (
-            <RelationBadge key={relation.id} record={relation} wrap={wrap} />
+            <RelationBadge
+              key={relation.id}
+              record={relation}
+              archived={isArchived}
+              wrap={wrap}
+            />
           ))}
           {relations.length === 0 && ' '}
           {relations.length > 1 && (
@@ -115,7 +145,7 @@ export const RecordRelationValue = ({
                   key={relation.id}
                   className="flex w-full flex-row items-center gap-2"
                 >
-                  <RelationBadge record={relation} />
+                  <RelationBadge record={relation} archived={isArchived} />
                   {record.canEdit && !readOnly && (
                     <X
                       className="size-4 cursor-pointer"

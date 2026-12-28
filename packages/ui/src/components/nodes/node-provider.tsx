@@ -2,8 +2,14 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 import { ReactNode, useContext } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
-import { extractNodeRole, getIdType, IdType } from '@colanode/core';
+import {
+  extractNodeRole,
+  getIdType,
+  IdType,
+  type NodeRole,
+} from '@colanode/core';
 import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
+import { type Archive, useArchives } from '@colanode/ui/contexts/archives';
 import { NodeContext, NodeContextValue } from '@colanode/ui/contexts/node';
 import { useChatEnabled } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -22,17 +28,38 @@ type ResolvedNode = NodeContextValue & {
   };
 };
 
+/** Nobody writes to what is archived, whatever they may do otherwise. */
+const resolveRole = (
+  root: LocalNode,
+  userId: string,
+  groupRoles: Record<string, NodeRole> | undefined,
+  isArchived: boolean
+) => {
+  const role = extractNodeRole(root, userId, groupRoles);
+  return role && isArchived ? 'viewer' : role;
+};
+
 const buildContextValue = (
   node: LocalNode,
   parentContext: NodeContextValue | null,
   userId: string,
-  groupRoles?: Record<string, import('@colanode/core').NodeRole>
+  groupRoles: Record<string, NodeRole> | undefined,
+  archives: ReadonlyMap<string, Archive>
 ): NodeContextValue | null => {
   const breadcrumb = parentContext
     ? [...parentContext.breadcrumb, node]
     : [node];
   const root = parentContext ? parentContext.root : node;
-  const role = extractNodeRole(root, userId, groupRoles);
+  const entry = archives.get(node.id);
+  const archived =
+    parentContext?.archived ??
+    (entry && {
+      id: node.id,
+      name: ('name' in node && node.name) || 'Untitled',
+      at: entry.at,
+      by: entry.by,
+    });
+  const role = resolveRole(root, userId, groupRoles, !!archived);
 
   if (!role) return null;
 
@@ -41,6 +68,7 @@ const buildContextValue = (
     breadcrumb,
     root,
     role,
+    ...(archived && { archived }),
   };
 };
 
@@ -59,8 +87,13 @@ const useMissingNode = (userId: string, nodeId: string) => {
   useNodeAhead(userId, nodeId, syncing);
   const isFile = getIdType(nodeId) === IdType.File;
   const file = useFilesAhead(userId, 'id', nodeId, isFile);
+  // What is archived is not on this device either, until it is opened.
+  const mayBeArchived = useArchives().size > 0 && !isFile;
+  const archived = useFilesAhead(userId, 'node', nodeId, mayBeArchived);
   if (isFile && file === 'offline') return 'offline';
-  return syncing || (isFile && file !== 'none') ? 'coming' : 'gone';
+  if (syncing || (isFile && file !== 'none')) return 'coming';
+  if (!mayBeArchived || archived === 'none') return 'gone';
+  return archived === 'offline' ? 'offline' : 'coming';
 };
 
 // Subscribe only for missing embeds. A resolved permission denial goes
@@ -75,7 +108,7 @@ const MissingEmbed = ({
   nodeId: string;
   loading: ReactNode;
   fallback: ReactNode;
-}) => (useMissingNode(userId, nodeId) === 'coming' ? loading : fallback);
+}) => (useMissingNode(userId, nodeId) === 'gone' ? fallback : loading);
 
 const MissingNodeStatus = ({
   userId,
@@ -95,8 +128,8 @@ const MissingNodeStatus = ({
             syncing
               ? 'This content is not on this device. Workspace sync is pending.'
               : missing === 'offline'
-                ? 'This file is not on this device yet. It will open once you are connected.'
-                : 'Loading file…'
+                ? 'This content is not on this device yet. It will open once you are connected.'
+                : 'Loading…'
           }
         />
       ) : (
@@ -130,8 +163,12 @@ export const NodeProvider = (props: NodeProviderProps) => {
   if (
     ancestor &&
     ancestor.node.id === props.nodeId &&
-    extractNodeRole(ancestor.root, workspace.userId, workspace.groupRoles) ===
-      ancestor.role
+    resolveRole(
+      ancestor.root,
+      workspace.userId,
+      workspace.groupRoles,
+      !!ancestor.archived
+    ) === ancestor.role
   ) {
     return (
       <NodeContext.Provider value={ancestor}>
@@ -153,6 +190,7 @@ const NodeLookup = ({
 }: NodeProviderProps & { ancestor: NodeContextValue | null }) => {
   const workspace = useWorkspace();
   const chatEnabled = useChatEnabled();
+  const archives = useArchives();
 
   const nodeQuery = useLiveQuery(
     (q) =>
@@ -213,7 +251,8 @@ const NodeLookup = ({
       node,
       parentContext,
       workspace.userId,
-      workspace.groupRoles
+      workspace.groupRoles,
+      archives
     );
     if (!value) {
       if (fallback !== undefined) return fallback;

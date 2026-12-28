@@ -1,8 +1,12 @@
-import { eq, useLiveQuery } from '@tanstack/react-db';
+import { eq, inArray, useLiveQuery } from '@tanstack/react-db';
 import { ChevronRight } from 'lucide-react';
 import { useMemo } from 'react';
 
-import { LocalNode, LocalPageNode } from '@colanode/client/types';
+import {
+  LocalFolderNode,
+  LocalNode,
+  LocalPageNode,
+} from '@colanode/client/types';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { SidebarChildList } from '@colanode/ui/components/layouts/sidebars/sidebar-child-list';
 import { useDragHold } from '@colanode/ui/components/layouts/sidebars/sidebar-drag';
@@ -21,15 +25,16 @@ import {
 import { ActivePageSyncIndicator } from '@colanode/ui/contexts/active-page-sync';
 import { useSidebarVisibility } from '@colanode/ui/contexts/sidebar-visibility';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { sortSpaceChildren } from '@colanode/ui/lib/spaces';
+import { folderItemTypes, sortSpaceChildren } from '@colanode/ui/lib/spaces';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface PageSidebarItemProps {
-  page: LocalPageNode;
+  /** A folder has a row like that of a page. */
+  page: LocalPageNode | LocalFolderNode;
 }
 
 const isPageChild = (node: LocalNode) =>
-  node.type === 'page' || node.type === 'database' || node.type === 'folder';
+  folderItemTypes.some((type) => type === node.type);
 
 export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
   const workspace = useWorkspace();
@@ -39,13 +44,22 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
   const { currentId } = useActiveNodePath();
   const space = useSidebarSpace(page.rootId);
 
+  // A folder can hold thousands of files, which have no row here.
+  const isFolder = page.type === 'folder';
   const childrenQuery = useLiveQuery(
-    (q) =>
-      q
+    (q) => {
+      const children = q
         .from({ nodes: workspace.collections.nodes })
-        .where(({ nodes }) => eq(nodes.parentId, page.id))
-        .orderBy(({ nodes }) => nodes.id, 'asc'),
-    [workspace.userId, page.id]
+        .where(({ nodes }) => eq(nodes.parentId, page.id));
+      return (
+        isFolder
+          ? children.where(({ nodes }) =>
+              inArray(nodes.type, [...folderItemTypes])
+            )
+          : children
+      ).orderBy(({ nodes }) => nodes.id, 'asc');
+    },
+    [workspace.userId, page.id, isFolder]
   );
 
   const hasChildren = childrenQuery.data.some(
@@ -133,7 +147,9 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
                 compact
               />
             )}
-            {isActive && <ActivePageSyncIndicator pageId={page.id} />}
+            {isActive && !isFolder && (
+              <ActivePageSyncIndicator pageId={page.id} />
+            )}
           </div>
         )}
       </Link>

@@ -57,7 +57,7 @@ export const SpaceContainer = ({ space, role }: SpaceContainerProps) => {
         </div>
         {!canEdit && (
           <p className="text-sm text-muted-foreground">
-            Only Space administrators can change these settings.
+            Only Space admins can change these settings.
           </p>
         )}
         <SpaceForm

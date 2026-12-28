@@ -6,6 +6,7 @@ import {
 } from '@tanstack/react-db';
 import { useMemo } from 'react';
 
+import type { RecordFieldValueCountQueryInput } from '@colanode/client/queries';
 import type { LocalRecordNode } from '@colanode/client/types';
 import type {
   DatabaseViewFilterAttributes,
@@ -19,6 +20,12 @@ import {
   buildFiltersExpression,
   matchesRecordName,
 } from '@colanode/ui/hooks/use-records-query';
+import { useRefreshedQuery } from '@colanode/ui/hooks/use-refreshed-query';
+import {
+  changesDatabaseRows,
+  findRollups,
+  getRollupDatabaseIds,
+} from '@colanode/ui/lib/rollups';
 
 export function useRecordCounts(
   field: FieldAttributes,
@@ -27,18 +34,33 @@ export function useRecordCounts(
   const workspace = useWorkspace();
   const database = useDatabase();
   const { keyword, recordIds } = useDatabaseView();
-  const remote = useLiveQuery(
-    {
-      type: 'record.field.value.count',
-      userId: workspace.userId,
-      databaseId: database.id,
-      fieldId: field.id,
-      filters,
-      keyword,
-      recordIds,
-    },
-    { enabled: !database.shared }
+  const input: RecordFieldValueCountQueryInput = {
+    type: 'record.field.value.count',
+    userId: workspace.userId,
+    databaseId: database.id,
+    fieldId: field.id,
+    filters,
+    keyword,
+    recordIds,
+  };
+  // A subscribed count is taken again for every changed row. With a rollup in
+  // the filters it also depends on the rows of other databases, so it is taken
+  // at intervals instead.
+  const rollups = findRollups(database.fields, filters);
+  const filtersRollup = !database.shared && rollups.length > 0;
+  const subscribed = useLiveQuery(input, {
+    enabled: !database.shared && !filtersRollup,
+  });
+  const refreshed = useRefreshedQuery(
+    filtersRollup ? input : undefined,
+    JSON.stringify([input, database.fields]),
+    (event) =>
+      changesDatabaseRows(event, [
+        database.id,
+        ...getRollupDatabaseIds(rollups, database.fields),
+      ])
   );
+  const remote = filtersRollup ? refreshed : subscribed;
   // The page-share collection is the entire authorized snapshot. Never fetch
   // counts from the guest's private workspace, even when the IDs coincide.
   const local = useRows(

@@ -17,6 +17,7 @@ import type {
   AccessTargetType,
   BrowserStoragePolicy,
   ContentReviewStatus,
+  StoredResults,
 } from '@colanode/core';
 import {
   NodeAttributes,
@@ -206,6 +207,31 @@ interface NodeTombstoneTable {
 export type SelectNodeTombstone = Selectable<NodeTombstoneTable>;
 export type CreateNodeTombstone = Insertable<NodeTombstoneTable>;
 export type UpdateNodeTombstone = Updateable<NodeTombstoneTable>;
+
+interface NodeArchiveTable {
+  node_id: ColumnType<string, string, never>;
+  workspace_id: ColumnType<string, string, never>;
+  revision: ColumnType<string, never, string>;
+  archived_at: ColumnType<Date | null, Date | null, Date | null>;
+  archived_by: ColumnType<string, string, string>;
+}
+
+interface RecordResultTable {
+  record_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, string>;
+  workspace_id: ColumnType<string, string, never>;
+  data: JSONColumnType<StoredResults, string, string>;
+  revision: ColumnType<string, never, never>;
+}
+
+interface ResultProgressTable {
+  root_id: ColumnType<string, string, never>;
+  workspace_id: ColumnType<string, string, never>;
+  node_revision: ColumnType<string, string, string>;
+  tombstone_revision: ColumnType<string, string, string>;
+  definitions: JSONColumnType<Record<string, string>, string, string>;
+  revision: ColumnType<string, never, never>;
+}
 
 interface NodePathTable {
   ancestor_id: ColumnType<string, string, never>;
@@ -875,8 +901,11 @@ export interface DatabaseSchema {
   node_updates: NodeUpdateTable;
   node_interactions: NodeInteractionTable;
   node_reactions: NodeReactionTable;
+  node_archives: NodeArchiveTable;
   node_paths: NodePathTable;
   node_tombstones: NodeTombstoneTable;
+  record_results: RecordResultTable;
+  result_progress: ResultProgressTable;
   collaborations: CollaborationTable;
   page_shares: PageShareTable;
   page_share_scope_previews: PageShareScopePreviewTable;

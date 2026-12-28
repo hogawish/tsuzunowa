@@ -214,6 +214,28 @@ const planDatabase = (
   };
 };
 
+/**
+ * Points the rollups of a planned database at the new ids of its own columns
+ * and of the columns they read. Run once every database has its new ids.
+ */
+const planRollups = (
+  { fields, map }: PlannedDatabase,
+  databases: ReadonlyMap<string, PlannedDatabase>
+) => {
+  for (const field of Object.values(fields)) {
+    if (field.type !== 'rollup' || !field.relationFieldId) continue;
+    const relation = map.fields.get(field.relationFieldId);
+    const target =
+      relation?.type === 'relation' && relation.databaseId
+        ? databases.get(relation.databaseId)
+        : undefined;
+    field.relationFieldId = map.field(field.relationFieldId);
+    // A database that is not in the file keeps its columns.
+    if (target && field.targetFieldId)
+      field.targetFieldId = target.map.field(field.targetFieldId);
+  }
+};
+
 const optionsOf = (field: FieldAttributes) =>
   (field.type === 'select' || field.type === 'multi_select') && field.options
     ? Object.values(field.options).sort((a, b) =>
@@ -461,6 +483,8 @@ export const planTransfer = (
       databases.set(item.id, fit.planned);
     } else databases.set(item.id, planDatabase(item, { node, person }));
   }
+  for (const [id, planned] of databases)
+    if (!isInto(id)) planRollups(planned, databases);
 
   const planValues = (
     record: Extract<TransferNode, { kind: 'record' }>

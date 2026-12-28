@@ -39,8 +39,20 @@ export const readFilesAhead = async (
         .selectFrom('nodes as n')
         .select(['n.id', 'n.root_id'])
         .where('n.workspace_id', '=', workspace.id)
-        .where('n.type', '=', 'file')
-        .where(by === 'parent' ? 'n.parent_id' : 'n.id', 'in', ids)
+        .$if(by === 'parent' || by === 'id', (query) =>
+          query.where('n.type', '=', 'file')
+        )
+        .$if(by === 'node', (query) =>
+          query.where('n.id', 'in', (eb) =>
+            eb
+              .selectFrom('node_paths')
+              .select('ancestor_id')
+              .where('descendant_id', 'in', ids)
+          )
+        )
+        .$if(by !== 'node', (query) =>
+          query.where(by === 'id' ? 'n.id' : 'n.parent_id', 'in', ids)
+        )
         .where(chatPolicyAllowsNode(sql.ref('n.id'), sql.ref('n.workspace_id')))
         .$if(after !== undefined, (query) =>
           query.where(sql<boolean>`n.id collate "C" > ${after}`)

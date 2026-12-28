@@ -1,7 +1,11 @@
 // Modified in the Tsuzunowa fork.
 import { useState } from 'react';
 
-import type { GroupAction, GroupRole } from '@colanode/core';
+import {
+  type GroupAction,
+  type GroupRole,
+  shareRoleNames,
+} from '@colanode/core';
 import { FolderPageAccess } from '@colanode/ui/components/pages/folder-page-access';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -86,8 +90,8 @@ export const GroupAccess = ({
                     }
                     className="rounded border bg-background p-1"
                   >
-                    <option value="viewer">Can view</option>
-                    <option value="editor">Can edit</option>
+                    <option value="viewer">{shareRoleNames.viewer}</option>
+                    <option value="editor">{shareRoleNames.editor}</option>
                   </select>
                   <Button
                     size="sm"
@@ -161,8 +165,8 @@ export const GroupAccess = ({
               onChange={(event) => setRole(event.target.value as GroupRole)}
               className="rounded border bg-background p-2 text-sm"
             >
-              <option value="viewer">Can view</option>
-              <option value="editor">Can edit</option>
+              <option value="viewer">{shareRoleNames.viewer}</option>
+              <option value="editor">{shareRoleNames.editor}</option>
             </select>
             <Button size="sm" disabled={!canAdd}>
               Add group

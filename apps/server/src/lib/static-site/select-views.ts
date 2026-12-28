@@ -8,6 +8,7 @@ import {
   type FieldAttributes,
   type SortableRecord,
 } from '@colanode/core';
+import type { SiteRecord } from '@colanode/server/lib/static-site/rollups';
 import {
   createTurns,
   inTurns,
@@ -31,6 +32,8 @@ export type SelectedView = {
   /** The columns on show, in their order. */
   fields: { field: FieldAttributes; width: number | null }[];
   recordIds: string[];
+  /** Whether it filters or sorts by results that are out of date. */
+  isCalculating: boolean;
   /**
    * Fields the place of a record tells: the column of a board, the day of a
    * calendar, the ends of a bar.
@@ -61,7 +64,7 @@ type SelectInput = {
   fields: Record<string, FieldAttributes>;
   views: SiteView[];
   /** Only the records this person may read. */
-  records: SortableRecord[];
+  records: SiteRecord[];
   userId: string;
   /** The view an exported page embeds. Others marked inline are unreachable. */
   embeddedViewIds?: ReadonlySet<string>;
@@ -155,6 +158,26 @@ const selectBoard = async (
   return { field, columns };
 };
 
+/** Whether a rollup that decides about the rows of a view is out of date. */
+const isCalculating = (
+  view: SiteView,
+  fields: Record<string, FieldAttributes>,
+  records: SiteRecord[]
+) => {
+  const used = [
+    ...Object.values(view.sorts ?? {}),
+    ...Object.values(view.filters ?? {}).flatMap((filter) =>
+      filter.type === 'group' ? filter.filters : [filter]
+    ),
+  ].filter(({ fieldId }) => fields[fieldId]?.type === 'rollup');
+  return (
+    used.length > 0 &&
+    records.some(({ rollups }) =>
+      used.some(({ fieldId }) => rollups?.[fieldId]?.isCalculating)
+    )
+  );
+};
+
 const selectView = async (
   view: SiteView,
   { fields, records, userId }: SelectInput,
@@ -224,6 +247,7 @@ const selectView = async (
       needsPlace && !placedBy.length
         ? []
         : shown.map(({ id }) => id).filter((id) => !inBoard || inBoard.has(id)),
+    isCalculating: isCalculating(view, fields, records),
     placedBy,
     nameWidth: view.nameWidth ?? null,
     wrapCells: view.wrapCells === true,

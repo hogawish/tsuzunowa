@@ -1,4 +1,8 @@
-import type { LocalDatabaseNode, LocalPageNode } from '@colanode/client/types';
+import type {
+  LocalDatabaseNode,
+  LocalFolderNode,
+  LocalPageNode,
+} from '@colanode/client/types';
 import type {
   SpaceMoveInput,
   SpaceMovePreview,
@@ -11,6 +15,7 @@ const reasons: Record<string, string> = {
   'inconsistent-ancestry':
     'The page hierarchy needs to be repaired before moving this item.',
   'unsupported-parent': 'Choose a Space, page or folder.',
+  archived: 'Restore what is archived before moving it.',
   'same-parent': 'This item is already there.',
   cycle: 'An item cannot be moved into itself or one of its children.',
   'parent-changed':
@@ -69,7 +74,9 @@ export const needsAccessReview = ({
 }: NodeMovePreview) =>
   !isSameSpace ||
   invitedAbove > 0 ||
-  keep.gains.length + keep.loses.length + keep.changes.length > 0;
+  [keep.gains, keep.loses, keep.changes, keep.moreInside, keep.lessInside].some(
+    (people) => people && people.length > 0
+  );
 
 /** Set when there is nothing to choose about the shares. */
 export const initialShares = (
@@ -82,7 +89,7 @@ export const initialShares = (
 };
 
 export type NodeMoveRequest = {
-  node: LocalPageNode | LocalDatabaseNode;
+  node: LocalPageNode | LocalDatabaseNode | LocalFolderNode;
   parentId: string;
   /** See SpaceMoveInput. */
   after?: string | null;

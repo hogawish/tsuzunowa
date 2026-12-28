@@ -30,6 +30,8 @@ import { cn } from '@colanode/ui/lib/utils';
 
 interface SpaceSidebarItemProps {
   space: LocalSpaceNode;
+  /** What the space holds is still being read for the first time. */
+  arriving?: boolean;
   pinned?: boolean;
   onTogglePin?: () => void;
   hidden?: boolean;
@@ -39,6 +41,7 @@ interface SpaceSidebarItemProps {
 
 export const SpaceSidebarItem = ({
   space,
+  arriving,
   pinned,
   onTogglePin,
   hidden,
@@ -116,7 +119,7 @@ export const SpaceSidebarItem = ({
                 )}
               </button>
             </CollapsibleTrigger>
-            {open && nodeChildrenGetQuery.isLoading && (
+            {(arriving || (open && nodeChildrenGetQuery.isLoading)) && (
               <SyncIndicator
                 kind="loading"
                 message="Loading space contents…"

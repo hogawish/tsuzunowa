@@ -173,11 +173,11 @@ API process for per-file locks.
 
 Configure Space creation independently with `workspace.spaceCreation`.
 
-| Value               | Who can create a Space                                                                                            |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `members` (default) | Workspace collaborators, admins, and owners                                                                       |
-| `admins`            | Workspace admins and owners                                                                                       |
-| `allowlist`         | Workspace collaborators, admins, and owners whose membership ID appears in `workspace.allowedSpaceCreatorUserIds` |
+| Value               | Who can create a Space                                                                                      |
+| ------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `members` (default) | Workspace members, admins, and owners                                                                       |
+| `admins`            | Workspace admins and owners                                                                                 |
+| `allowlist`         | Workspace members, admins, and owners whose membership ID appears in `workspace.allowedSpaceCreatorUserIds` |
 
 Use membership IDs ending in `us` for the Space allowlist. A membership ID
 belongs to one Workspace. The policy governs new Spaces. An allowed new
@@ -191,7 +191,7 @@ applies both policies when processing new Spaces, so a choice in a Workspace
 never allows more than `workspace.spaceCreation` does. The settings show when the
 server's policy keeps a chosen person from creating Spaces.
 
-Only people with the Collaborator role can be chosen. Being chosen adds nothing
+Only people with the Member role can be chosen. Being chosen adds nothing
 except creating Spaces, and an Agent key can only create them while its owner
 can. Someone whose role changes, including to No access, loses the permission
 and does not get it back with the role. A suspended account cannot create

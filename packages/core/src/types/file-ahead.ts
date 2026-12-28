@@ -6,8 +6,12 @@ import { databaseAheadNodeSchema } from '@colanode/core/types/database-ahead';
 export const fileAheadInputLimit = 50;
 
 export const fileAheadInputSchema = z.strictObject({
-  /** `parent`: every file the named nodes hold. `id`: the named files. */
-  by: z.enum(['parent', 'id']),
+  /**
+   * `parent`: every file the named nodes hold. `id`: the named files.
+   * For what is archived, whatever its type: `children`, all that the named
+   * nodes hold, and `node`, the named nodes with everything above them.
+   */
+  by: z.enum(['parent', 'id', 'children', 'node']),
   ids: z.array(z.string().min(1)).min(1).max(fileAheadInputLimit),
   /** Where the previous answer to the same question ended. */
   after: z.string().min(1).optional(),

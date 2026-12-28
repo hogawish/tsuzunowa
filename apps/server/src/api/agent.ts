@@ -30,6 +30,7 @@ import {
   recordAgentEvent,
   withAgentKey,
 } from '@colanode/server/lib/agent-keys';
+import { isArchived } from '@colanode/server/lib/archive-filter';
 import { persistDocumentUpdate } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import {
@@ -39,6 +40,10 @@ import {
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
+import {
+  answerRollups,
+  readResults,
+} from '@colanode/server/lib/record-results';
 import { setFileHeaders } from '@colanode/server/lib/storage/file-response';
 import { sendReadFailure } from '@colanode/server/lib/storage/read-failure';
 import {
@@ -156,6 +161,23 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           if (!tree) return null;
           const node = mapNode(tree.at(-1)!);
           if (!visibleTypes.some((type) => type === node.type)) return null;
+          const parentRow = tree.at(-2);
+          const parent = parentRow && mapNode(parentRow);
+          const holder =
+            node.type === 'database'
+              ? node
+              : node.type === 'record' && parent?.type === 'database'
+                ? parent
+                : null;
+          const read =
+            holder &&
+            (await readResults(
+              tx,
+              holder,
+              node.type === 'record' ? [node] : [],
+              async (id) =>
+                (await authorizedAgentTree(tx, workspace, scopes, id)) !== null
+            ));
           return {
             id: node.id,
             type: node.type,
@@ -164,9 +186,13 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             name: 'name' in node ? node.name : null,
             revision: tree.at(-1)!.revision,
             ...(node.type === 'record'
-              ? { databaseId: node.databaseId, fields: node.fields }
+              ? {
+                  databaseId: node.databaseId,
+                  fields: node.fields,
+                  ...(read && { rollups: answerRollups(read, node.id) }),
+                }
               : {}),
-            ...(node.type === 'database' ? { fields: node.fields } : {}),
+            ...(node.type === 'database' ? { fields: read!.fields } : {}),
             ...(node.type === 'file'
               ? {
                   size: node.size,
@@ -184,7 +210,14 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
 
   instance.get(
     '/workspaces/:workspaceId/nodes/:nodeId/children',
-    { schema: { params: nodeParams, querystring: cursor } },
+    {
+      schema: {
+        params: nodeParams,
+        querystring: cursor.extend({
+          includeArchived: z.enum(['true', 'false']).optional(),
+        }),
+      },
+    },
     async (request, reply) => {
       const result = await withAgentKey(
         request.headers.authorization,
@@ -198,11 +231,21 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           );
           if (!tree) return null;
           const parent = tree.at(-1)!;
+          const parentArchived = await tx
+            .selectNoFrom(isArchived(sql`${parent.id}::varchar`).as('value'))
+            .executeTakeFirstOrThrow();
           const rows = await tx
             .selectFrom('nodes')
             .selectAll()
+            .select(isArchived(sql.ref('nodes.id')).as('archived'))
             .where('workspace_id', '=', workspace.id)
             .where('parent_id', '=', parent.id)
+            .$if(
+              // Whoever asks inside an archive knows where they are.
+              request.query.includeArchived !== 'true' && !parentArchived.value,
+              (query) =>
+                query.where((eb) => eb.not(isArchived(sql.ref('nodes.id'))))
+            )
             .where('root_id', '=', tree[0]!.id)
             .where('type', 'in', [...visibleTypes])
             .where('id', '>', request.query.after ?? '')
@@ -224,6 +267,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
               id: node.id,
               type: node.type,
               name: 'name' in node ? node.name : null,
+              ...(row.archived ? { archived: true } : {}),
             });
           }
           return {
@@ -505,6 +549,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
         body: z.object({
           q: z.string().trim().min(2).max(120),
           after: agentId.optional(),
+          includeArchived: z.boolean().default(false),
         }),
       },
     },
@@ -538,6 +583,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
         from scoped s join nodes n on n.id = s.id
         left join documents d on d.id = n.id and d.workspace_id = n.workspace_id
         where n.id > ${request.body.after ?? ''} and n.type in ('page','record')
+          and (${request.body.includeArchived}::boolean or not ${isArchived(sql.ref('n.id'))})
           and (strpos(lower(coalesce(n.attributes->>'name','')), lower(${request.body.q})) > 0
             or exists (select 1 from public.tsuzunowa_body_search_lines(d.id, d.content) l
               where strpos(lower(l.line), lower(${request.body.q})) > 0))

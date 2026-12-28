@@ -65,6 +65,7 @@ export * from './nodes/node-create';
 export * from './nodes/node-duplicate';
 export * from './nodes/node-update';
 export * from './nodes/node-move';
+export * from './nodes/node-archive';
 export * from './nodes/page-share';
 export * from './nodes/record-field-set';
 export * from './nodes/database-options-add';

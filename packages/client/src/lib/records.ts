@@ -7,7 +7,6 @@ import {
   EmailFieldAttributes,
   FieldAttributes,
   isStringArray,
-  NumberFieldAttributes,
   PhoneFieldAttributes,
   SelectFieldAttributes,
   TextFieldAttributes,
@@ -24,6 +23,9 @@ import {
   UpdatedByFieldAttributes,
   RelationFieldAttributes,
 } from '@colanode/core';
+
+import { fieldPropertySql } from './record-field-sql';
+import type { Rollups } from './rollups';
 
 type SqliteOperator =
   | '='
@@ -42,14 +44,15 @@ type SqliteOperator =
 export const buildFiltersQuery = (
   filters: DatabaseViewFilterAttributes[],
   fields: Record<string, FieldAttributes>,
-  userId: string
+  userId: string,
+  rollups?: Rollups['sql']
 ): RawBuilder<unknown> => {
   if (filters.length === 0) {
     return sql``;
   }
 
   const filterQueries = filters
-    .map((filter) => buildFilterQuery(filter, fields, userId))
+    .map((filter) => buildFilterQuery(filter, fields, userId, rollups))
     .filter((query) => query !== null);
 
   if (filterQueries.length === 0) {
@@ -68,10 +71,11 @@ export const buildFiltersQuery = (
 const buildFilterQuery = (
   filter: DatabaseViewFilterAttributes,
   fields: Record<string, FieldAttributes>,
-  userId: string
+  userId: string,
+  rollups?: Rollups['sql']
 ): RawBuilder<unknown> | null => {
   if (filter.type === 'group') {
-    return buildGroupFilterQuery(filter, fields, userId);
+    return buildGroupFilterQuery(filter, fields, userId, rollups);
   }
 
   if (filter.fieldId === SpecialId.Name) {
@@ -101,7 +105,12 @@ const buildFilterQuery = (
     case 'multi_select':
       return buildMultiSelectFilterQuery(filter, field);
     case 'number':
-      return buildNumberFilterQuery(filter, field);
+      return buildNumberFilterQuery(filter, fieldValueSql(field.id));
+    case 'rollup':
+      return buildNumberFilterQuery(
+        filter,
+        rollups?.get(field.id) ?? sql`NULL`
+      );
     case 'phone':
       return buildPhoneFilterQuery(filter, field);
     case 'relation':
@@ -124,14 +133,15 @@ const buildFilterQuery = (
 const buildGroupFilterQuery = (
   filter: DatabaseViewGroupFilterAttributes,
   fields: Record<string, FieldAttributes>,
-  userId: string
+  userId: string,
+  rollups?: Rollups['sql']
 ): RawBuilder<unknown> | null => {
   if (filter.filters.length === 0) {
     return null;
   }
 
   const filterQueries = filter.filters
-    .map((child) => buildFilterQuery(child, fields, userId))
+    .map((child) => buildFilterQuery(child, fields, userId, rollups))
     .filter((query): query is RawBuilder<unknown> => query !== null);
 
   if (filterQueries.length === 0) {
@@ -263,16 +273,19 @@ const buildCollaboratorFilterQuery = (
   }
 };
 
+const fieldValueSql = (fieldId: string) =>
+  fieldPropertySql('n', fieldId, 'value');
+
 const buildNumberFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
-  field: NumberFieldAttributes
+  column: RawBuilder<unknown>
 ): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildFieldFilterQuery(field.id, 'IS', sql`NULL`);
+    return sql`${column} IS NULL`;
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildFieldFilterQuery(field.id, 'IS NOT', sql`NULL`);
+    return sql`${column} IS NOT NULL`;
   }
 
   if (filter.value === null) {
@@ -290,17 +303,17 @@ const buildNumberFilterQuery = (
 
   switch (filter.operator) {
     case 'is_equal_to':
-      return buildFieldFilterQuery(field.id, '=', sql`${value}`);
+      return sql`${column} = ${value}`;
     case 'is_not_equal_to':
-      return buildFieldFilterQuery(field.id, '!=', sql`${value}`);
+      return sql`${column} != ${value}`;
     case 'is_greater_than':
-      return buildFieldFilterQuery(field.id, '>', sql`${value}`);
+      return sql`${column} > ${value}`;
     case 'is_less_than':
-      return buildFieldFilterQuery(field.id, '<', sql`${value}`);
+      return sql`${column} < ${value}`;
     case 'is_greater_than_or_equal_to':
-      return buildFieldFilterQuery(field.id, '>=', sql`${value}`);
+      return sql`${column} >= ${value}`;
     case 'is_less_than_or_equal_to':
-      return buildFieldFilterQuery(field.id, '<=', sql`${value}`);
+      return sql`${column} <= ${value}`;
     default:
       return null;
   }

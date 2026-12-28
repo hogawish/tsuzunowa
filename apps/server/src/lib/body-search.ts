@@ -4,6 +4,7 @@ import { sql, type Kysely } from 'kysely';
 
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { isArchived } from '@colanode/server/lib/archive-filter';
 import {
   getBodyReadScope,
   withBodyRead,
@@ -22,6 +23,7 @@ export type BodySearchResult = {
   // Empty when the name matched.
   snippet: string;
   folderShareOnly?: true;
+  archived?: true;
   // Set when only a page share opens the result. The shared screens address a
   // database, and a row in it, through the page that holds the database.
   shared?: { pageId: string; databaseId: string | null };
@@ -60,6 +62,8 @@ type ReadScope = {
   rootIds: string[];
   groupPageIds: string[];
   folderPageIds?: string[];
+  /** Leaves out what is archived, unless this is set. */
+  archived?: boolean;
 };
 
 type IndexedSearch = ReadScope & {
@@ -74,6 +78,7 @@ type SearchRow = {
   name: string | null;
   snippet: string;
   fullAccess: boolean;
+  archived: boolean;
   folderShareOnly: boolean;
   parentId: string | null;
   grandparentId: string | null;
@@ -88,10 +93,12 @@ const readableCandidate = ({
   rootIds,
   groupPageIds,
   folderPageIds = [],
+  archived = false,
 }: ReadScope) => sql`
   cross join lateral (
     select n.id, n.type as kind, nullif(n.attributes->>'name', '') as name,
       access.full_access as "fullAccess",
+      ${isArchived(sql.ref('n.id'))} as archived,
       not (access.full_access or access.shared) as "folderShareOnly",
       n.parent_id as "parentId",
       (select p.parent_id from public.nodes p where p.id = n.parent_id) as "grandparentId"
@@ -121,6 +128,7 @@ const readableCandidate = ({
     where n.id = c.id and n.workspace_id = ${workspaceId}
       and n.type in ('page', 'record', 'database')
       and ${chatPolicyAllowsNode(sql.ref('n.id'), workspaceId)}
+      and (${archived}::boolean or not ${isArchived(sql.ref('n.id'))})
       and (n.type <> 'record' or exists (
         select 1 from public.nodes parent
         where parent.id = n.parent_id and parent.workspace_id = n.workspace_id
@@ -201,6 +209,7 @@ export const indexedBodySearchQuery = ({
   rootIds,
   groupPageIds,
   folderPageIds,
+  archived,
   query,
   after,
   limit,
@@ -219,7 +228,7 @@ export const indexedBodySearchQuery = ({
   )
   select a.*, hit.snippet
   from candidates c
-  ${readableCandidate({ workspaceId, userId, rootIds, groupPageIds, folderPageIds })}
+  ${readableCandidate({ workspaceId, userId, rootIds, groupPageIds, folderPageIds, archived })}
   cross join lateral (
     select substr(line, greatest(1, position - 40), 180) as snippet
     from public.documents d
@@ -271,6 +280,7 @@ const toResult = (row: SearchRow): BodySearchResult => ({
   name: row.name,
   snippet: row.snippet,
   ...(row.folderShareOnly ? { folderShareOnly: true } : {}),
+  ...(row.archived ? { archived: true } : {}),
   ...(!row.fullAccess && row.kind === 'database' && row.parentId
     ? { shared: { pageId: row.parentId, databaseId: row.id } }
     : {}),
@@ -288,7 +298,13 @@ const toResult = (row: SearchRow): BodySearchResult => ({
 export const searchBodies = (
   workspace: WorkspaceContext,
   deviceId: string,
-  input: { q: string; cursor?: string; limit: number; databases: boolean }
+  input: {
+    q: string;
+    cursor?: string;
+    limit: number;
+    databases: boolean;
+    archived?: boolean;
+  }
 ) =>
   withBodyRead(
     async (trx): Promise<BodySearchPage | 'unavailable' | 'invalid-cursor'> => {
@@ -337,6 +353,7 @@ export const searchBodies = (
         userId: workspace.user.id,
         ...scope,
         folderPageIds,
+        archived: input.archived,
         query,
       };
       const wanted = input.limit + 1;

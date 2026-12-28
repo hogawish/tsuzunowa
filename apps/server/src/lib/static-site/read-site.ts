@@ -5,14 +5,18 @@ import {
   richTextContentSchema,
   type FieldAttributes,
   type Node,
+  type RecordNode,
   type RichTextContent,
-  type SortableRecord,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { isSharedFileBlock } from '@colanode/server/lib/page-shares';
 import type { SiteReader } from '@colanode/server/lib/static-site/access';
+import {
+  createRollupReader,
+  type SiteRecord,
+} from '@colanode/server/lib/static-site/rollups';
 import {
   selectViews,
   type SelectedDatabase,
@@ -56,7 +60,9 @@ export type SiteDatabase = {
   nameField: string;
   views: SiteView[];
   /** Every row this person may read. Only `selected` says which are shown. */
-  records: Map<string, SortableRecord>;
+  records: Map<string, SiteRecord>;
+  /** How the rollups are calculated, by field. */
+  rollupNotes: ReadonlyMap<string, string>;
   recordNodes: Map<string, Node>;
   embeddedViewIds: Set<string>;
   selected: SelectedDatabase;
@@ -93,11 +99,14 @@ export type Site = {
   peopleHidden: boolean;
   /** Databases that a page shows, and that may not be read. */
   unreadableDatabases: number;
+  /** The databases that rollups were worked out from, with what is above. */
+  rollupTrees: ReadonlyMap<string, Node[]>;
   /** The fields of a row that was exported by itself, without its database. */
   rootRecord: {
     fields: FieldAttributes[];
-    record: SortableRecord;
+    record: SiteRecord;
     nameField: string;
+    rollupNotes: ReadonlyMap<string, string>;
   } | null;
 };
 
@@ -107,7 +116,7 @@ const BATCH = 100;
 const RECORD_BATCH = 1000;
 const LOOKUP_BATCH = 500;
 
-const toRecord = (node: Node): SortableRecord | null =>
+const toRecord = (node: Node): SiteRecord | null =>
   node.type === 'record'
     ? {
         id: node.id,
@@ -207,6 +216,7 @@ export const readSite = async (
   )
     throw new SiteUnavailableError('The page is unavailable.');
 
+  const rollups = createRollupReader(readTree);
   const site: Site = {
     rootId,
     workspaceId,
@@ -217,6 +227,7 @@ export const readSite = async (
     namedPeople: new Set(),
     peopleHidden: !seesPeople,
     unreadableDatabases: 0,
+    rollupTrees: rollups.used,
     rootRecord: null,
   };
   const turns = createTurns();
@@ -320,7 +331,7 @@ export const readSite = async (
       .where('parent_id', '=', entry.id)
       .where('type', '=', 'database_view')
       .execute();
-    const records = new Map<string, SortableRecord>();
+    const records = new Map<string, SiteRecord>();
     const recordNodes = new Map<string, Node>();
     for (let after = ''; ; ) {
       signal?.throwIfAborted();
@@ -334,6 +345,7 @@ export const readSite = async (
         .orderBy('id', 'asc')
         .limit(RECORD_BATCH)
         .execute();
+      const added: { node: RecordNode; record: SiteRecord }[] = [];
       for await (const row of inTurns(rows, turns)) {
         const recordNode = mapNode(row);
         const record = toRecord(recordNode);
@@ -346,7 +358,9 @@ export const readSite = async (
           continue;
         records.set(record.id, record);
         recordNodes.set(record.id, recordNode);
+        added.push({ node: recordNode, record });
       }
+      await rollups.addTo(node, added);
       if (rows.length < RECORD_BATCH) break;
       after = rows.at(-1)!.id;
     }
@@ -357,6 +371,7 @@ export const readSite = async (
         attributes.type === 'database_view' ? [{ ...attributes, id }] : []
       ),
       records,
+      rollupNotes: await rollups.describe(node),
       recordNodes,
       embeddedViewIds: new Set(),
       selected: { views: [], records: new Map() },
@@ -454,14 +469,17 @@ export const readSite = async (
   if (root.type === 'record') {
     const parent = rootTree.at(-2);
     const record = toRecord(root);
-    if (parent?.type === 'database' && record)
+    if (parent?.type === 'database' && record) {
+      await rollups.addTo(parent, [{ node: root, record }]);
       site.rootRecord = {
         record,
+        rollupNotes: await rollups.describe(parent),
         nameField: parent.nameField?.name ?? 'Name',
         fields: Object.values(parent.fields).sort((a, b) =>
           a.index < b.index ? -1 : a.index > b.index ? 1 : 0
         ),
       };
+    }
   }
 
   const unavailable = new Set<string>();

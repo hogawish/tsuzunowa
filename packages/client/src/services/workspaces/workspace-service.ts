@@ -10,6 +10,7 @@ import { cachedNodeOutsideChat } from '@colanode/client/lib/chat-policy';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMetadata } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
+import { ArchiveService } from '@colanode/client/services/workspaces/archive-service';
 import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
 import { CollaborationService } from '@colanode/client/services/workspaces/collaboration-service';
 import { DatabaseAheadService } from '@colanode/client/services/workspaces/database-ahead-service';
@@ -24,6 +25,7 @@ import { NodeInteractionService } from '@colanode/client/services/workspaces/nod
 import { NodeReactionService } from '@colanode/client/services/workspaces/node-reaction-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import { RadarService } from '@colanode/client/services/workspaces/radar-service';
+import { RootAheadService } from '@colanode/client/services/workspaces/root-ahead-service';
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import { UserService } from '@colanode/client/services/workspaces/user-service';
 import { Workspace } from '@colanode/client/types/workspaces';
@@ -47,7 +49,9 @@ export class WorkspaceService {
   public readonly synchronizer: SyncService;
   public readonly databaseAhead: DatabaseAheadService;
   public readonly nodeAhead: NodeAheadService;
+  public readonly rootAhead: RootAheadService;
   public readonly fileAhead: FileAheadService;
+  public readonly archives: ArchiveService;
   public readonly radar: RadarService;
   public readonly nodeCounters: NodeCountersService;
   public readonly readOnDemand: boolean;
@@ -86,7 +90,9 @@ export class WorkspaceService {
     this.synchronizer = new SyncService(this);
     this.databaseAhead = new DatabaseAheadService(this);
     this.nodeAhead = new NodeAheadService(this);
+    this.rootAhead = new RootAheadService(this);
     this.fileAhead = new FileAheadService(this);
+    this.archives = new ArchiveService(this);
     this.radar = new RadarService(this);
     this.nodeCounters = new NodeCountersService(this);
 
@@ -187,6 +193,7 @@ export class WorkspaceService {
     await this.collaborations.init();
     // Before changes arrive: a space that is shared again has to stay.
     await this.collaborations.finishRevocations();
+    await this.archives.init();
     await this.synchronizer.init();
     await this.radar.init();
     await this.files.init();

@@ -98,6 +98,9 @@ beforeEach(() => {
         node('Spade', 'Tools'),
         node('Seeds', 'Garden', 'database'),
         node('All seeds', 'Seeds', 'database_view'),
+        node('Shed', 'Garden', 'folder'),
+        node('Shelf', 'Shed'),
+        node('Pots', 'Shelf'),
         node('Drafts', 'Garden'),
         node('Hidden draft', 'Drafts'),
       ],
@@ -153,7 +156,7 @@ it('points each arrow by its own row at every depth, whatever is open around it'
 
   fireEvent.click(toggle('Garden'));
   expect(shown('Garden')).toEqual(open);
-  for (const name of ['Beds', 'Tools', 'Seeds'])
+  for (const name of ['Beds', 'Tools', 'Seeds', 'Shed'])
     expect(shown(name)).toEqual(closed);
 
   fireEvent.click(toggle('Beds'));
@@ -171,6 +174,13 @@ it('points each arrow by its own row at every depth, whatever is open around it'
 
   fireEvent.click(toggle('Seeds'));
   expect(shown('Seeds')).toEqual(open);
+
+  fireEvent.click(toggle('Shed'));
+  expect(shown('Shed')).toEqual(open);
+  expect(shown('Shelf')).toEqual(closed);
+  fireEvent.click(toggle('Shed'));
+  expect(shown('Shed')).toEqual(closed);
+
   fireEvent.click(toggle('Space'));
   expect(shown('Space')).toEqual(closed);
 });
@@ -178,7 +188,7 @@ it('points each arrow by its own row at every depth, whatever is open around it'
 it('opens or closes once for each click, also when clicked quickly', async () => {
   render(<SpaceSidebarItem space={space} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Expand Garden' }));
-  for (const name of ['Tools', 'Seeds'])
+  for (const name of ['Tools', 'Seeds', 'Shed'])
     for (const expected of [open, closed, open, closed, open]) {
       fireEvent.click(toggle(name));
       expect(shown(name)).toEqual(expected);
@@ -192,4 +202,15 @@ it('offers no arrow on a page whose only page is hidden from the sidebar', async
   expect(
     screen.queryByRole('button', { name: /^(Expand|Collapse) Drafts$/ })
   ).not.toBeInTheDocument();
+});
+
+it('marks a Space that is still arriving, also while it is closed', async () => {
+  const mark = () => screen.queryByText('Loading space contents…');
+  const { rerender } = render(<SpaceSidebarItem space={space} arriving />);
+  expect(mark()).toBeInTheDocument();
+  fireEvent.click(toggle('Space'));
+  expect(shown('Space')).toEqual(closed);
+  expect(mark()).toBeInTheDocument();
+  rerender(<SpaceSidebarItem space={space} />);
+  expect(mark()).not.toBeInTheDocument();
 });

@@ -51,7 +51,7 @@ export const BecomeSpaceAdmin = ({
       onSuccess() {
         setOpen(false);
         setReason('');
-        toast.success('You are now an administrator of this space.');
+        toast.success('You are now a Space admin of this space.');
         onDone();
       },
       onError(cause) {
@@ -63,13 +63,13 @@ export const BecomeSpaceAdmin = ({
   return (
     <>
       <Button variant="outline" onClick={() => setOpen(true)}>
-        Become an administrator
+        Become a Space admin
       </Button>
       <Dialog open={open} onOpenChange={(next) => !isPending && setOpen(next)}>
         <DialogContent>
           <form className="space-y-4" onSubmit={submit}>
             <DialogHeader>
-              <DialogTitle>Become an administrator of this space?</DialogTitle>
+              <DialogTitle>Become a Space admin of this space?</DialogTitle>
               <DialogDescription asChild>
                 <div className="space-y-2">
                   <p className="break-all">
@@ -80,8 +80,8 @@ export const BecomeSpaceAdmin = ({
                     in it. You can also change who has access.
                   </p>
                   <p>
-                    This is recorded. Administrators of this space can see who
-                    did it, when, and the reason you give here.
+                    This is recorded. Space admins of this space can see who did
+                    it, when, and the reason you give here.
                   </p>
                 </div>
               </DialogDescription>
@@ -111,7 +111,7 @@ export const BecomeSpaceAdmin = ({
                 Cancel
               </Button>
               <Button type="submit" disabled={isPending || !reason.trim()}>
-                Become an administrator
+                Become a Space admin
               </Button>
             </DialogFooter>
           </form>

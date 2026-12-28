@@ -18,7 +18,8 @@ alan@example.com,guest,Alan
 `email` and `role` are required; `note` is for whoever reads the file and never
 reaches the server. Columns may be in any order — the header names them.
 
-A role is `owner`, `admin`, `collaborator` or `guest`. `none` is a workspace
+A role is `owner`, `admin`, `collaborator` or `guest`. The app shows
+`collaborator` as **Member**. `none` is a workspace
 role, but it means "no longer a member", so it is refused here.
 
 Spreadsheets are fine: a byte order mark, CRLF line endings, and a comma inside

@@ -20,12 +20,15 @@ import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface PageCreateDialogProps {
   spaceId: string;
+  /** Where to make it, if not at the top of the Space. */
+  parentId?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
 export const PageCreateDialog = ({
   spaceId,
+  parentId = spaceId,
   open,
   onOpenChange,
 }: PageCreateDialogProps) => {
@@ -41,7 +44,7 @@ export const PageCreateDialog = ({
         type: 'page',
         name: values.name,
         avatar: values.avatar,
-        parentId: spaceId,
+        parentId,
         rootId: spaceId,
         createdAt: new Date().toISOString(),
         createdBy: workspace.userId,

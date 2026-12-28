@@ -225,6 +225,25 @@ it(
   }
 );
 
+it('lists the pages of a folder, and reads none of its files', async () => {
+  const { idAt, nodes, space } = branchFixture(90);
+  nodes.update('wide-page', (draft) => {
+    Object.assign(draft, { type: 'folder' });
+  });
+  nodes.insert({
+    ...nodes.get(idAt(0))!,
+    id: 'a-file',
+    name: 'File',
+    type: 'file',
+  } as LocalNode);
+  render(<SpaceSidebarItem space={space} />);
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Expand Wide page' })
+  );
+  expect(await screen.findByText('1–40 of 90')).toBeInTheDocument();
+  expect(screen.queryByText('File')).not.toBeInTheDocument();
+});
+
 it('keeps saved ordering and visibility, and reorders against off-page siblings', async () => {
   const { idAt, space } = branchFixture(82, true);
   const executeMutation = vi.fn(async () => ({ success: true, output: {} }));
@@ -341,4 +360,20 @@ it('shows where the open page is, and lets the reader fold it away again', async
     tree(database, { ...wide, id: 'a-row', type: 'record' } as LocalNode)
   );
   await waitFor(() => expect(current()).toEqual([idAt(3)]));
+
+  // So is a folder for its files, but not for its pages.
+  const folder = { ...wide, type: 'folder' } as LocalNode;
+  nodes.update(wide.id, (draft) => {
+    Object.assign(draft, { type: 'folder' });
+  });
+  const inFolder = (node: object) => (
+    <ActiveNodePathProvider>
+      <SpaceSidebarItem space={space} />
+      <Open path={[space, folder, { ...wide, ...node } as LocalNode]} />
+    </ActiveNodePathProvider>
+  );
+  rerender(inFolder({ id: 'a-file', type: 'file' }));
+  await waitFor(() => expect(current()).toEqual(['Wide page']));
+  rerender(inFolder({ id: idAt(5) }));
+  await waitFor(() => expect(current()).toEqual([idAt(5)]));
 });

@@ -100,6 +100,16 @@ const deleteWorkspaceNodes = async (workspaceId: string) => {
       .execute();
 
     await database
+      .deleteFrom('record_results')
+      .where('record_id', 'in', nodeIds)
+      .execute();
+
+    await database
+      .deleteFrom('result_progress')
+      .where('root_id', 'in', nodeIds)
+      .execute();
+
+    await database
       .deleteFrom('node_embeddings')
       .where('node_id', 'in', nodeIds)
       .execute();

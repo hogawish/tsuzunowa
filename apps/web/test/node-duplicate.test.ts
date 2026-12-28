@@ -957,6 +957,14 @@ it('leaves subpages out while the workspace is still arriving', async () => {
   });
 });
 
+it('says so when the archived pages under a page cannot be asked for', async () => {
+  const env = await setup();
+  const page = await addPage(env);
+  Object.assign(env.workspace, { archives: { open: async () => 'failed' } });
+  const report = await env.duplicates.duplicate(page, generateId(IdType.Page));
+  expect(report).toMatchObject({ copiedChildren: 0, childrenUnknown: true });
+});
+
 it('leaves subpages out when there are too many to copy in one piece', async () => {
   const env = await setup();
   const page = await addPage(env);

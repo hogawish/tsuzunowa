@@ -1,6 +1,10 @@
 import { strToU8, zipSync } from 'fflate';
 
-import type { FieldAttributes, PageExportSnapshot } from '@colanode/core';
+import {
+  readRollupAnswer,
+  type FieldAttributes,
+  type PageExportSnapshot,
+} from '@colanode/core';
 import {
   exportBodyText,
   renderNotionExportDocument,
@@ -33,7 +37,10 @@ const valueText = (
     } as const
   )[field.type as 'created_at'];
   if (metadataKey) return record.metadata?.[metadataKey] ?? '';
-  const value = record.values?.[field.id]?.value;
+  const value =
+    field.type === 'rollup'
+      ? readRollupAnswer(record.rollups?.[field.id])
+      : record.values?.[field.id]?.value;
   const single = (entry: string | number | boolean) => {
     if (
       (field.type === 'select' || field.type === 'multi_select') &&
