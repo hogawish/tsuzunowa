@@ -1,3 +1,5 @@
+import { inflateRawSync } from 'node:zlib';
+
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { FieldAttributes, SortableRecord } from '@colanode/core';
@@ -217,6 +219,21 @@ it('lets others go first while access is looked up again', async () => {
   });
   expect(most).toBeGreaterThan(0);
   expect(most).toBeLessThan(AT_ONCE);
+});
+
+it('packs a long text bit by bit, also when it comes as one', async () => {
+  // Hardly gets shorter, and has letters of three bytes at every cut.
+  const text = Array.from({ length: 300_000 }, (_, index) =>
+    String.fromCharCode(0x4e00 + ((index * 7919) % 20_011))
+  ).join('');
+  const chunks: Uint8Array[] = [];
+  const zip = new ZipWriter(async (chunk) => {
+    chunks.push(Uint8Array.from(chunk));
+  });
+  await zip.addText('a.txt', text);
+  expect(Math.max(...chunks.map(({ length }) => length))).toBeLessThan(200_000);
+  const packed = Buffer.concat(chunks).subarray(30 + 'a.txt'.length);
+  expect(inflateRawSync(packed).toString('utf8')).toBe(text);
 });
 
 it('sorts in turns as it would at once', async () => {
