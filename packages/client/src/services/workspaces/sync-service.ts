@@ -498,6 +498,14 @@ export class SyncService {
         this.releaseRoots();
       }
     };
+    if (rootSynchronizers.nodeArchives) {
+      const { nodeArchives } = rootSynchronizers;
+      nodeArchives.onCaughtUpChange = (caughtUp) => {
+        if (!caughtUp) return;
+        nodeArchives.onCaughtUpChange = undefined;
+        void this.workspace.archives.removeLeftContents(rootId);
+      };
+    }
     this.rootSynchronizers.set(rootId, rootSynchronizers);
 
     // A root that appears while a page is being read waits its turn too.

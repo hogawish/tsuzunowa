@@ -99,6 +99,18 @@ it('sends an empty node completion only to a client that requested it', async ()
       },
     ]);
 
+    // A device waits for this one before it removes what is archived.
+    await connection.handleSynchronizerInput({
+      ...input,
+      id: 'archives',
+      cursor: '0',
+      input: { type: 'node.archives', rootId },
+      notifyCaughtUp: true,
+    });
+    expect(emitter.messages.splice(1)).toMatchObject([
+      { id: 'archives', items: [] },
+    ]);
+
     const nodeId = await createPageNode({ ...scope, parentId: rootId, rootId });
     await socket.handleEvent({
       type: 'node.created',
@@ -114,6 +126,7 @@ it('sends an empty node completion only to a client that requested it', async ()
     expect(
       send.mock.calls.map(([, workspaceId, spaceId]) => [workspaceId, spaceId])
     ).toEqual([
+      [workspace.id, rootId],
       [workspace.id, rootId],
       [workspace.id, rootId],
       [workspace.id, rootId],

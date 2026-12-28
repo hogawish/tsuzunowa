@@ -175,6 +175,12 @@ const build = async () => {
       archivedAt: archived ? createdAt : null,
       archivedBy: 'owner',
     });
+  /** Starts the app again, up to where the server has said what is archived. */
+  const startAgain = async () => {
+    const next = new ArchiveService(service);
+    await next.init();
+    await next.removeLeftContents(rootId);
+  };
   return {
     archive,
     database,
@@ -184,6 +190,7 @@ const build = async () => {
     post,
     server,
     service,
+    startAgain,
     unstoredEdits,
     workspace,
   };
@@ -241,7 +248,7 @@ it('keeps what was written here until it is sent, and what is above it', async (
   expect(await f.held()).toEqual(all);
   await sent();
   await queue('document.update', { documentId: grandchildId });
-  await new ArchiveService(f.service).init();
+  await f.startAgain();
   expect(await f.held()).toEqual(all);
   expect(await updates()).toHaveLength(1);
 
@@ -249,7 +256,7 @@ it('keeps what was written here until it is sent, and what is above it', async (
   // the update is still listed as open here.
   await sent();
   await queue('node.interaction.seen', { nodeId: grandchildId });
-  await new ArchiveService(f.service).init();
+  await f.startAgain();
   expect(await f.held()).toEqual(outside);
   expect(await updates()).toEqual([]);
 });
@@ -285,12 +292,32 @@ it('keeps a file the server does not have, also when its upload is not listed', 
   expect(await f.held()).toEqual(outside);
 });
 
+it('removes nothing at a start before the server has said what is archived', async () => {
+  f.open.add(grandchildId);
+  await f.archive();
+  f.open.clear();
+  // Restored while this device was away, and all of it is here.
+  const next = new ArchiveService(f.service);
+  await next.init();
+  expect(next.ids).toEqual([topId]);
+  expect(await f.held()).toEqual(all);
+  await next.syncServerArchive({
+    nodeId: topId,
+    rootId,
+    revision: '2',
+    archivedAt: null,
+    archivedBy: 'owner',
+  });
+  await next.removeLeftContents(rootId);
+  expect(await f.held()).toEqual(all);
+});
+
 it('leaves an open page alone until the next start', async () => {
   f.open.add(grandchildId);
   await f.archive();
   expect(await f.held()).toEqual(all);
   f.open.clear();
-  await new ArchiveService(f.service).init();
+  await f.startAgain();
   expect(await f.held()).toEqual(outside);
 });
 

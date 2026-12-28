@@ -67,8 +67,16 @@ export class ArchiveService {
       .execute();
     for (const { key, value } of rows)
       this.archived.set(key, (JSON.parse(value) as ArchiveEntry).rootId);
-    // What was looked at, or was waiting to be sent, when it last closed.
-    for (const id of this.ids) await this.tryRemove(id);
+  }
+
+  /**
+   * Removes what was looked at, or was waiting to be sent, when the app last
+   * closed. Only once the server has said what is archived now: something may
+   * have been restored since, and what it holds is not sent a second time.
+   */
+  public async removeLeftContents(rootId: string) {
+    for (const [id, root] of [...this.archived])
+      if (root === rootId && this.archived.has(id)) await this.tryRemove(id);
   }
 
   public async syncServerArchive(data: SyncNodeArchiveData) {

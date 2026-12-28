@@ -455,7 +455,7 @@ export class SocketConnection {
         if (pending.deferredEvent)
           await this.wakePending(user, pending, pending.deferredEvent);
         if (
-          input.type === 'node.updates' &&
+          (input.type === 'node.updates' || input.type === 'node.archives') &&
           message.notifyCaughtUp === true &&
           user.synchronizers.get(synchronizer.id) === pending
         ) {
