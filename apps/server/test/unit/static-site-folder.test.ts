@@ -58,11 +58,16 @@ const after = withList({
 });
 
 /** Only what differs, as the server writes it. */
-const pack = async (change: (path: string, content: string) => string) => {
+const pack = async (
+  change: (path: string, content: string) => string,
+  earlier: Files = before
+) => {
   const chunks: Uint8Array[] = [];
   const zip = new ZipWriter(async (chunk) => void chunks.push(chunk.slice()));
   for (const [path, content] of Object.entries(after)) {
-    if (before[path] === content || path.endsWith('-w.txt')) continue;
+    if (earlier[path] === content) continue;
+    // Has another name in the earlier one.
+    if (path.endsWith('-w.txt') && earlier === before) continue;
     const bytes = Buffer.from(change(path, content));
     if (path.startsWith('files/'))
       await zip.addStream(
@@ -110,7 +115,13 @@ const createFolder = (
     write: async (path: string, chunks: AsyncIterable<Uint8Array>) => {
       const all: Uint8Array[] = [];
       for await (const chunk of chunks) all.push(chunk);
-      step();
+      try {
+        step();
+      } catch (error) {
+        // A browser makes the file first, and fills it when all has arrived.
+        if (isCrash && !files.has(path)) files.set(path, '');
+        throw error;
+      }
       files.set(path, Buffer.concat(all).toString());
     },
     remove: async (path: string) => {
@@ -192,8 +203,11 @@ it('never leaves a mix behind, wherever a step fails', async () => {
   expect(outcomes).toEqual(new Set(['as before', 'to finish']));
 });
 
-it('finishes after a crash, wherever it was', async () => {
-  const archive = await pack(same);
+it.each([
+  ['an update', before],
+  ['the first export', {} as Files],
+])('finishes after a crash of %s, wherever it was', async (_, before) => {
+  const archive = await pack(same, before);
   const counted = createFolder(before);
   await run(counted, archive);
   for (let failAt = 1; failAt <= counted.steps; failAt++) {

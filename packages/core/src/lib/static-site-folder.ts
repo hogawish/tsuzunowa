@@ -17,7 +17,10 @@ export type SiteFolder = {
   /** Every file in the folder and its size. */
   list: () => Promise<Map<string, number>>;
   read: (path: string) => Promise<ReadableStream<Uint8Array>>;
-  /** Either all of it is there afterwards, or what was there before. */
+  /**
+   * Either all of it is there afterwards, or what was there before. A new file
+   * may be left empty when the program is stopped meanwhile.
+   */
   write: (path: string, chunks: AsyncIterable<Uint8Array>) => Promise<void>;
   /** Not an error when it is gone already. */
   remove: (path: string) => Promise<void>;
@@ -267,7 +270,11 @@ export const updateSiteFolder = async ({
   const local = new Map(
     [...before].filter(([path]) => !path.startsWith(STAGE))
   );
-  if (local.size && !local.has(SITE_LIST))
+  // A first export that was cut off leaves attachments and nothing else.
+  const isStarted = [...local.keys()].every(
+    (path) => isSiteAttachment(path) && isSitePath(path.normalize('NFC'))
+  );
+  if (!local.has(SITE_LIST) && !isStarted)
     throw new SiteFolderError(
       'This folder has other files and no export that can be updated. Choose the folder of an earlier export, which has a file named export.json, or an empty folder.'
     );
@@ -278,7 +285,7 @@ export const updateSiteFolder = async ({
   let reason: SiteListProblem | undefined;
   let localSite: unknown;
   const have: Record<string, SiteListFile> = {};
-  if (local.size) {
+  if (local.has(SITE_LIST)) {
     let parsed: unknown = null;
     try {
       parsed = JSON.parse(await textOf(await folder.read(SITE_LIST)));
@@ -506,7 +513,8 @@ const finishAttachments = async (folder: SiteFolder, journal: Journal) => {
 /** Finishes an update that was cut off. All it needs is in the folder. */
 const finishUpdate = async (folder: SiteFolder) => {
   const files = await folder.list();
-  if (!files.has(JOURNAL)) return;
+  // An empty one was cut off itself, before anything was replaced.
+  if (!files.get(JOURNAL)) return;
   const damaged = () =>
     new SiteFolderError(
       'An update of this folder was cut off and cannot be finished. Export into an empty folder instead.'
