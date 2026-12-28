@@ -55,7 +55,9 @@ export const watchFieldChange = async (
   userId: string,
   databaseId: string,
   name: string,
-  first: FieldChangeStatus
+  first: FieldChangeStatus,
+  /** Whether this device shows the column under its new type yet. */
+  hasArrived: () => boolean
 ) => {
   if (watched.has(databaseId)) return;
   watched.add(databaseId);
@@ -68,9 +70,11 @@ export const watchFieldChange = async (
       toast.loading(`Changing “${name}” to ${type}…`, {
         id,
         description:
-          status.total > 0
-            ? `${status.processed.toLocaleString()} of ${status.total.toLocaleString()} rows. You can go on working.`
-            : undefined,
+          failures > 0
+            ? 'Not connected. The server goes on with the change.'
+            : status.total > 0
+              ? `${status.processed.toLocaleString()} of ${status.total.toLocaleString()} rows. You can go on working.`
+              : undefined,
         action: {
           label: 'Stop',
           onClick: (event) => {
@@ -81,19 +85,29 @@ export const watchFieldChange = async (
           },
         },
       });
-      await wait(1_000);
+      await wait(failures > 0 ? 5_000 : 1_000);
       try {
         status = await readFieldChange(userId, databaseId);
         failures = 0;
       } catch {
-        // The change goes on without this device, so a lost connection only
-        // means there is nothing to say for a while.
         failures += 1;
-        if (failures > 60) {
+        // About ten minutes. The column itself shows when it was changed.
+        if (failures > 120) {
           toast.dismiss(id);
           return;
         }
       }
+    }
+    // The rows of a large table take a while to reach a device, and the column
+    // changes there after the last of them.
+    for (let tries = 0; status.phase === 'done' && !hasArrived(); tries++) {
+      if (tries === 600) break;
+      toast.loading(`Changing “${name}” to ${type}…`, {
+        id,
+        description: 'All rows are converted. This device is receiving them.',
+        action: undefined,
+      });
+      await wait(1_000);
     }
     const settled = { id, action: undefined, description: undefined };
     if (status.phase === 'done')
@@ -119,8 +133,9 @@ export const watchFieldChange = async (
 export const startFieldChange = async (
   userId: string,
   name: string,
-  change: FieldChangeInput
+  change: FieldChangeInput,
+  hasArrived: () => boolean
 ) => {
   const status = await readStatus({ action: 'start', userId, change });
-  void watchFieldChange(userId, change.databaseId, name, status);
+  void watchFieldChange(userId, change.databaseId, name, status, hasArrived);
 };

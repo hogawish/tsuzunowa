@@ -122,7 +122,10 @@ it('says what will happen before anything does', async () => {
 it('starts it, says how far it is, and what is left', async () => {
   const loading = vi.spyOn(toast, 'loading');
   const success = vi.spyOn(toast, 'success');
-  await open({ fields: [price], records: [testRecord('a', 'Shot 1')] });
+  const { arrive } = await open({
+    fields: [price],
+    records: [testRecord('a', 'Shot 1')],
+  });
   const running = {
     ...idle,
     phase: 'running' as const,
@@ -157,6 +160,19 @@ it('starts it, says how far it is, and what is left', async () => {
       description: '0 of 1,203 rows. You can go on working.',
     })
   );
+  // The server is done, but the rows are still on their way to this device.
+  await waitFor(
+    () =>
+      expect(loading).toHaveBeenCalledWith(
+        'Changing “Price” to Number…',
+        expect.objectContaining({
+          description: 'All rows are converted. This device is receiving them.',
+        })
+      ),
+    { timeout: 3000 }
+  );
+  expect(success).not.toHaveBeenCalled();
+  arrive('db', { fields: { amount: changed } });
   await waitFor(() => expect(success).toHaveBeenCalled(), { timeout: 3000 });
   expect(success.mock.calls[0]![1]!.description).toContain(
     '2 values could not be converted'

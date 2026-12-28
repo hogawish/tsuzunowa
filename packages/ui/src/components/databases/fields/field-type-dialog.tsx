@@ -130,7 +130,7 @@ export const FieldTypeDialog = ({
   field: FieldAttributes;
   onClose: () => void;
 }) => {
-  const { userId } = useWorkspace();
+  const { userId, collections } = useWorkspace();
   const database = useDatabase();
   const [type, setType] = useState<ConvertibleFieldType>();
   const [preview, setPreview] = useState<FieldChangePreview>();
@@ -175,6 +175,12 @@ export const FieldTypeDialog = ({
       left = true;
     };
   }, [userId, database.id, field.id, type]);
+
+  const { nodes } = collections;
+  const hasArrived = (fieldId: string) => () => {
+    const node = nodes.get(database.id);
+    return node?.type !== 'database' || !(fieldId in node.fields);
+  };
 
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
@@ -259,7 +265,8 @@ export const FieldTypeDialog = ({
                     userId,
                     database.id,
                     runningName,
-                    status
+                    status,
+                    hasArrived(running.fieldId ?? '')
                   );
                 })
               }
@@ -272,7 +279,12 @@ export const FieldTypeDialog = ({
               onClick={() =>
                 type &&
                 void run(() =>
-                  startFieldChange(userId, field.name, change(type))
+                  startFieldChange(
+                    userId,
+                    field.name,
+                    change(type),
+                    hasArrived(field.id)
+                  )
                 )
               }
             >
