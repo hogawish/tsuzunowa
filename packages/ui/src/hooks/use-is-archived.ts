@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 
+import { LocalNode } from '@colanode/client/types';
 import { useArchives } from '@colanode/ui/contexts/archives';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
@@ -16,13 +17,14 @@ const readChain = async (userId: string, nodeId: string): Promise<Chain> => {
   let next: string | null = nodeId;
   while (next && !ids.includes(next)) {
     ids.push(next);
-    const [node] = await window.colanode.executeQuery({
+    const nodes: LocalNode[] = await window.colanode.executeQuery({
       type: 'node.list',
       userId,
       filters: [{ field: ['id'], operator: 'eq', value: next }],
       sorts: [],
       limit: 1,
     });
+    const node = nodes[0];
     if (!node) return { ids, isWhole: false };
     next = 'parentId' in node ? (node.parentId ?? null) : null;
   }

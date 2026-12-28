@@ -126,7 +126,8 @@ export const SpaceSidebarVisibilityDialog = ({
                           )}
                         </span>
                         {canArchive &&
-                          flagged.includes(node) &&
+                          flaggedIds.has(node.id) &&
+                          !archivedIds.has(node.id) &&
                           !hiddenIds.has(node.id) &&
                           visibility.archivesContents(node) && (
                             <Button
