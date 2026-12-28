@@ -1,4 +1,5 @@
 import type { FileSubtype } from './files';
+import type { RollupAnswer } from '../lib/rollups';
 import type { RichTextContent } from '../registry/documents/rich-text';
 import type { DatabaseViewAttributes } from '../registry/nodes/database-view';
 import type { FieldAttributes } from '../registry/nodes/field';
@@ -39,6 +40,11 @@ export type PageExportSnapshot = PageExportChild & {
   content: RichTextContent | null;
   fields?: Record<string, FieldAttributes>;
   values?: Record<string, FieldValue>;
+  /**
+   * What the rollups of this row show to the person exporting. Apart from the
+   * values, so that an import does not take a result for something typed.
+   */
+  rollups?: Record<string, RollupAnswer>;
   nameField?: string;
   metadata?: {
     createdAt: string;

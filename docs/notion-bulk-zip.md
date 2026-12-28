@@ -833,7 +833,8 @@ from a confirmed HTML row can retain types such as multi-select, select, number,
 checkbox and date. A date column that holds ranges becomes two: the start keeps
 the column's name and the last day goes to `<name>(終了)`. Ranges with a time of
 day stay as text. Multi-select uses the exported tags and colors where
-available. Ambiguous values stay as text, and any typed-field fallback appears
+available; a row with only its CSV is split at the commas where every part is
+an option the column is known to have. Ambiguous values stay as text, and any typed-field fallback appears
 in the local report.
 
 Where the exported rows cannot settle a column's type and the harvest holds
@@ -868,7 +869,12 @@ checked, so it is left out and listed with the reason `not-checked`.
 
 A time of day is read on the clock the run's `timeZone` names. Notion writes a
 time with no zone after it, so without that setting the machine running the
-import decides, and the plan warns once that it did. When the row was made and
+import decides, and the plan warns once that it did. A zone written in the cell,
+as in `(UTC)` or `(GMT+9)`, is used instead; the HTML may show it where its
+own `datetime` leaves it out. A row with only its CSV is read the same way,
+from `March 4, 2030 11:26 AM`, `March 4, 2030 17:00` or `2030/03/04 17:00`.
+A date such as `02/03/2026` does not say whether the day or the month comes
+first, and other zone names are not read, so those stay text. When the row was made and
 when it was last touched arrive as ordinary date columns, never as the app's
 own created_at and updated_at, which here would show the day of the import.
 
@@ -1043,7 +1049,44 @@ has no page for a row, `row-body-not-exported` in the report lists the row by
 name under its database. Its values are imported, but its text is not.
 `row-body-undecided` lists the rows whose page may be one of the pages the
 export has, where nothing in the export says which. Its message gives the
-number of those pages. They are kept apart from the rows. A body can be
+number of those pages. They are kept apart from the rows.
+
+A page of a row is also found by its values. Its title and every value it
+lists have to fit the row. Rows that hold the very same values count as one,
+because it makes no difference which of them a page is joined to. Where rows
+with different values fit, none is chosen.
+
+A page that finds no row stays a page. It is kept on a page made beside its
+database, not among the other pages there.
+
+- A template of the database goes under `templates`, on a page with the name
+  of the database. The databases of one parent share one `templates` page,
+  and a page of that name in the export is not touched. Text, attachments and
+  subpages stay, and the values the template presets are a table above its
+  text. Its metadata names its database in Notion
+  (`notion.template.database`) and here (`import.template.database`), and
+  `templates` in the report lists them.
+- Any other page goes on a page for those whose row could not be told.
+
+A page counts as a template only if the `rows` file has the rows of its
+database and does not list it, and every row has its page. The report
+lists each as `row-page-kept-as-page` with the reason, and `rowPages` gives
+the totals, also when they are zero: `keptAsPages`, and `rowsWithoutPage` for
+the rows no page was joined to. Check both before `apply`. `verify` compares
+the server with the plan, so it cannot find a page that the plan misplaced.
+
+| Reason            | Meaning                                                                     |
+| ----------------- | --------------------------------------------------------------------------- |
+| `template`        | Notion does not list the page as a row, and every row already has its page. |
+| `likely-template` | Only one of the two is so, or the rows Notion has are not known.            |
+| `no-values`       | The export gives the page no values, and no row is left that it could be.   |
+| `several-rows`    | Rows with different values fit the page.                                    |
+| `several-pages`   | More pages fit a row than there are rows like it.                           |
+| `no-row`          | No row has the title and values of the page.                                |
+| `no-table`        | The export has no table for the page.                                       |
+
+A row that Notion lists and the CSV leaves out is made from its page.
+`addedFromPages` counts these. A body can be
 paired through the database's export folder, a body reference in the row, or a
 matching link in the database's companion HTML table. If the same row appears
 in multiple HTML tables, the planner collects every occurrence first. An exact

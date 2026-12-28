@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 
 import type { PageShareRole } from '@colanode/client/mutations';
+import { shareRoleNames } from '@colanode/core';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
@@ -136,8 +137,8 @@ export const WorkspaceUserPageAccess = ({ viewerId, name, onClose }: Props) => {
                         )
                       }
                     >
-                      <option value="viewer">Can view</option>
-                      <option value="editor">Can edit</option>
+                      <option value="viewer">{shareRoleNames.viewer}</option>
+                      <option value="editor">{shareRoleNames.editor}</option>
                     </select>
                     <Button
                       size="sm"

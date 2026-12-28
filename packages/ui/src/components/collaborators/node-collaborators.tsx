@@ -72,6 +72,7 @@ export const NodeCollaborators = ({
                   <NodeCollaborator
                     key={collaborator.collaboratorId}
                     nodeId={node.id}
+                    nodeType={node.type}
                     collaboratorId={collaborator.collaboratorId}
                     role={collaborator.role}
                     canEdit={canEdit}
@@ -110,6 +111,7 @@ export const NodeCollaborators = ({
                     <NodeCollaborator
                       key={collaborator.collaboratorId}
                       nodeId={node.id}
+                      nodeType={node.type}
                       collaboratorId={collaborator.collaboratorId}
                       role={collaborator.role}
                       canEdit={canEdit}

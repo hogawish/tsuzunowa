@@ -11,6 +11,9 @@ export const parseSpaceTags = (value: string) =>
     )
   );
 
+/** What a folder holds besides files. */
+export const folderItemTypes = ['page', 'database', 'folder'] as const;
+
 export const sortSpaceChildren = (
   space: LocalSpaceNode,
   children: LocalNode[]

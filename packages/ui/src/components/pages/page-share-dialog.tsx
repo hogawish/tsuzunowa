@@ -10,7 +10,7 @@ import type {
   PageShareViewer,
 } from '@colanode/client/mutations';
 import type { User } from '@colanode/client/types';
-import { canSeeEmailAddresses } from '@colanode/core';
+import { canSeeEmailAddresses, shareRoleNames } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { GroupAccess } from '@colanode/ui/components/collaborators/group-access';
 import { InvitationLinks } from '@colanode/ui/components/collaborators/invitation-links';
@@ -40,11 +40,6 @@ interface PageShareDialogProps {
   pageId: string;
   onClose: () => void;
 }
-
-const roleLabel: Record<PageShareRole, string> = {
-  viewer: 'Can view',
-  editor: 'Can edit',
-};
 
 export const PageShareDialog = ({ pageId, onClose }: PageShareDialogProps) => {
   const { userId, accountId, workspaceId } = useWorkspace();
@@ -282,8 +277,8 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
             disabled={busy}
             onChange={(event) => setRole(event.target.value as PageShareRole)}
           >
-            <option value="viewer">Can view</option>
-            <option value="editor">Can edit</option>
+            <option value="viewer">{shareRoleNames.viewer}</option>
+            <option value="editor">{shareRoleNames.editor}</option>
           </select>
           <Button type="submit" disabled={busy || !invitees.length}>
             Invite
@@ -317,7 +312,7 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
                     </span>
                   </span>
                   <span className="ml-auto shrink-0">
-                    {roleLabel[viewer.role]}
+                    {shareRoleNames[viewer.role]}
                   </span>
                   <Button
                     size="icon"
@@ -370,7 +365,7 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
               >
                 <span className="truncate">{invitation.email}</span>
                 <span className="ml-auto shrink-0 text-muted-foreground">
-                  {roleLabel[invitation.role]} · Pending
+                  {shareRoleNames[invitation.role]} · Pending
                 </span>
                 <Button
                   size="icon"

@@ -191,6 +191,10 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     nodeReactions: { syncServerNodeReaction: noop },
     documents: { syncServerDocumentUpdate: noop },
   });
+  const fetchRoot = vi.fn();
+  Object.assign(workspace, {
+    rootAhead: { fetch: fetchRoot, invalidate: async () => {} },
+  });
   const service = new SyncService(workspace);
   const roots = (
     service as unknown as {
@@ -241,6 +245,14 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     expect(await initial('disconnected')).toBeUndefined();
     expect(await initial('interrupted')).toBe('false');
     expect(await initial('warm')).toBe('true');
+    // Only what was not read to the end is asked for ahead, and one left
+    // halfway still counts as being read for the first time.
+    expect(new Set(fetchRoot.mock.calls.map(([id]) => id))).toEqual(
+      new Set(['pending', 'other', 'disconnected', 'interrupted'])
+    );
+    expect(service.isReadingFirst('interrupted')).toBe(true);
+    expect(service.isReadingFirst('warm')).toBe(false);
+    expect(service.isReadingFirst('disconnected')).toBe(false);
     const progress = roots.get('interrupted')!.nodeUpdates.onCaughtUpChange;
     progress(true);
     await vi.waitFor(async () =>
@@ -293,7 +305,9 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     expect(await read('member.pending')).toBeUndefined();
     expect(await read('member.other')).toBe('false');
     active.add('pending');
+    fetchRoot.mockClear();
     event('collaboration.created', 'pending');
+    expect(fetchRoot).toHaveBeenCalledExactlyOnceWith('pending');
     await vi.waitFor(async () =>
       expect(await read('member.pending')).toBe('false')
     );
@@ -432,6 +446,22 @@ it('leaves files out only of spaces that begin here, with a position of their ow
       input: { type: 'node.updates', rootId: 'begun' },
       cursor: '42',
     });
+    // No stream of a space is set up and then left alone.
+    const { rootSynchronizers } = service as unknown as {
+      rootSynchronizers: Map<string, object>;
+    };
+    const types = Object.values(rootSynchronizers.get('fresh')!).flatMap(
+      (stream) =>
+        stream instanceof Synchronizer
+          ? [(stream as unknown as { input: { type: string } }).input.type]
+          : []
+    );
+    expect(types).toContain('record.results');
+    expect(
+      send.mock.calls.flatMap(([{ input }]) =>
+        'rootId' in input && input.rootId === 'fresh' ? [input.type] : []
+      )
+    ).toEqual(expect.arrayContaining(types));
     expect(service.leavesOutFiles('fresh')).toBe(true);
     expect(service.leavesOutFiles('begun')).toBe(false);
     expect(service.leavesOutAnyFiles()).toBe(true);

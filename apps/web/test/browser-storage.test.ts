@@ -546,8 +546,9 @@ describe('removing what is kept', () => {
       openFiles: 0,
       failedWorkspaces: 0,
     });
-    // The room in the database files is given back too.
-    expect(result.freedBytes).toBeGreaterThanOrEqual(700_000);
+    // The room in the database files is given back too, but for the last page
+    // of the table.
+    expect(result.freedBytes).toBeGreaterThanOrEqual(690_000);
     for (const { pages, stored, database } of [one, two]) {
       expect(await pages()).toEqual([]);
       expect(await stored()).toEqual([]);

@@ -2102,7 +2102,8 @@ export const parseNotionCsv = (text: string): string[][] => {
       row.push(cell);
       cell = '';
       if (c !== ',') {
-        if (row.some(Boolean)) rows.push(row);
+        // Only an empty line is no row. A row without any value is still one.
+        if (row.length > 1 || row[0]) rows.push(row);
         row = [];
         if (c === '\r' && text[i + 1] === '\n') i++;
       }

@@ -5,6 +5,8 @@ import { SyncCollaborationData, createDebugger } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:collaboration');
 
+const REMOVE_BATCH = 100;
+
 type RevokedRoot = {
   nodeId: string;
   deletedAt: string;
@@ -148,15 +150,25 @@ export class CollaborationService {
       .execute();
     // Reuse ordinary node deletion so documents, indexes, local files, and
     // node-backed queries are invalidated as well as the sidebar rows.
-    for (const node of revokedNodes)
-      await this.workspace.nodes.syncServerNodeDelete({
-        id: node.id,
-        rootId: collaboration.nodeId,
-        workspaceId: this.workspace.workspaceId,
-        deletedBy: collaboration.deletedBy,
-        deletedAt: collaboration.deletedAt,
-        revision: collaboration.revision,
-      });
+    const tombstones = revokedNodes.map((node) => ({
+      id: node.id,
+      rootId: collaboration.nodeId,
+      workspaceId: this.workspace.workspaceId,
+      deletedBy: collaboration.deletedBy,
+      deletedAt: collaboration.deletedAt,
+      revision: collaboration.revision,
+    }));
+    // Together, as access given in the meantime waits for this to end.
+    for (let index = 0; index < tombstones.length; ) {
+      const batch = tombstones.slice(index, index + REMOVE_BATCH);
+      const removed = await this.workspace.nodes.trySyncServerNodeDeleteBatch(
+        batch,
+        () => true
+      );
+      if (removed === 0)
+        await this.workspace.nodes.syncServerNodeDelete(batch[0]!);
+      index += removed || 1;
+    }
     // Drop cursors even when no live root synchronizer existed (e.g. reconnect).
     await this.workspace.database
       .deleteFrom('cursors')
@@ -177,6 +189,12 @@ export class CollaborationService {
       .deleteFrom('node_reactions')
       .where('root_id', '=', collaboration.nodeId)
       .execute();
+
+    for (const table of ['record_results', 'result_progress'] as const)
+      await this.workspace.database
+        .deleteFrom(table)
+        .where('root_id', '=', collaboration.nodeId)
+        .execute();
 
     // A later grant may have started a new synchronizer during cleanup.
     if (this.collaborations.has(collaboration.nodeId)) return;

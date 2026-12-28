@@ -54,7 +54,7 @@ export class SpaceChildArchiveMutationHandler
     if (result === 'unauthorized') {
       throw new MutationError(
         MutationErrorCode.SpaceUpdateForbidden,
-        'A space admin can archive or restore this item.'
+        'A Space admin can archive or restore this item.'
       );
     }
     if (result !== 'success') {

@@ -9,7 +9,10 @@ import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspa
 import { CollaborationService } from '@colanode/client/services/workspaces/collaboration-service';
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
-import type { SyncCollaborationData } from '@colanode/core';
+import type {
+  SyncCollaborationData,
+  SyncNodeTombstoneData,
+} from '@colanode/core';
 
 const at = '2026-01-01T00:00:00.000Z';
 const access = (revision: string, deletedAt: string | null) =>
@@ -43,6 +46,10 @@ const kept = async () =>
   (await database.selectFrom('nodes').select('id').orderBy('id').execute()).map(
     ({ id }) => id
   );
+
+const removeTogether = vi.fn(
+  async (_tombstones: SyncNodeTombstoneData[]): Promise<number> => 0
+);
 
 beforeEach(async () => {
   const { DatabaseSync } = createRequire(import.meta.url)(
@@ -87,6 +94,8 @@ beforeEach(async () => {
     nodes: {
       syncServerNodeUpdate: handler,
       syncServerNodeDelete: removeNode,
+      // Nothing goes together here, which leaves each node to the above.
+      trySyncServerNodeDeleteBatch: removeTogether,
       restoreMissedDeletions: handler,
     },
     nodeInteractions: { syncServerNodeInteraction: handler },
@@ -182,5 +191,23 @@ it('finishes at the next start, unless access was given again', async () => {
   const again = new CollaborationService(workspace);
   await again.init();
   await again.finishRevocations();
+  expect(await kept()).toEqual(['other']);
+});
+
+it('removes what the space held together where that is possible', async () => {
+  removeTogether.mockImplementationOnce(async (tombstones) => {
+    for (const { id } of tombstones)
+      await database.deleteFrom('nodes').where('id', '=', id).execute();
+    return tombstones.length;
+  });
+  await collaborations.syncServerCollaboration(access('2', at));
+  expect(removeTogether).toHaveBeenCalledOnce();
+  expect(
+    removeTogether.mock.lastCall![0].map(({ id, rootId }) => [id, rootId])
+  ).toEqual([
+    ['page', 'space'],
+    ['space', 'space'],
+  ]);
+  expect(removeNode).not.toHaveBeenCalled();
   expect(await kept()).toEqual(['other']);
 });

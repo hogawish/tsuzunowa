@@ -3,6 +3,7 @@ import {
   localOnlyCollectionOptions,
 } from '@tanstack/react-db';
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -13,6 +14,7 @@ import { useState } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 import type { LocalSpaceNode, Metadata, User } from '@colanode/client/types';
+import { generateId, IdType } from '@colanode/core';
 import { SidebarSpaces } from '@colanode/ui/components/layouts/sidebars/sidebar-spaces';
 import { buildSpaceViewLink } from '@colanode/ui/lib/space-views';
 
@@ -21,6 +23,8 @@ const fixture = vi.hoisted(() => ({
   groupRoles: {} as Record<string, 'viewer' | 'editor'>,
   hash: '',
   appType: 'desktop',
+  connection: 'connected',
+  nodeStates: true,
   preferences: new Map<string, unknown>(),
   nodes: null as unknown,
   users: null as unknown,
@@ -51,6 +55,12 @@ vi.mock('@colanode/ui/contexts/workspace', () => ({
 vi.mock('@colanode/ui/contexts/app', () => ({
   useApp: () => ({ type: fixture.appType }),
 }));
+vi.mock('@colanode/ui/contexts/server', () => ({
+  useServer: () => ({ attributes: { nodeStates: fixture.nodeStates } }),
+}));
+vi.mock('@colanode/ui/hooks/use-server-connection', () => ({
+  useServerConnection: () => fixture.connection,
+}));
 vi.mock('@colanode/ui/hooks/use-query', () => ({
   useQuery: () => ({ data: false }),
 }));
@@ -78,12 +88,14 @@ vi.mock('@colanode/ui/hooks/use-metadata', () => {
 vi.mock('@colanode/ui/components/spaces/space-sidebar-item', () => ({
   SpaceSidebarItem: ({
     space,
+    arriving,
     pinned,
     onTogglePin,
     hidden,
     onToggleHidden,
   }: {
     space: LocalSpaceNode;
+    arriving: boolean;
     pinned: boolean;
     onTogglePin: () => void;
     hidden: boolean;
@@ -96,6 +108,7 @@ vi.mock('@colanode/ui/components/spaces/space-sidebar-item', () => ({
       <button onClick={onToggleHidden}>
         {hidden ? 'Show' : 'Hide'} {space.name}
       </button>
+      {arriving && <span>{space.name} is arriving</span>}
     </>
   ),
 }));
@@ -105,6 +118,8 @@ beforeEach(() => {
   fixture.groupRoles = {};
   fixture.hash = '';
   fixture.appType = 'desktop';
+  fixture.connection = 'connected';
+  fixture.nodeStates = true;
   fixture.preferences.clear();
   fixture.nodes = createCollection(
     localOnlyCollectionOptions<LocalSpaceNode>({
@@ -374,3 +389,55 @@ it('restores a saved AND/OR group and copies its conditions for another member',
     else Reflect.deleteProperty(navigator, 'clipboard');
   }
 });
+
+const markArriving = (rootId: string, userId = 'a') =>
+  (fixture.metadata as { insert: (item: Metadata) => unknown }).insert({
+    namespace: 'sync.root.initial',
+    key: userId + '.' + rootId,
+    value: 'false',
+    createdAt: '',
+    updatedAt: null,
+  });
+const newSpaceId = generateId(IdType.Space);
+
+it('says that a Space is on its way until it can be shown', async () => {
+  markArriving(newSpaceId);
+  render(<SidebarSpaces />);
+  await screen.findByText('Loading Spaces…');
+  const nodes = fixture.nodes as { insert: (space: LocalSpaceNode) => unknown };
+  act(() => {
+    nodes.insert({
+      id: newSpaceId,
+      type: 'space',
+      name: 'Added',
+      collaborators: { a: 'viewer' },
+    } as unknown as LocalSpaceNode);
+  });
+  await screen.findByText('Added is arriving');
+  expect(screen.queryByText('Loading Spaces…')).not.toBeInTheDocument();
+  expect(screen.queryByText('Zebra is arriving')).not.toBeInTheDocument();
+});
+
+it('does not claim to load Spaces without a connection', async () => {
+  fixture.connection = 'disconnected';
+  markArriving(newSpaceId);
+  markArriving('01');
+  render(<SidebarSpaces />);
+  await screen.findByText('Spaces will load once you are connected.');
+  expect(screen.queryByText('Loading Spaces…')).not.toBeInTheDocument();
+  expect(screen.queryByText('Zebra is arriving')).not.toBeInTheDocument();
+});
+
+it.each(['another member', 'a chat', 'an older server'])(
+  'shows nothing on its way for %s',
+  async (what) => {
+    if (what === 'an older server') fixture.nodeStates = false;
+    markArriving(
+      what === 'a chat' ? generateId(IdType.Chat) : newSpaceId,
+      what === 'another member' ? 'b' : 'a'
+    );
+    render(<SidebarSpaces />);
+    await screen.findByRole('button', { name: 'Zebra' });
+    expect(screen.queryByText('Loading Spaces…')).not.toBeInTheDocument();
+  }
+);

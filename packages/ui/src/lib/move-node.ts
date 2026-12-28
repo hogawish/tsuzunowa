@@ -1,4 +1,8 @@
-import type { LocalDatabaseNode, LocalPageNode } from '@colanode/client/types';
+import type {
+  LocalDatabaseNode,
+  LocalFolderNode,
+  LocalPageNode,
+} from '@colanode/client/types';
 import type {
   SpaceMoveInput,
   SpaceMovePreview,
@@ -70,7 +74,9 @@ export const needsAccessReview = ({
 }: NodeMovePreview) =>
   !isSameSpace ||
   invitedAbove > 0 ||
-  keep.gains.length + keep.loses.length + keep.changes.length > 0;
+  [keep.gains, keep.loses, keep.changes, keep.moreInside, keep.lessInside].some(
+    (people) => people && people.length > 0
+  );
 
 /** Set when there is nothing to choose about the shares. */
 export const initialShares = (
@@ -83,7 +89,7 @@ export const initialShares = (
 };
 
 export type NodeMoveRequest = {
-  node: LocalPageNode | LocalDatabaseNode;
+  node: LocalPageNode | LocalDatabaseNode | LocalFolderNode;
   parentId: string;
   /** See SpaceMoveInput. */
   after?: string | null;

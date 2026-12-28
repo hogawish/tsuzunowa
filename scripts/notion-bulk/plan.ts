@@ -28,7 +28,7 @@ import {
   type NotionDatabase,
   type RowsFile,
 } from './notion-rows';
-import { pairRowsByValues } from './pair-by-values';
+import { pairRowsByValues, type LooseRowReason } from './pair-by-values';
 import { rowFolderOwners } from './row-folders';
 import {
   rowsWithoutBody,
@@ -107,6 +107,7 @@ import {
   notionCsvFolderStem,
   readCollections,
   selectRowBodies,
+  shortStem,
   wholeNotionTable,
   type Collection,
   type CollectionRow,
@@ -144,10 +145,44 @@ type Item = NotionImportRow & {
   titleLink?: string;
   /**
    * No file of its own: a page standing in for an ancestor Notion names but
-   * the export left out, so the items below it keep their nesting.
+   * the export left out, so the items below it keep their nesting, or a page
+   * made to hold others, which then says in `text` what they are.
    */
-  standIn?: { notionId: string };
+  standIn?: { notionId?: string; text?: string };
+  metadata?: Record<string, string>;
   ambiguousPropertyTypes?: Map<string, Set<string>>;
+};
+
+/** A template of a database, for a later move into real templates. */
+export type ImportedTemplate = {
+  path: string;
+  id: string;
+  notionId: string;
+  databasePath: string;
+  databaseId: string;
+  notionDatabaseId: string;
+};
+
+export type LooseRowPage = {
+  path: string;
+  /** The database it is kept beside, where only one can be meant. */
+  databasePath?: string;
+  reason: LooseRowReason;
+};
+
+const looseRowMessages: Record<LooseRowReason, string> = {
+  'no-values':
+    'The export gives this page no values, and no row is left that it could be.',
+  template:
+    'This page is a template of its database: Notion does not list it as a row, and every row has its page.',
+  'likely-template':
+    'This page is most likely a template of its database, but it may be a row.',
+  'several-rows':
+    'Rows with different values fit this page, and the export does not say which is its own.',
+  'several-pages':
+    'More pages fit a row of the database than it has rows like it.',
+  'no-row': 'No row of the database has the title and values of this page.',
+  'no-table': 'The export has no table this page could be a row of.',
 };
 
 export type DatabaseColumnTypes = {
@@ -264,6 +299,9 @@ function describeColumns(
 export const NOTION_ID = 'notion.id';
 export const NOTION_URL = 'notion.url';
 export const IMPORT_RESERVATION = 'import.reservation';
+/** On a template: its database in Notion, and that database once imported. */
+export const NOTION_TEMPLATE_OF = 'notion.template.database';
+export const TEMPLATE_OF = 'import.template.database';
 
 /**
  * The Notion page an archive path was made from. A database's rows arrive
@@ -445,6 +483,13 @@ export type PlanSummary = {
   notionStandInParents: number;
   /** Pages the archive marks as rows that no database claimed. */
   unclaimedRowPages: number;
+  /** Row pages that became pages of their own, and why. */
+  looseRowPages?: LooseRowPage[];
+  templates?: ImportedTemplate[];
+  /** Rows, in all databases, that no page of the export was joined to. */
+  rowsWithoutPage?: number;
+  /** Rows Notion lists that the CSV left out, made from their pages. */
+  rowsAddedFromPages?: number;
   /** Row pages without a database whose values were written into their text. */
   rowValuePages?: number;
   /** Row bodies paired to a row by title alone, when that was allowed. */
@@ -603,6 +648,13 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
             : ''),
       })
     ),
+    ...(plan.looseRowPages ?? []).map(({ path, databasePath, reason }) => ({
+      code: 'row-page-kept-as-page',
+      source: { path },
+      ...(databasePath && { setting: databasePath }),
+      reason,
+      message: looseRowMessages[reason],
+    })),
     ...plan.fieldFallbacks.map(({ path, name }) => ({
       code: 'zip-field-kept-as-text',
       source: { path },
@@ -1072,12 +1124,49 @@ async function planWithDocument(
       harvestedDatabaseOwners.set(id, table?.database ?? null);
   }
   const rowOwners = rowFolderOwners(csvTables, aliases);
-  const byValues = pairRowsByValues(
+  // The page of a row shows its values. The export leaves them out where the
+  // row has none, so only the folder tells that this is the page of a row.
+  const withoutValues = new Set<Item>();
+  const pageFolders = new Set<string>();
+  for (const item of items.values())
+    if (item.kind === 'page')
+      for (const name of [stem(item.path), shortStem(item.path)])
+        pageFolders.add(name);
+  for (const item of items.values()) {
+    if (item.kind !== 'page' || item.row || !item.html) continue;
+    if (pageFolders.has(dir(item.path).slice(0, -1))) continue;
+    const id = notionId(stem(item.path));
+    const known = id ? notionParents?.get(id) : undefined;
+    if (known && known.kind !== 'database') continue;
+    if (!rowOwners.byFolder(item).size) continue;
+    item.row = true;
+    if (!known) withoutValues.add(item);
+  }
+  const {
+    paired: byValues,
+    loose: withoutRow,
+    added: addedRows,
+  } = pairRowsByValues(
     csvTables,
     items.values(),
     rowOwners,
-    notionParents
+    notionParents,
+    notionRows
   );
+  // A link to a page looks like the page being there. Where the folder and the
+  // values say the page is a row, it is only a link.
+  for (const [source, children] of childPaths)
+    childPaths.set(
+      source,
+      children.filter((path) => {
+        const child = items.get(path);
+        if (!child || !byValues.has(child)) return true;
+        return (
+          !notionParents?.has(notionId(stem(path)) ?? '') &&
+          pageFolders.has(dir(path).slice(0, -1))
+        );
+      })
+    );
   const boundByDb = new Map<
     string,
     ReturnType<typeof bindRows<CollectionRow>>
@@ -1194,6 +1283,11 @@ async function planWithDocument(
     // dropped is already named among the differences above.
     ...weaklyPaired.filter(({ path }) => assignedBodyPaths.has(path)),
   ];
+  for (const [body, { table, row }] of addedRows) {
+    if (bodies.get(row) !== body) continue;
+    table.rows.push(row);
+    totals.rowsAddedFromPages = (totals.rowsAddedFromPages ?? 0) + 1;
+  }
   let valuePaired = 0;
   for (const difference of claimedByValues)
     if (assignedBodyPaths.has(difference)) valuePaired++;
@@ -1258,6 +1352,7 @@ async function planWithDocument(
 
   for (const { path, database, rows } of csvTables)
     attachRows(database, rows, path);
+  totals.rowsWithoutPage = unpairedCsvRows;
   if (unpairedCsvRows)
     warnings.add(
       `Kept ${unpairedCsvRows} CSV ${unpairedCsvRows === 1 ? 'row' : 'rows'} without paired body pages. These rows lacked a matching body or unambiguous ownership evidence.`
@@ -1835,6 +1930,88 @@ async function planWithDocument(
     const owner = folderOwner(item, unused);
     if (owner && !inside(owner, item)) item.parent = owner.path;
   }
+  // A row page without a row would be listed among the pages around its
+  // database. It is kept on a page of its own beside the database instead,
+  // which says what the pages on it are.
+  const looseRowPages: LooseRowPage[] = [];
+  const templates: ImportedTemplate[] = [];
+  // The end of the path keeps the ID of the database from being read as the
+  // one these pages were made from.
+  const madePage = (
+    path: string,
+    name: string,
+    parent: string,
+    text: string
+  ) => {
+    if (!items.has(path))
+      items.set(path, {
+        id: generateId(IdType.Page),
+        path,
+        name,
+        kind: 'page',
+        parent,
+        standIn: { text },
+      });
+    return path;
+  };
+  for (const item of [...items.values()]) {
+    if (!item.row || item.kind !== 'page') continue;
+    const { table, reason: why } = withoutRow.get(item) ?? {
+      reason: 'no-row' as const,
+    };
+    const reason =
+      withoutValues.has(item) && (why === 'likely-template' || why === 'no-row')
+        ? 'no-values'
+        : why;
+    const database = table?.database;
+    looseRowPages.push({
+      path: item.path,
+      ...(database && { databasePath: database.path }),
+      reason,
+    });
+    const beside = database?.parent ? items.get(database.parent) : undefined;
+    if (!database || !beside || inside(beside, item)) continue;
+    if (reason !== 'template') {
+      item.parent = madePage(
+        '#pages-without-row/' + database.path + '#',
+        database.name + ' の行と結び付かなかったページ',
+        beside.path,
+        'このページは移行時に作られたものです。下にあるのは、データベースの行の本文かテンプレートと思われるページです。どの行のものかを書き出しから決められませんでした。'
+      );
+      continue;
+    }
+    // One page for all databases of the same parent. A page of that name in
+    // the export is another one, and is left alone.
+    item.parent = madePage(
+      '#templates/' + database.path + '#',
+      database.name,
+      madePage(
+        '#templates-of/' + beside.path + '#',
+        'templates',
+        beside.path,
+        'このページは移行時に作られたものです。このページと同じ階層にあるデータベースのテンプレートを、データベースごとに置いています。'
+      ),
+      'このページは移行時に作られたものです。下にあるのは、同じ名前のデータベースのテンプレートです。'
+    );
+    const id = notionId(stem(item.path))!;
+    const notionDatabaseId = notionParents!.get(id)!.parent!;
+    item.metadata = {
+      [NOTION_TEMPLATE_OF]: notionDatabaseId,
+      [TEMPLATE_OF]: database.id,
+    };
+    templates.push({
+      path: item.path,
+      id: item.id,
+      notionId: id,
+      databasePath: database.path,
+      databaseId: database.id,
+      notionDatabaseId,
+    });
+  }
+  if (templates.length) totals.templates = templates;
+  totals.looseRowPages = looseRowPages.sort((a, b) =>
+    a.path.localeCompare(b.path)
+  );
   for (const item of items.values())
     if (item.row && item.kind === 'page' && !item.parent)
       totals.unclaimedRowPages++;
@@ -2280,7 +2457,13 @@ async function planWithDocument(
               databaseId: parentId,
               fields: buildNotionRecordFields(columns, item),
             }
-          : { type: 'page', name: item.name, ...avatar, parentId };
+          : {
+              type: 'page',
+              name: item.name,
+              ...avatar,
+              parentId,
+              ...(item.metadata && { metadata: item.metadata }),
+            };
       // A row without a page of its own comes from the file of its database.
       const source =
         item.kind === 'record' && parent && !item.html
@@ -2397,6 +2580,7 @@ async function planWithDocument(
         }
       } else if (item.standIn) {
         const href =
+          item.standIn.notionId &&
           'https://www.notion.so/' + item.standIn.notionId.replace(/-/g, '');
         content = [
           {
@@ -2404,20 +2588,26 @@ async function planWithDocument(
             content: [
               {
                 type: 'text',
-                text: 'このページは移行時に作られたものです。Notionにある元のページは書き出しに含まれていなかったため、下にぶら下がるページの並びを保つために名前だけを置いています。',
+                text:
+                  item.standIn.text ??
+                  'このページは移行時に作られたものです。Notionにある元のページは書き出しに含まれていなかったため、下にぶら下がるページの並びを保つために名前だけを置いています。',
               },
             ],
           },
-          {
-            type: 'paragraph',
-            content: [
-              {
-                type: 'text',
-                text: href,
-                marks: [{ type: 'link', attrs: { href } }],
-              },
-            ],
-          },
+          ...(href
+            ? [
+                {
+                  type: 'paragraph',
+                  content: [
+                    {
+                      type: 'text',
+                      text: href,
+                      marks: [{ type: 'link', attrs: { href } }],
+                    },
+                  ],
+                },
+              ]
+            : []),
         ];
       } else if (item.kind === 'record') {
         const column = parent?.columns?.indexOf('Body') ?? -1;

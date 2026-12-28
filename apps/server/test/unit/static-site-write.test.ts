@@ -259,6 +259,7 @@ const buildSite = async (everything = false): Promise<Site> => {
           nameField: 'Name',
           views,
           records: new Map(records.map((row) => [row.id, row])),
+          rollupNotes: new Map(),
           recordNodes: new Map(),
           embeddedViewIds: new Set(),
           selected,
@@ -286,6 +287,7 @@ const buildSite = async (everything = false): Promise<Site> => {
     peopleHidden: false,
     namedPeople: new Set(),
     unreadableDatabases: 0,
+    rollupTrees: new Map(),
   };
 };
 

@@ -23,12 +23,15 @@ import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface DatabaseCreateDialogProps {
   spaceId: string;
+  /** Where to make it, if not at the top of the Space. */
+  parentId?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
 export const DatabaseCreateDialog = ({
   spaceId,
+  parentId = spaceId,
   open,
   onOpenChange,
 }: DatabaseCreateDialogProps) => {
@@ -47,7 +50,7 @@ export const DatabaseCreateDialog = ({
         id: databaseId,
         type: 'database',
         name: values.name,
-        parentId: spaceId,
+        parentId,
         fields: {
           [fieldId]: {
             id: fieldId,

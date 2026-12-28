@@ -11,7 +11,6 @@ import { AppService } from '@colanode/client/services/app-service';
 import { AccessMonitorQueryHandler } from './accounts/access-monitor';
 import { AccountApprovalsQueryHandler } from './accounts/account-approvals';
 import { AccountSuspensionsQueryHandler } from './accounts/account-suspensions';
-import { UserPreviousAccessQueryHandler } from './users/user-previous-access';
 import { AccountUnsentChangesQueryHandler } from './accounts/account-unsent-changes';
 import { AccountVerificationQueryHandler } from './accounts/account-verification';
 import { AccountListQueryHandler } from './accounts/accounts-list';
@@ -70,8 +69,11 @@ import { SharedPagesListQueryHandler } from './nodes/shared-pages-list';
 import { RankedRecordsQueryHandler } from './records/ranked-records';
 import { RecordFieldValueCountQueryHandler } from './records/record-field-value-count';
 import { RecordSearchQueryHandler } from './records/record-search';
+import { RollupListQueryHandler } from './records/rollup-list';
+import { RollupPendingQueryHandler } from './records/rollup-pending';
 import { ServerListQueryHandler } from './servers/server-list';
 import { UserListQueryHandler } from './users/user-list';
+import { UserPreviousAccessQueryHandler } from './users/user-previous-access';
 import { UserSearchQueryHandler } from './users/user-search';
 import { SpaceAdminRecordsQueryHandler } from './workspaces/space-admin-records';
 import { SpaceCreationQueryHandler } from './workspaces/space-creation';
@@ -137,6 +139,8 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'radar.data.get': new RadarDataGetQueryHandler(app),
     'record.search': new RecordSearchQueryHandler(app),
     'record.ranked.list': new RankedRecordsQueryHandler(app),
+    'record.rollup.list': new RollupListQueryHandler(app),
+    'record.rollup.pending': new RollupPendingQueryHandler(app),
     'local.file.get': new LocalFileGetQueryHandler(app),
     'file.download.request.get': new FileDownloadRequestGetQueryHandler(app),
     'document.get': new DocumentGetQueryHandler(app),
