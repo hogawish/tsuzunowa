@@ -2,7 +2,7 @@ import { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
 import { ApiErrorCode } from '@colanode/core';
-import { storage } from '@colanode/server/lib/storage';
+import { readAvatar } from '@colanode/server/lib/avatars';
 import { setFileHeaders } from '@colanode/server/lib/storage/file-response';
 
 // The form generateId gives an avatar.
@@ -31,10 +31,10 @@ export const avatarDownloadRoute: FastifyPluginCallbackZod = (
       }
 
       try {
-        const { stream } = await storage.download(`avatars/${avatarId}.jpeg`);
+        const { data, type } = await readAvatar(avatarId);
 
-        setFileHeaders(reply, { type: 'image/jpeg' });
-        return reply.send(stream);
+        setFileHeaders(reply, { type });
+        return reply.send(data);
       } catch {
         return reply.code(500).send({
           code: ApiErrorCode.AvatarDownloadFailed,

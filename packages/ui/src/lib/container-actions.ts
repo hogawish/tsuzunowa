@@ -47,8 +47,10 @@ export const editContainer = (
   editor: Editor,
   id: string | null,
   action: 'wrap' | 'unwrap' | 'icon',
-  icon?: string
+  icon?: string | null
 ) => {
+  // An image can finish uploading after the page was closed.
+  if (editor.isDestroyed) return false;
   const target = findFormattingBlock(editor, id);
   const type = editor.schema.nodes.blockquote;
   if (!target || !type?.spec.attrs?.container || !editor.isEditable)

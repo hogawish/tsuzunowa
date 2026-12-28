@@ -145,6 +145,7 @@ export const PageExport = ({
       const result = await buildNotionTreeZip(nodeId, {
         read: reader.read,
         resolveImage: reader.readFile,
+        resolveIcon: reader.readIcon,
         sourceUrl: (id) =>
           new URL(
             `/${encodeURIComponent(workspaceId)}/${encodeURIComponent(id)}`,
@@ -162,6 +163,7 @@ export const PageExport = ({
       const resolveImage = (id: string) => reader.readFile(id, signal);
       const result = await buildPageExport(body.current, title, {
         resolveImage,
+        resolveIcon: (id) => reader.readIcon(id, signal),
         includeAttachments: format === 'notion',
       });
       const zip =

@@ -196,7 +196,7 @@ person with the same role can.
 | `bulletList`, `orderedList` | `items` of text or `{text, background, children}`; `orderedList` also takes `start` |
 | `taskList` | `items` of `{text, checked, background, children}` |
 | `blockquote` | `text`, `children`, `background` |
-| `container` | `text`, `children`, `icon`, `background` |
+| `container` | `text`, `children`, `icon` (one emoji, or the ID of an uploaded icon that another container already shows), `background` |
 | `toggle` | `text`, `children`, `headingLevel` (1 to 3), `background` |
 | `horizontalRule` | |
 | `codeBlock` | `code`, `language` |

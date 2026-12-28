@@ -2,6 +2,8 @@ import {
   compareString,
   getBlockIndent,
   isLinkAddress,
+  readContainerEmoji,
+  readContainerImage,
   resolveColumnWidths,
   type Block,
   type BlockLeaf,
@@ -34,6 +36,8 @@ export type SiteFileLink = {
 export type SiteReferences = {
   link: (id: string) => SiteLink | null;
   file: (id: string) => SiteFileLink | null;
+  /** The address of an uploaded icon, or null when it could not be read. */
+  icon: (id: string) => string | null;
   person: (id: string) => string;
   /** Draws a database that stands open in the text. */
   database: (id: string, viewId: string | null) => string | null;
@@ -281,6 +285,20 @@ const columnTracks = (widths: unknown[]) =>
 const hasContent = (content: RichTextContent | null) =>
   content !== null && Object.keys(content.blocks).length > 0;
 
+const renderContainerIcon = (icon: unknown, references: SiteReferences) => {
+  const emoji = readContainerEmoji(icon);
+  if (emoji) return tag('span', { class: 'container-icon' }, escapeHtml(emoji));
+  const image = readContainerImage(icon);
+  if (!image) return '';
+  const src = references.icon(image);
+  // The place stays, so that the text stands where it does in the app.
+  return tag(
+    'span',
+    { class: 'container-icon container-icon-image' },
+    src ? tag('img', { src, alt: '' }) : ''
+  );
+};
+
 /**
  * Draws a body the way the app draws it for a reader. Every text and address
  * in it was written by a person, and none of it is taken over as HTML.
@@ -386,15 +404,12 @@ export const renderDocument = (
         );
       }
       case 'blockquote': {
-        const icon = typeof attrs?.icon === 'string' ? attrs.icon : '';
         return attrs?.container === true
           ? tag(
               'blockquote',
               { ...look, class: classes('container', look.class) },
               // Kept apart from the text, as in the app.
-              icon.length > 0 && icon.length <= 32
-                ? tag('span', { class: 'container-icon' }, escapeHtml(icon))
-                : '',
+              renderContainerIcon(attrs.icon, references),
               tag('div', {}, inside(id))
             )
           : tag('blockquote', look, inside(id));

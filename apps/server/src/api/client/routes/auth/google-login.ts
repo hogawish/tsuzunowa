@@ -1,6 +1,5 @@
 import { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import ky from 'ky';
-import sharp from 'sharp';
 
 import {
   AccountStatus,
@@ -21,8 +20,8 @@ import {
   publishDevicesSignedOut,
 } from '@colanode/server/lib/accounts';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
+import { saveAvatar } from '@colanode/server/lib/avatars';
 import { config } from '@colanode/server/lib/config';
-import { storage } from '@colanode/server/lib/storage';
 import { AccountAttributes } from '@colanode/server/types/accounts';
 
 const GoogleUserInfoUrl = 'https://www.googleapis.com/oauth2/v1/userinfo';
@@ -108,17 +107,7 @@ const uploadGooglePictureAsAvatar = async (
       .get(pictureUrl, { timeout: GoogleRequestTimeout })
       .arrayBuffer();
 
-    const originalBuffer = Buffer.from(arrayBuffer);
-
-    const jpegBuffer = await sharp(originalBuffer)
-      .resize({ width: 500, height: 500, fit: 'inside' })
-      .jpeg()
-      .toBuffer();
-
-    const avatarId = generateId(IdType.Avatar);
-    await storage.upload(`avatars/${avatarId}.jpeg`, jpegBuffer, 'image/jpeg');
-
-    return avatarId;
+    return await saveAvatar(Buffer.from(arrayBuffer));
   } catch {
     return null;
   }

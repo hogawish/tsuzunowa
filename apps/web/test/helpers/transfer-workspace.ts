@@ -268,7 +268,8 @@ export class TransferWorkspace {
       readIcon: async (id) =>
         this.icons.has(id)
           ? new Blob([this.icons.get(id) as Uint8Array<ArrayBuffer>], {
-              type: 'image/png',
+              // What a browser makes of the name of the kept file.
+              type: 'image/jpeg',
             })
           : null,
     });

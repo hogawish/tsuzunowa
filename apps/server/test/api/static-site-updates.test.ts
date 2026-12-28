@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import sharp from 'sharp';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { generateId, IdType } from '@colanode/core';
@@ -10,6 +11,7 @@ import {
   updateWithKey,
 } from '@colanode/server/commands/static-site-folder';
 import { database } from '@colanode/server/data/database';
+import { saveAvatar } from '@colanode/server/lib/avatars';
 import { updateNode } from '@colanode/server/lib/nodes';
 import { calculateSpace } from '@colanode/server/lib/record-results';
 import { storage } from '@colanode/server/lib/storage';
@@ -399,6 +401,92 @@ it('sends attachments only when their content is new', async () => {
   const text = await folderText();
   expect(text).toContain(content);
   expect(text).not.toContain('attachment content');
+  await expectSame();
+});
+
+it('keeps the uploaded icons of containers up to date', async () => {
+  const draw = (background: string) =>
+    sharp({ create: { width: 8, height: 8, channels: 4, background } })
+      .png()
+      .toBuffer();
+  const setIcon = async (icon: string | null) => {
+    const { content } = await database
+      .selectFrom('documents')
+      .select('content')
+      .where('id', '=', site.page)
+      .executeTakeFirstOrThrow();
+    const blocks = { ...(content as { blocks: object }).blocks };
+    const box = { id: 'box', type: 'blockquote', parentId: site.page };
+    Object.assign(blocks, {
+      box: { ...box, index: 'a5', attrs: { container: true, icon } },
+    });
+    await database
+      .updateTable('documents')
+      .set({ content: JSON.stringify({ ...(content as object), blocks }) })
+      .where('id', '=', site.page)
+      .execute();
+  };
+  const listed = async () => {
+    const list = path.join(directory, 'export.json');
+    const { files } = JSON.parse(await readFile(list, 'utf8'));
+    return Object.keys(files).filter((name) => name.includes('-icon.'));
+  };
+  /** The names in the archive that brings the folder up to date. */
+  const sent = async () => {
+    const list = await readFile(path.join(directory, 'export.json'), 'utf8');
+    const response = await site.inject({
+      method: 'POST',
+      url: `${site.agentBase}/nodes/${site.page}/static-site`,
+      headers: site.key.headers,
+      payload: { wait: 30, download: true, previous: JSON.parse(list) },
+    });
+    expect(response.statusCode).toBe(200);
+    await site.inject({
+      method: 'DELETE',
+      url: `${site.agentBase}/static-sites/${response.headers['x-export-id']}`,
+      headers: site.key.headers,
+    });
+    return [...unpack(response.rawPayload).keys()].filter((name) =>
+      name.includes('-icon.')
+    );
+  };
+
+  await update();
+  await setIcon(await saveAvatar(await draw('#ff000080')));
+  expect(await sent()).toEqual([
+    expect.stringMatching(/^new\/files\/[0-9a-f]{20}-icon\.png$/),
+  ]);
+  // The page and its icon
+  expect(await update()).toMatchObject({ added: 1, changed: 1, removed: 0 });
+  const [first, ...others] = await listed();
+  expect(others).toEqual([]);
+  expect(first).toMatch(/-icon\.png$/);
+  expect(await folderText()).toContain(`src="${first}"`);
+  await expectSame();
+
+  // It is not sent again while it stays the same.
+  await change(site.page, { name: 'Renamed handbook' });
+  expect(await sent()).toEqual([]);
+  expect(await update()).toMatchObject({ added: 0, removed: 0 });
+  await expectSame();
+
+  // Another one takes its place, and here it is a JPEG.
+  await setIcon(await saveAvatar(await draw('#0000ff')));
+  expect(await update()).toMatchObject({ added: 1, changed: 1, removed: 1 });
+  const [second] = await listed();
+  expect(second).toMatch(/-icon\.jpeg$/);
+  expect(second).not.toBe(first);
+  expect([...(await readFolder()).keys()]).not.toContain(first);
+  await expectSame();
+
+  // One that was deleted in the folder comes back.
+  await rm(path.join(directory, second!));
+  expect(await update()).toMatchObject({ added: 1, changed: 0, removed: 0 });
+  await expectSame();
+
+  await setIcon(null);
+  expect(await update()).toMatchObject({ added: 0, changed: 1, removed: 1 });
+  expect(await listed()).toEqual([]);
   await expectSame();
 });
 

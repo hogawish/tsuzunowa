@@ -1139,12 +1139,15 @@ export function readNotionBlocks({
   byPath,
   hasFile,
   warnings,
+  hasIcon = () => false,
   resolvePage = (base, href) => byPath.get(localPath(base, href) ?? ''),
   linkedBlocks,
 }: {
   document: Document;
   byPath: ReadonlyMap<string, NotionPageReference>;
   hasFile: (path: string) => boolean;
+  /** Whether this image of the archive can be uploaded as an icon. */
+  hasIcon?: (path: string) => boolean;
   warnings: Set<string>;
   resolvePage?: (base: string, href: string) => NotionPageReference | undefined;
   /** Notion IDs of blocks to mark, because a link points at them. */
@@ -1624,8 +1627,22 @@ export function readNotionBlocks({
         const native = node.tagName === 'BLOCKQUOTE';
         const copy = node.cloneNode(true) as Element;
         let icon: unknown = native ? node.getAttribute('data-icon') : null;
+        // Set once the image is known to be in the archive. It is uploaded
+        // when the page is written, and the block then takes its ID.
+        let importIconPath: string | undefined;
+        const readIconImage = (image: Element) => {
+          const path = image.matches('img')
+            ? localPath(base, image.getAttribute('src') ?? '')
+            : null;
+          if (path && hasIcon(path)) importIconPath = path;
+          else icon = { type: 'unsupported' };
+        };
         const issues = new Set<string>();
-        if (!native) {
+        if (native) {
+          const image = copy.querySelector(':scope > img[data-container-icon]');
+          if (image) readIconImage(image);
+          image?.remove();
+        } else {
           const meaningful = Array.from(copy.childNodes).filter(
             (child) => child.nodeType !== 3 || child.textContent?.trim()
           );
@@ -1676,7 +1693,11 @@ export function readNotionBlocks({
                 singleGraphic
               ) {
                 // A proven leading icon slot; never copy or fetch its URL.
-                icon = { type: 'unsupported' };
+                readIconImage(
+                  inner.matches('img,svg')
+                    ? inner
+                    : (iconChildren[0] as Element)
+                );
                 first.remove();
               } else issues.add('callout-structure');
             }
@@ -1719,7 +1740,10 @@ export function readNotionBlocks({
         return [
           {
             type: 'blockquote',
-            attrs: appearance.attrs,
+            attrs: {
+              ...appearance.attrs,
+              ...(importIconPath && { importIconPath }),
+            },
             content: content.length ? content : [{ type: 'paragraph' }],
           },
         ];

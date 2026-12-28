@@ -38,8 +38,9 @@ import {
   type PlannedNode,
 } from './checkpoint';
 import { bindDestination, bindParentId } from './destination';
-import { MUTATION_LIMIT } from './document-updates';
+import { bodyMutation, MUTATION_LIMIT } from './document-updates';
 import { NodePhaseTiming } from './node-timing';
+import { recordReservations, type PlanSummary } from './plan';
 import { iconMimeType } from '../../packages/ui/src/lib/notion-import-html';
 
 export type Target = {
@@ -445,7 +446,7 @@ class Client {
     return true;
   }
 
-  /** Saves an image to be a page's icon and returns the ID it is given. */
+  /** Saves an image to be an icon and returns the ID it is given. */
   async uploadIcon(file: ArchiveFile, type: string) {
     const chunks: Buffer[] = [];
     for await (const chunk of await file.stream()) chunks.push(chunk as Buffer);
@@ -940,6 +941,64 @@ type PendingUpdate = {
   path: string;
 };
 
+/**
+ * Gives the containers that show this image its ID, or reports them when the
+ * server refused it. Call inside the commit that records the upload: a plan
+ * that is resumed then has either both or neither.
+ */
+function settleCalloutIcons(db: DatabaseSync, path: string, avatar: string) {
+  const waiting = db
+    .prepare(
+      `SELECT icon.node_id, node.path, json_group_array(icon.block_id) blocks
+       FROM callout_icons icon JOIN nodes node ON node.id=icon.node_id
+       WHERE icon.path=? AND icon.avatar IS NULL
+       GROUP BY icon.node_id`
+    )
+    .all(path) as { node_id: string; path: string; blocks: string }[];
+  if (!waiting.length) return;
+  const blocks = waiting.map((node) => ({
+    ...node,
+    blocks: JSON.parse(node.blocks) as string[],
+  }));
+  db.prepare(
+    'UPDATE callout_icons SET avatar=? WHERE path=? AND avatar IS NULL'
+  ).run(avatar, path);
+  if (!avatar) {
+    const summary = meta<PlanSummary>(db, 'summary');
+    assert(summary, 'The plan summary is missing.');
+    (summary.calloutDifferences ??= []).push(
+      ...blocks.flatMap((node) =>
+        node.blocks.map(() => ({ path: node.path, code: 'callout-icon' }))
+      )
+    );
+    summary.reservedNodes = recordReservations(db, summary);
+    putMeta(db, 'summary', summary);
+    return;
+  }
+  const append = db.prepare(
+    `INSERT INTO body_updates(node_id, position, payload)
+     SELECT ?, max(position)+1, ? FROM body_updates WHERE node_id=?`
+  );
+  for (const node of blocks) {
+    const body = new YDoc(
+      [...bodyMutations(db, node.node_id)].map(({ data }) => data.data)
+    );
+    const content = richTextContentSchema.parse(body.getObject());
+    for (const id of node.blocks) {
+      const block = content.blocks[id];
+      assert(block, 'Missing planned container: ' + node.path);
+      block.attrs = { ...block.attrs, icon: avatar };
+    }
+    const update = body.update(richTextContentSchema, content);
+    assert(update, 'The icon changed nothing: ' + node.path);
+    append.run(
+      node.node_id,
+      JSON.stringify(bodyMutation(node.node_id, update)),
+      node.node_id
+    );
+  }
+}
+
 export async function applyPlan(
   db: DatabaseSync,
   client: Client,
@@ -987,7 +1046,16 @@ export async function applyPlan(
   // The server names an icon when it receives it, and a page is written with
   // that name. So the icons go first, and the plan keeps what they were given.
   const nextIcon = db.prepare(
-    'SELECT path FROM icons WHERE avatar IS NULL ORDER BY rowid LIMIT 1'
+    `SELECT * FROM (SELECT path FROM icons WHERE avatar IS NULL ORDER BY rowid LIMIT 1)
+     UNION ALL
+     SELECT * FROM (SELECT path FROM callout_icons WHERE avatar IS NULL LIMIT 1)
+     LIMIT 1`
+  );
+  const uploadedIcon = db.prepare(
+    'SELECT avatar FROM uploaded_icons WHERE hash=?'
+  );
+  const keepUploadedIcon = db.prepare(
+    'INSERT OR IGNORE INTO uploaded_icons(hash, avatar) VALUES (?, ?)'
   );
   const saveIcon = db.prepare('UPDATE icons SET avatar=? WHERE path=?');
   const useIcon = db.prepare(
@@ -999,29 +1067,33 @@ export async function applyPlan(
     if (path === undefined) break;
     const source = archive.get(path);
     const type = source && iconMimeType(path, source.size);
-    assert(source && type, 'Page icon changed in ZIP: ' + path);
+    assert(source && type, 'Icon changed in ZIP: ' + path);
+    const hash = await sha256(await source.stream());
+    const known = uploadedIcon.get(hash)?.avatar as string | undefined;
     // The server answers an image it cannot read with an error. The page is
     // worth more than its icon, so it goes on without one.
-    const avatar = await attempt(
-      'a page icon',
-      retryDelays.slice(0, 2),
-      () => client.uploadIcon(source, type),
-      stop
-    ).catch((error: unknown) => {
-      if (
-        !(error instanceof HttpError) ||
-        ![400, 413, 415, 500].includes(error.status) ||
-        stop()
-      )
-        throw error;
-      console.error(
-        'Left out a page icon: ' + path + ' (' + error.message + ')'
-      );
-      return '';
-    });
+    const upload = () =>
+      attempt(
+        'an icon',
+        retryDelays.slice(0, 2),
+        () => client.uploadIcon(source, type),
+        stop
+      ).catch((error: unknown) => {
+        if (
+          !(error instanceof HttpError) ||
+          ![400, 413, 415, 500].includes(error.status) ||
+          stop()
+        )
+          throw error;
+        console.error('Left out an icon: ' + path + ' (' + error.message + ')');
+        return '';
+      });
+    const avatar = known ?? (await upload());
     commit(db, () => {
+      keepUploadedIcon.run(hash, avatar);
       saveIcon.run(avatar, path);
       if (avatar) useIcon.run(avatar, path);
+      settleCalloutIcons(db, path, avatar);
     });
     operations++;
   }

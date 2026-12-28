@@ -9,6 +9,7 @@ import { encodeState, YDoc } from '@colanode/crdt';
 
 import { findLocalNodes } from './client';
 import { formatMegabytes, transferLimits } from './format';
+import { readBlockIcon } from './mapping';
 import type { ImportNote, PlannedItem, TransferPlan } from './plan';
 import type { TransferArchive } from './read';
 
@@ -283,6 +284,14 @@ export const applyTransfer = async (
       try {
         const body = item.buildBody(fileIds);
         result.notes.push(...body.notes);
+        for (const block of Object.values(body.blocks)) {
+          const image = readBlockIcon(block);
+          if (!image) continue;
+          const icon = icons.get(image) ?? null;
+          block.attrs = { ...block.attrs, icon };
+          if (!icon)
+            result.notes.push({ code: 'icon-unavailable', item: name });
+        }
         const update = new YDoc().update(richTextContentSchema, {
           type: 'rich_text',
           blocks: body.blocks,

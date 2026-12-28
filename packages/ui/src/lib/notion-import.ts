@@ -144,6 +144,13 @@ const linkedDatabaseMessages: Record<LinkedDatabaseDifference, string> = {
 };
 export { parseNotionCsv } from './notion-import-html';
 
+const hasIcon = (files: Record<string, Uint8Array>, path: string) =>
+  Object.hasOwn(files, path) && !!iconMimeType(path, files[path]!.length);
+
+const sameBytes = (left: Uint8Array, right: Uint8Array) =>
+  left.length === right.length &&
+  left.every((value, index) => value === right[index]);
+
 export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   if (bytes.length > LIMIT) throw new Error('ZIP must be smaller than 256 MB.');
   const seen = new Set<string>();
@@ -238,10 +245,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     } = parseNotionDocument(document, path, strFromU8(value));
     if (tableOfContents) warnings.add(tableOfContentsWarning);
     const importable =
-      icon &&
-      ('emoji' in icon ||
-        (Object.hasOwn(normalized, icon.image) &&
-          iconMimeType(icon.image, normalized[icon.image]!.length)));
+      icon && ('emoji' in icon || hasIcon(normalized, icon.image));
     if (icon && !importable) warnings.add(missingIconsWarning);
     bodies.set(path, fragment);
     if (propertyTable) propertyTables.set(path, propertyTable);
@@ -519,6 +523,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       document,
       byPath,
       hasFile: (path) => Object.hasOwn(normalized, path),
+      hasIcon: (path) => hasIcon(normalized, path),
       warnings,
       resolvePage,
       linkedBlocks,
@@ -732,7 +737,7 @@ export const importNotionPlan = async (
     onRoot?: (id: string) => void;
     onMappings?: (mappings: NotionImportMapping[]) => void;
     onLogsQueued?: () => void;
-    /** Pages whose icon the app does not have or could not save. */
+    /** Pages with an icon that the app does not have or could not save. */
     onMissingIcons?: (names: string[]) => void;
   }
 ) => {
@@ -831,16 +836,27 @@ export const importNotionPlan = async (
     return uploaded.success ? uploaded.output.id : null;
   };
   const missingIcons: string[] = [];
-  const avatarOf = async ({ icon, name }: NotionImportItem) => {
-    if (!icon) return {};
-    const key = 'emoji' in icon ? icon.emoji : icon.image;
+  const readIcon = (icon: NotionPageIcon) => {
+    let key = 'emoji' in icon ? icon.emoji : icon.image;
+    // Notion can write the same image once for each block that shows it.
+    if ('image' in icon && !icons.has(key))
+      key =
+        [...icons.keys()].find(
+          (path) =>
+            Object.hasOwn(plan.files, path) &&
+            sameBytes(plan.files[path]!, plan.files[icon.image]!)
+        ) ?? key;
     // An icon must not stop the pages from being imported.
     if (!icons.has(key))
       icons.set(
         key,
         saveIcon(icon).catch(() => null)
       );
-    const avatar = await icons.get(key)!;
+    return icons.get(key)!;
+  };
+  const avatarOf = async ({ icon, name }: NotionImportItem) => {
+    if (!icon) return {};
+    const avatar = await readIcon(icon);
     if (avatar) return { avatar };
     missingIcons.push(name);
     return {};
@@ -928,7 +944,6 @@ export const importNotionPlan = async (
       });
     created.add(item.path);
   }
-  if (missingIcons.length) options.onMissingIcons?.(missingIcons);
   for (const databaseId of new Set(mappings.map((item) => item.databaseId))) {
     const runId = generateId(IdType.Job);
     const entries = mappings
@@ -991,7 +1006,11 @@ export const importNotionPlan = async (
               }
             : { id, inline: node.attrs.inline };
         } else if (node.type !== 'text' && node.type !== 'hardBreak') {
-          const { importBlockId, ...attrs } = node.attrs ?? {};
+          const { importBlockId, importIconPath, ...attrs } = node.attrs ?? {};
+          if (importIconPath) {
+            attrs.icon = await readIcon({ image: String(importIconPath) });
+            if (!attrs.icon) missingIcons.push(item.name);
+          }
           const linked = linkedBlocks.get(importBlockId);
           node.attrs = {
             ...attrs,
@@ -1040,5 +1059,6 @@ export const importNotionPlan = async (
     }
     options.onProgress?.(++done, plan.items.length);
   }
+  if (missingIcons.length) options.onMissingIcons?.([...new Set(missingIcons)]);
   return rootId;
 };

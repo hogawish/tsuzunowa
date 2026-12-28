@@ -291,6 +291,8 @@ const buildSite = async (everything = false): Promise<Site> => {
   };
 };
 
+const ICON = '01jhzbza2kpyfc2qerwxx8vm06av';
+const LOST_ICON = '01jhzbza2kpyfc2qerwxx8vm07av';
 const bodies = new Map([
   [
     'page',
@@ -339,6 +341,7 @@ const bodies = new Map([
   ['r1', body('r1', { type: 'paragraph', content: text('Body of a row') })],
 ]);
 
+const openedIcons: string[] = [];
 const write = async (given?: Site) => {
   const site = given ?? (await buildSite());
   const chunks: Uint8Array[] = [];
@@ -358,6 +361,14 @@ const write = async (given?: Site) => {
             yield Buffer.alloc(100_000, 8);
           })()
         ),
+      };
+    },
+    openIcon: async (id) => {
+      openedIcons.push(id);
+      if (id !== ICON) throw new Error('No such icon');
+      return {
+        stream: Readable.from([Buffer.from('icon bytes')]),
+        type: 'image/png',
       };
     },
   });
@@ -507,6 +518,7 @@ it('stops when nobody takes the archive any more', async () => {
         stream.on('close', closed);
         return { stream };
       },
+      openIcon: async () => Promise.reject(new Error('No icons here')),
     })
   ).rejects.toThrow('closed');
   await vi.waitFor(() => expect(closed).toHaveBeenCalled());
@@ -536,4 +548,46 @@ it('is an archive that an ordinary program unpacks', () => {
   });
   // GNU tar, which some systems have under this name, knows no ZIP.
   if (listed.status === 0) expect(listed.stdout).toContain('index.html');
+});
+
+it('writes an uploaded container icon once and keeps the place of a lost one', async () => {
+  const site = await buildSite();
+  const before = bodies.get('child');
+  const box = (id: string, icon: string) => [
+    {
+      type: 'blockquote',
+      id,
+      parentId: 'child',
+      attrs: { container: true, icon },
+    },
+    {
+      type: 'paragraph',
+      id: id + '-text',
+      parentId: id,
+      content: text('Text of ' + id),
+    },
+  ];
+  bodies.set(
+    'child',
+    body(
+      'child',
+      ...box('one', ICON),
+      ...box('two', ICON),
+      ...box('lost', LOST_ICON),
+      ...box('address', 'https://example.com/x.png')
+    )
+  );
+  openedIcons.length = 0;
+  const written = unpack(await write(site));
+  if (before) bodies.set('child', before);
+  else bodies.delete('child');
+  expect(openedIcons).toEqual([ICON, LOST_ICON]);
+  const icons = [...written.keys()].filter((name) => name.includes('-icon'));
+  expect(icons).toEqual([expect.stringMatching(/-icon\.png$/)]);
+  expect(written.get(icons[0]!)!.toString()).toBe('icon bytes');
+  const html = written.get('pages/1.html')!.toString('utf8');
+  expect(html.split('../' + icons[0]).length - 1).toBe(2);
+  expect(html.split('container-icon-image').length - 1).toBe(3);
+  expect(html).toContain('Text of lost');
+  expect(html).not.toContain('example.com/x.png');
 });

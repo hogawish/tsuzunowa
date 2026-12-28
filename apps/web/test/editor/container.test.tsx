@@ -13,6 +13,7 @@ import {
 } from '@colanode/client/lib/editor';
 import { richTextContentSchema } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
+import { ContainerIcons } from '@colanode/ui/components/documents/container-icons';
 import {
   BlockquoteCommand,
   ContainerCommand,
@@ -28,6 +29,7 @@ import { TaskItemNode } from '@colanode/ui/editor/extensions/task-item';
 import { TaskListNode } from '@colanode/ui/editor/extensions/task-list';
 import { ToggleNode } from '@colanode/ui/editor/extensions/toggle';
 import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
+import { BlockquoteRenderer } from '@colanode/ui/editor/renderers/blockquote';
 import { setBlockBackground } from '@colanode/ui/lib/block-formatting';
 import { deleteBlock } from '@colanode/ui/lib/block-selection';
 import {
@@ -36,6 +38,35 @@ import {
 } from '@colanode/ui/lib/container-actions';
 import { renderNotionExportDocument } from '@colanode/ui/lib/notion-export-document';
 import { buildPageExport } from '@colanode/ui/lib/page-export';
+
+const IMAGE = '01jhzbza2kpyfc2qerwxx8vm06av';
+const known = vi.hoisted(() => new Map<string, string>());
+vi.mock('@colanode/ui/contexts/workspace', () => ({
+  useWorkspace: () => ({ accountId: 'account', userId: 'user' }),
+}));
+vi.mock('@colanode/ui/hooks/use-live-query', () => ({
+  useLiveQuery: ({ avatarId }: { avatarId: string }) => ({
+    data: known.has(avatarId) ? { url: known.get(avatarId) } : null,
+  }),
+}));
+vi.mock('@colanode/ui/components/avatars/avatar-picker', () => ({
+  AvatarPicker: ({
+    onPick,
+    onRemove,
+    withIcons,
+  }: {
+    onPick: (id: string, codePoints?: string) => void;
+    onRemove?: () => void;
+    withIcons?: boolean;
+  }) => (
+    <div>
+      <button onClick={() => onPick('emoji-id', '1f4cc')}>Pick a pin</button>
+      <button onClick={() => onPick(IMAGE)}>Upload</button>
+      {withIcons !== false && <button>App icon</button>}
+      {onRemove && <button onClick={onRemove}>Remove</button>}
+    </div>
+  ),
+}));
 
 const editors: Editor[] = [];
 const create = (content: JSONContent | string, legacy = false) => {
@@ -138,9 +169,8 @@ it('wraps via block controls, changes icon and background, unwraps and deletes w
   menu.rerender(
     <BlockFormatControls editor={editor} blockId={id} onApplied={vi.fn()} />
   );
-  fireEvent.change(screen.getByLabelText('Container icon'), {
-    target: { value: '📌' },
-  });
+  fireEvent.click(screen.getByRole('button', { name: 'Container icon' }));
+  fireEvent.click(screen.getByText('Pick a pin'));
   expect(setBlockBackground(editor, id, 'green')).toBe(true);
   expect(store(editor)[id]?.attrs).toMatchObject({
     icon: '📌',
@@ -208,6 +238,11 @@ it('round trips page and snapshot export, sanitizes icons and leaves plain quote
   expect(other.getHTML()).not.toMatch(/example|url\(x/);
   expect(other.state.doc.lastChild?.attrs.container).toBeNull();
   expect(editContainer(editor, 'box', 'icon', '🧑‍💻')).toBe(true);
+  // The flag of Scotland, which is spelled with invisible letters.
+  const flag = String.fromCodePoint(
+    ...[0x1f3f4, 0xe0067, 0xe0062, 0xe0073, 0xe0063, 0xe0074, 0xe007f]
+  );
+  expect(editContainer(editor, 'box', 'icon', flag)).toBe(true);
   expect(editContainer(editor, 'box', 'icon', '📌📌')).toBe(false);
 });
 
@@ -610,4 +645,133 @@ it('preserves plain paragraph content and ID through slash quote and unquote', (
   expect(editor.state.doc.firstChild?.type.name).toBe('paragraph');
   expect(editor.state.doc.firstChild?.attrs.id).toBe('a');
   expect(editor.state.doc.textContent).toBe('Keep');
+});
+
+const pictured = (icon: string = IMAGE) => ({
+  type: 'doc',
+  content: [
+    {
+      type: 'blockquote',
+      attrs: { id: 'box', container: true, icon },
+      content: [line('a', 'Text')],
+    },
+  ],
+});
+
+it('picks, shows and removes an uploaded image', () => {
+  const editor = create(doc);
+  const controls = (
+    <BlockFormatControls editor={editor} blockId="box" onApplied={vi.fn()} />
+  );
+  const menu = render(controls);
+  const open = () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Container icon' }));
+  open();
+  expect(screen.queryByText('App icon')).toBeNull();
+  fireEvent.click(screen.getByText('Upload'));
+  expect(store(editor).box?.attrs?.icon).toBe(IMAGE);
+  const box = editor.view.dom.querySelector('blockquote')!;
+  expect(box.dataset.iconImage).toBe(IMAGE);
+  expect(box.dataset.icon).toBeUndefined();
+  menu.rerender(
+    <BlockFormatControls editor={editor} blockId="box" onApplied={vi.fn()} />
+  );
+  open();
+  fireEvent.click(screen.getByText('Remove'));
+  expect(store(editor).box?.attrs?.icon ?? null).toBeNull();
+  expect(editor.commands.undo()).toBe(true);
+  expect(store(editor).box?.attrs?.icon ?? null).not.toBeNull();
+});
+
+it('keeps an uploaded image when copied and drops what is no image ID', () => {
+  const copied = create(pictured()).getHTML();
+  expect(create(copied).state.doc.firstChild?.attrs.icon).toBe(IMAGE);
+  for (const icon of [
+    'https://example.com/a.png',
+    IMAGE.slice(0, -2) + 'pg',
+    IMAGE + '"]{}',
+  ]) {
+    const editor = create(pictured(icon));
+    const box = editor.view.dom.querySelector('blockquote')!;
+    expect(box.dataset.iconImage ?? box.dataset.icon).toBeUndefined();
+    expect(editContainer(editor, 'box', 'icon', icon)).toBe(false);
+  }
+});
+
+it('styles the image once it is here and keeps its place until then', () => {
+  known.clear();
+  const editor = create(pictured());
+  const { container, rerender } = render(<ContainerIcons editor={editor} />);
+  expect(container.querySelector('style')).toBeNull();
+  expect(editor.view.dom.querySelector('blockquote')!.dataset.iconImage).toBe(
+    IMAGE
+  );
+  known.set(IMAGE, 'blob:http://localhost/1');
+  rerender(<ContainerIcons editor={editor} />);
+  expect(container.querySelector('style')!.textContent).toBe(
+    `[data-icon-image="${IMAGE}"]{--container-icon:url("blob:http://localhost/1")}`
+  );
+  known.clear();
+});
+
+it('shows the image to a reader and keeps its place without it', () => {
+  const show = (icon: string) => {
+    const { container, unmount } = render(
+      <BlockquoteRenderer node={pictured(icon).content[0]!} keyPrefix={null} />
+    );
+    const { dataset, style, textContent } =
+      container.querySelector('blockquote')!;
+    const shown = [
+      dataset.iconImage,
+      dataset.icon,
+      style.getPropertyValue('--container-icon'),
+      textContent,
+    ];
+    unmount();
+    return shown;
+  };
+  known.set(IMAGE, 'blob:http://localhost/1');
+  expect(show(IMAGE)).toEqual([
+    IMAGE,
+    undefined,
+    'url("blob:http://localhost/1")',
+    'Text',
+  ]);
+  known.clear();
+  expect(show(IMAGE)).toEqual([IMAGE, undefined, '', 'Text']);
+  expect(show('💡')).toEqual([undefined, '💡', '', 'Text']);
+  expect(show('https://example.com/a.png')).toEqual([
+    undefined,
+    undefined,
+    '',
+    'Text',
+  ]);
+});
+
+it('holds the image in an exported page and survives one that is lost', async () => {
+  const editor = create(pictured());
+  const read = async (resolveIcon: () => Promise<Blob | null>) =>
+    new DOMParser()
+      .parseFromString(
+        await buildPageExport(editor.view.dom, 'Test', {
+          resolveImage: async () => new Blob(),
+          resolveIcon,
+        }),
+        'text/html'
+      )
+      .querySelector('blockquote')!;
+  // A browser types a kept image by its name, which always ends in .jpeg.
+  const png = new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], {
+    type: 'image/jpeg',
+  });
+  const box = await read(async () => png);
+  expect(box.querySelector('img')!.src).toMatch(/^data:image\/png/);
+  for (const lost of [
+    async () => null,
+    async () => Promise.reject(new Error('Offline')),
+  ]) {
+    const without = await read(lost);
+    expect(without.querySelector('img')).toBeNull();
+    expect(without.textContent).toBe('Text');
+  }
 });

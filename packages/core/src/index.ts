@@ -71,6 +71,7 @@ export * from './lib/column-widths';
 export * from './lib/field-conversion';
 export * from './lib/field-conversion-views';
 export * from './lib/agent-blocks';
+export * from './lib/container-icon';
 export * from './lib/agent-database';
 export * from './lib/rollups';
 

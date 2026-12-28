@@ -296,8 +296,8 @@ export const NotionImportDialog = ({
         {missingIcons.length > 0 && (
           <p className="text-sm text-muted-foreground">
             {missingIcons.length === 1
-              ? 'The icon of 1 page was not saved: '
-              : `The icons of ${missingIcons.length} pages were not saved: `}
+              ? 'Icons of 1 page were not saved: '
+              : `Icons of ${missingIcons.length} pages were not saved: `}
             {missingIcons.slice(0, 5).join(', ')}
             {missingIcons.length > 5 && ', …'}
           </p>

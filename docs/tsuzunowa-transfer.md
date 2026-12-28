@@ -50,7 +50,7 @@ guesses. A change that an old reader would get wrong needs a new number.
 | `source`  | Address and workspace id the file came from                          |
 | `nodes`   | Pages, folders, databases and records, parents before children       |
 | `files`   | Name, type, size and archive path of each attachment                 |
-| `icons`   | Uploaded icon images                                                 |
+| `icons`   | Uploaded icon images of pages and containers                         |
 | `people`  | Names of the people that values and filters refer to                 |
 | `outside` | Names of the pages and records that are referred to but not included |
 | `notes`   | What the export already had to leave out                             |

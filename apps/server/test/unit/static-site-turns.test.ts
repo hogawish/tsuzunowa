@@ -198,6 +198,7 @@ it('lets others go first while a long table is written', async () => {
       touch = count;
       return writeSite(site, zip, {
         loadBodies: async () => new Map(),
+        openIcon: async () => Promise.reject(new Error('No icons here')),
         previous,
       });
     });

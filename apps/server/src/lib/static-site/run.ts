@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import type { Writable } from 'node:stream';
+import { Readable, type Writable } from 'node:stream';
 
 import type {
   SiteList,
@@ -7,6 +7,7 @@ import type {
   StaticSiteSummary,
 } from '@colanode/core';
 import { redis } from '@colanode/server/data/redis';
+import { readAvatar } from '@colanode/server/lib/avatars';
 import { createLogger } from '@colanode/server/lib/logger';
 import type { SiteReader } from '@colanode/server/lib/static-site/access';
 import {
@@ -250,6 +251,10 @@ export const startRun = (request: SiteRequest, gone?: AbortSignal) => {
       return writeSite(site, zip, {
         previous,
         openFile: readStoredFile,
+        openIcon: async (id) => {
+          const { data, type } = await readAvatar(id);
+          return { stream: Readable.from([data]), type };
+        },
         signal,
         onProgress: (change) => void report({ ...change, state: 'writing' }),
       });

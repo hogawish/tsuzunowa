@@ -332,6 +332,10 @@ const buildSource = () => {
       icon: '💡',
       blockBackground: 'gray',
     }),
+    block('blockquote', [paragraph('Pictured')], {
+      container: true,
+      icon: uploaded,
+    }),
     block('bulletList', [block('listItem', [paragraph('Bullet')])]),
     block('orderedList', [block('listItem', [paragraph('Number')])], {
       start: 3,
@@ -1237,5 +1241,58 @@ describe('a page that was stored against the rules of the editor', () => {
     expect(notes).toEqual([
       expect.objectContaining({ code: 'body-adjusted', count: 1 }),
     ]);
+  });
+});
+
+describe('the image icon of a container', () => {
+  const iconOf = (workspace: TransferWorkspace, id: string) =>
+    Object.values(workspace.bodies.get(id)?.blocks ?? {}).find(
+      (item) => item.type === 'blockquote'
+    )?.attrs?.icon;
+  const make = () => {
+    const source = new TransferWorkspace(
+      generateId(IdType.Workspace),
+      'https://old.example.test',
+      []
+    );
+    const image = generateId(IdType.Avatar);
+    const root = source.create(IdType.Page, {
+      type: 'page',
+      parentId: 'space',
+      name: 'Pictured',
+    });
+    setContent(source, root, [
+      block('blockquote', [paragraph('Inside')], {
+        container: true,
+        icon: image,
+      }),
+    ]);
+    return { source, image, root };
+  };
+
+  it('is uploaded again and gets the ID of the other workspace', async () => {
+    const { source, image, root } = make();
+    source.icons.set(image, strToU8('\u0089PNG picture', true));
+    const { bytes } = await source.export(root);
+    expect(manifestOf(bytes).icons).toMatchObject([{ mimeType: 'image/png' }]);
+    const target = emptyWorkspace([]);
+    await importInto(target, bytes);
+    const icon = iconOf(target, nodeNamed(target, 'Pictured')[0]);
+    expect(icon).toEqual(expect.stringMatching(/av$/));
+    expect(icon).not.toBe(image);
+    expect(target.icons.has(String(icon))).toBe(true);
+  });
+
+  it('is left out and noted when it cannot be read', async () => {
+    const { source, root } = make();
+    const { bytes } = await source.export(root);
+    expect(manifestOf(bytes).notes.map(({ code }) => code)).toContain(
+      'icon-unavailable'
+    );
+    const target = emptyWorkspace([]);
+    await importInto(target, bytes);
+    const [id] = nodeNamed(target, 'Pictured');
+    expect(iconOf(target, id) ?? null).toBeNull();
+    expect(JSON.stringify(target.bodies.get(id))).toContain('Inside');
   });
 });

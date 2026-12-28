@@ -109,7 +109,7 @@ export const BlockquoteNode = Blockquote.extend({
         rendered: false,
         parseHTML: (element) =>
           element.dataset.type === 'container'
-            ? containerIcon(element.dataset.icon)
+            ? containerIcon(element.dataset.iconImage ?? element.dataset.icon)
             : null,
       },
     };

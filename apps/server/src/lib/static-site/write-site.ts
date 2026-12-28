@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Readable } from 'node:stream';
+import { Readable } from 'node:stream';
 
 import {
   compareString,
   createSiteList,
   type FieldAttributes,
   generateFractionalIndex,
+  readContainerImage,
   SITE_LIST,
   SITE_UPDATE_ROOT,
   type SiteList,
@@ -183,7 +184,11 @@ const isInline = (site: Site, databaseId: string, viewId: string) =>
     .get(databaseId)
     ?.views.some(({ id, inline }) => id === viewId && inline) ?? false;
 
-const createRenderer = (site: Site) => {
+const createRenderer = (
+  site: Site,
+  /** Where each uploaded icon is in the export. Null when it is not. */
+  icons: ReadonlyMap<string, string | null>
+) => {
   const sidebar = buildSidebar(site);
   const isThere = (id: string) => site.entries.has(id);
   const person = (id: string) => {
@@ -268,6 +273,10 @@ const createRenderer = (site: Site) => {
   ): SiteReferences => ({
     link: link(path),
     person,
+    icon: (id) => {
+      const file = icons.get(id);
+      return file ? siteHref(file, path) : null;
+    },
     file: (id) => {
       const file = site.files.get(id);
       return file ? fileLink(file, path) : null;
@@ -499,6 +508,8 @@ type WriteOptions = {
   openFile: (
     file: NonNullable<SiteFile['stored']>
   ) => Promise<{ stream: Readable }>;
+  /** Reads an uploaded icon, which is no file of a page. */
+  openIcon: (id: string) => Promise<{ stream: Readable; type: string }>;
   loadBodies?: typeof readBodies;
   onProgress?: (progress: SiteProgress) => void;
   signal?: AbortSignal;
@@ -551,6 +562,7 @@ export const writeSite = async (
   zip: ZipWriter,
   {
     openFile,
+    openIcon,
     loadBodies = readBodies,
     onProgress,
     signal,
@@ -648,7 +660,37 @@ export const writeSite = async (
     report();
   }
 
-  const renderer = createRenderer(site);
+  const icons = new Map<string, string | null>();
+  const addIcon = async (id: string) => {
+    if (icons.has(id)) return;
+    icons.set(id, null);
+    try {
+      const { stream, type } = await openIcon(id);
+      const extension = type === 'image/png' ? 'png' : 'jpeg';
+      const path = `files/${createSiteKey(site.rootId, id)}-icon.${extension}`;
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of stream) chunks.push(chunk as Uint8Array);
+      // It is small, as every uploaded icon was made to be.
+      const data = Buffer.concat(chunks);
+      const hash = createHash('sha256').update(data).digest('hex');
+      if (previous?.files[path]?.sha256 !== hash) {
+        const { error } = await zip.addStream(
+          top + path,
+          Readable.from([data]),
+          data.length
+        );
+        if (error) throw new UnreadableFileError(error);
+      }
+      written[path] = { size: data.length, sha256: hash };
+      icons.set(id, path);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof ZipOutputError) throw error;
+      logger.warn({ err: error, iconId: id }, 'Could not export an icon');
+    }
+  };
+
+  const renderer = createRenderer(site, icons);
   for (let start = 0; start < entries.length; start += BODY_BATCH) {
     signal?.throwIfAborted();
     const part = entries.slice(start, start + BODY_BATCH);
@@ -656,6 +698,15 @@ export const writeSite = async (
       site.workspaceId,
       part.map(({ id }) => id)
     );
+    // As with the files, a page only points to an icon that was written.
+    for (const body of bodies.values())
+      for (const { type, attrs } of Object.values(body?.blocks ?? {})) {
+        const icon =
+          type === 'blockquote' &&
+          attrs?.container === true &&
+          readContainerImage(attrs.icon);
+        if (icon) await addIcon(icon);
+      }
     for (const entry of part) {
       await addText(
         entry.path,
