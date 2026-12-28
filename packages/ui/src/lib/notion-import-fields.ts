@@ -2,6 +2,10 @@ import {
   generateFractionalIndex,
   generateId,
   IdType,
+  readCheckboxText,
+  readDateText,
+  readNumberText,
+  zonelessTime,
   type DatabaseViewAttributes,
   type FieldAttributes,
   type FieldValue,
@@ -169,21 +173,6 @@ const propertyType = (property: NotionRowProperty) =>
     ? notionTypes[property.type as keyof typeof notionTypes]
     : 'unsupported';
 
-const englishMonths = [
-  'january',
-  'february',
-  'march',
-  'april',
-  'may',
-  'june',
-  'july',
-  'august',
-  'september',
-  'october',
-  'november',
-  'december',
-];
-
 /**
  * Where a cell's wall clock is to be read. Notion writes a time of day with
  * no zone after it, as the clock the workspace showed, so something has to
@@ -191,79 +180,6 @@ const englishMonths = [
  * which is right only where that machine stands with the workspace.
  */
 export type ImportZone = string | undefined;
-
-/** How far a zone is from UTC at an instant, in milliseconds. */
-function zoneOffset(zone: string, at: number) {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: zone,
-    hourCycle: 'h23',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).formatToParts(new Date(at));
-  const part = (type: string) =>
-    Number(parts.find((entry) => entry.type === type)?.value);
-  return (
-    Date.UTC(
-      part('year'),
-      part('month') - 1,
-      part('day'),
-      part('hour'),
-      part('minute'),
-      part('second')
-    ) - at
-  );
-}
-
-/**
- * The instant a wall clock named, in a zone. The offset is asked for twice:
- * the first answer is the offset at the wrong instant, and the two differ
- * across a change of clock.
- */
-function instantInZone(wall: string, zone: string) {
-  const guess = Date.parse(wall + 'Z');
-  if (!Number.isFinite(guess)) return undefined;
-  const instant = guess - zoneOffset(zone, guess - zoneOffset(zone, guess));
-  return Number.isFinite(instant) ? new Date(instant).toISOString() : undefined;
-}
-
-/** A time of day with nothing after it to say which clock it is. */
-export const zonelessTime = (raw: string) =>
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(raw.trim());
-
-function readDate(raw: string, zone?: ImportZone) {
-  const named = raw.match(/^@?\s*([a-z]+)\s+(\d{1,2}),\s*(\d{4})$/i);
-  if (named) {
-    const month = named[1]!.toLowerCase();
-    const index = englishMonths.findIndex(
-      (name) => month === name || month === name.slice(0, 3)
-    );
-    if (index < 0) return undefined;
-    raw = `${named[3]}-${String(index + 1).padStart(2, '0')}-${named[2]!.padStart(2, '0')}`;
-  }
-  // Notion writes a time of day with no zone after it, as the wall clock the
-  // workspace showed: 2026-03-27T17:42. Refused, the whole column falls back
-  // to text; read as UTC, every such cell moves by the offset. It is read
-  // where the import runs, which is where the workspace it came from is.
-  if (
-    !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(
-      raw
-    )
-  )
-    return undefined;
-  const day = new Date(raw.slice(0, 10) + 'T00:00:00Z');
-  if (
-    !Number.isFinite(day.getTime()) ||
-    day.toISOString().slice(0, 10) !== raw.slice(0, 10)
-  )
-    return undefined;
-  if (zone && zonelessTime(raw)) return instantInZone(raw, zone);
-  const date = new Date(raw);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
-}
 
 // Notion exports a range as "January 1, 2026 → January 5, 2026".
 function readDateRange(
@@ -280,15 +196,15 @@ function readDateRange(
   const [first, ...rest] = texts.map((text) => {
     const [start, end, ...more] = text
       .split('→')
-      .map((part) => readDate(part.trim(), zone));
+      .map((part) => readDateText(part.trim(), zone));
     return start && end && more.length === 0 && start <= end
       ? { start, end }
       : undefined;
   });
   if (!first) return undefined;
   if (
-    (property?.date && readDate(property.date, zone) !== first.start) ||
-    (property?.dateEnd && readDate(property.dateEnd, zone) !== first.end)
+    (property?.date && readDateText(property.date, zone) !== first.start) ||
+    (property?.dateEnd && readDateText(property.dateEnd, zone) !== first.end)
   )
     return undefined;
   return rest.every((e) => e?.start === first.start && e.end === first.end)
@@ -317,9 +233,9 @@ function readValue(
     const range = readDateRange(raw, property, zone);
     if (range !== null) return range?.start;
     const html = property?.date || property?.text;
-    if (!html) return value ? readDate(value, zone) : null;
-    const date = readDate(html, zone);
-    const csv = readDate(raw.trim(), zone);
+    if (!html) return value ? readDateText(value, zone) : null;
+    const date = readDateText(html, zone);
+    const csv = readDateText(raw.trim(), zone);
     return csv && csv !== date ? undefined : date;
   }
   if (type === 'select' || type === 'multi_select') {
@@ -341,17 +257,7 @@ function readValue(
     return value;
   }
   if (!value) return null;
-  if (type === 'number') {
-    const number = Number(value);
-    return /^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value) &&
-      Number.isFinite(number) &&
-      (!Number.isInteger(number) || Number.isSafeInteger(number))
-      ? number
-      : undefined;
-  }
-  if (/^(true|yes)$/i.test(value)) return true;
-  if (/^(false|no)$/i.test(value)) return false;
-  return undefined;
+  return type === 'number' ? readNumberText(value) : readCheckboxText(value);
 }
 
 type PlannedColumn = {

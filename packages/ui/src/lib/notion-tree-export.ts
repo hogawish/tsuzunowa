@@ -1,6 +1,10 @@
 import { strToU8, zipSync } from 'fflate';
 
-import type { FieldAttributes, PageExportSnapshot } from '@colanode/core';
+import {
+  readFieldCell,
+  type FieldAttributes,
+  type PageExportSnapshot,
+} from '@colanode/core';
 import {
   exportBodyText,
   renderNotionExportDocument,
@@ -33,6 +37,8 @@ const valueText = (
     } as const
   )[field.type as 'created_at'];
   if (metadataKey) return record.metadata?.[metadataKey] ?? '';
+  const { original } = readFieldCell(record.values ?? {}, field);
+  if (original !== null) return original;
   const value = record.values?.[field.id]?.value;
   const single = (entry: string | number | boolean) => {
     if (

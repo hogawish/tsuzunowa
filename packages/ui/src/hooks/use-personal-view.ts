@@ -12,6 +12,7 @@ import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 import {
+  adaptPersonalView,
   applyPersonalView,
   changePersonalFilter,
   changePersonalSorts,
@@ -49,7 +50,10 @@ export const usePersonalView = (view: LocalDatabaseViewNode) => {
   );
   const [isApplying, setIsApplying] = useState(false);
 
-  const kept = useMemo(() => parsePersonalView(stored), [stored]);
+  const kept = useMemo(
+    () => adaptPersonalView(parsePersonalView(stored), database.fields),
+    [stored, database.fields]
+  );
   // Two changes can come before the next render, so the second one has to
   // start from the first and not from what is on screen.
   const latest = useRef(kept);

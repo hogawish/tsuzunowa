@@ -1,13 +1,22 @@
 import { debounceStrategy, usePacedMutations } from '@tanstack/react-db';
-import { ArrowDownAz, ArrowDownZa, EyeOff, Filter, Trash2 } from 'lucide-react';
+import {
+  ArrowDownAz,
+  ArrowDownZa,
+  ArrowRightLeft,
+  EyeOff,
+  Filter,
+  Trash2,
+} from 'lucide-react';
 import { Resizable } from 're-resizable';
 import { Fragment, useCallback, useRef, useState } from 'react';
 import { useDrag, useDrop } from 'react-dnd';
 
 import { LocalNode, ViewField } from '@colanode/client/types';
+import { isConvertibleField } from '@colanode/core';
 import { FieldDeleteDialog } from '@colanode/ui/components/databases/fields/field-delete-dialog';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { FieldRenameInput } from '@colanode/ui/components/databases/fields/field-rename-input';
+import { FieldTypeDialog } from '@colanode/ui/components/databases/fields/field-type-dialog';
 import {
   Popover,
   PopoverContent,
@@ -35,6 +44,7 @@ export const TableViewFieldHeader = ({
 
   const [openPopover, setOpenPopover] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  const [showTypeDialog, setShowTypeDialog] = useState(false);
 
   const resize = usePacedMutations<number, LocalNode>({
     onMutate: (value) => {
@@ -224,6 +234,18 @@ export const TableViewFieldHeader = ({
               </div>
             )}
             {canChange && <Separator />}
+            {canChange && isConvertibleField(viewField.field) && (
+              <div
+                className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent rounded-sm"
+                onClick={() => {
+                  setOpenPopover(false);
+                  setShowTypeDialog(true);
+                }}
+              >
+                <ArrowRightLeft className="size-4" />
+                <span>Change type</span>
+              </div>
+            )}
             {canChange && (
               <div
                 className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent rounded-sm"
@@ -247,6 +269,12 @@ export const TableViewFieldHeader = ({
           </PopoverContent>
         </Popover>
       </Resizable>
+      {showTypeDialog && (
+        <FieldTypeDialog
+          field={viewField.field}
+          onClose={() => setShowTypeDialog(false)}
+        />
+      )}
       {showDeleteDialog && (
         <FieldDeleteDialog
           id={viewField.field.id}

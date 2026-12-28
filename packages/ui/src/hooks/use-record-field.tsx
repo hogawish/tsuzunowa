@@ -2,7 +2,7 @@ import { debounceStrategy, usePacedMutations } from '@tanstack/react-db';
 import { useCallback, useMemo } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
-import { FieldAttributes, FieldValue } from '@colanode/core';
+import { FieldAttributes, FieldValue, previousFieldIds } from '@colanode/core';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
@@ -20,7 +20,12 @@ export const useRecordField = <T extends FieldValue>({ field }: Options) => {
       workspace.collections.nodes.update(record.id, (draft) => {
         if (draft.type !== 'record') return;
         if (nextValue === null) {
-          const { [field.id]: _removed, ...rest } = draft.fields;
+          const { [field.id]: removed, ...rest } = draft.fields;
+          // A cell somebody empties is empty: what it held before the type of
+          // the column was changed must not show through again. Leaving the
+          // box without a value is not emptying it.
+          if (removed)
+            for (const id of previousFieldIds(field)) delete rest[id];
           draft.fields = rest;
         } else {
           draft.fields[field.id] = nextValue;

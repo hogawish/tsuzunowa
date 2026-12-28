@@ -3,12 +3,15 @@ import { z } from 'zod/v4';
 
 import type { LocalDatabaseViewNode } from '@colanode/client/types';
 import {
+  adaptFiltersToFields,
   type DatabaseViewFilterAttributes,
   databaseViewFilterAttributesSchema,
   type DatabaseViewSortAttributes,
+  type FieldAttributes,
   databaseViewSortAttributesSchema,
   generateId,
   IdType,
+  previousFieldIds,
   SpecialId,
 } from '@colanode/core';
 
@@ -79,6 +82,42 @@ export const prunePersonalView = (
       personal.manualSort !== !!view.manualSort && {
         manualSort: personal.manualSort,
       }),
+  };
+};
+
+/** Follows the columns whose type was changed since, as the view does. */
+export const adaptPersonalView = (
+  personal: PersonalView,
+  fields: readonly FieldAttributes[]
+): PersonalView => {
+  const now = new Map(
+    fields.flatMap((field) =>
+      previousFieldIds(field).map((id) => [id, field.id] as const)
+    )
+  );
+  if (now.size === 0) return personal;
+  const adapt = (value: DatabaseViewFilterAttributes | null) =>
+    value && adaptFiltersToFields({ value }, fields).value!;
+  const sort = (value: DatabaseViewSortAttributes) => ({
+    ...value,
+    fieldId: now.get(value.fieldId) ?? value.fieldId,
+  });
+  return {
+    ...personal,
+    ...(personal.filters && {
+      filters: Object.fromEntries(
+        Object.entries(personal.filters).map(([id, { mine, was }]) => [
+          id,
+          { mine: adapt(mine), was: adapt(was) },
+        ])
+      ),
+    }),
+    ...(personal.sorts && {
+      sorts: {
+        mine: personal.sorts.mine.map(sort),
+        was: personal.sorts.was.map(sort),
+      },
+    }),
   };
 };
 

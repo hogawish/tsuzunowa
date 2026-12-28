@@ -356,3 +356,36 @@ it('keeps where text and files are aligned, through an import as well', async ()
   expect(usual!.attrs?.textAlign).toBeUndefined();
   expect(clip!.attrs).toMatchObject({ imageAlign: 'right' });
 });
+
+it('writes the original of a value its column could not convert', async () => {
+  const db = item('prices', 'database');
+  db.fields = {
+    amount: {
+      id: 'amount',
+      name: 'Price',
+      type: 'number',
+      index: 'a0',
+      previous: [{ id: 'price', type: 'text' }],
+    },
+  };
+  const rows = ['about 5', '1,234'].map((value, index) => {
+    const row = item(`price-${index}`, 'record');
+    row.values = { price: { type: 'text', value } };
+    if (index === 1) row.values.amount = { type: 'number', value: 1234 };
+    return row;
+  });
+  db.children = rows;
+  const items = new Map([db, ...rows].map((entry) => [entry.id, entry]));
+  const { bytes } = await buildNotionTreeZip('prices', {
+    read: async (id) => items.get(id)!,
+    resolveImage: vi.fn(),
+    sourceUrl: url,
+  });
+  const files = unzipSync(bytes);
+  const csv = strFromU8(
+    files[Object.keys(files).find((name) => name.endsWith('.csv'))!]!
+  );
+  expect(csv).toContain('about 5');
+  expect(csv).toMatch(/1234/);
+  expect(csv).not.toContain('1,234');
+});

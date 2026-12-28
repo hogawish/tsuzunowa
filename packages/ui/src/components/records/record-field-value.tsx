@@ -1,4 +1,5 @@
-import { FieldAttributes } from '@colanode/core';
+import { FieldAttributes, readFieldCell } from '@colanode/core';
+import { RecordOriginalValue } from '@colanode/ui/components/records/record-original-value';
 import { RecordBooleanValue } from '@colanode/ui/components/records/values/record-boolean-value';
 import { RecordCollaboratorValue } from '@colanode/ui/components/records/values/record-collaborator-value';
 import { RecordCreatedAtValue } from '@colanode/ui/components/records/values/record-created-at-value';
@@ -14,6 +15,7 @@ import { RecordTextValue } from '@colanode/ui/components/records/values/record-t
 import { RecordUpdatedAtValue } from '@colanode/ui/components/records/values/record-updated-at-value';
 import { RecordUpdatedByValue } from '@colanode/ui/components/records/values/record-updated-by-value';
 import { RecordUrlValue } from '@colanode/ui/components/records/values/record-url-value';
+import { useRecord } from '@colanode/ui/contexts/record';
 
 interface RecordFieldValueProps {
   field: FieldAttributes;
@@ -24,7 +26,23 @@ interface RecordFieldValueProps {
   wrap?: boolean;
 }
 
-export const RecordFieldValue = ({
+export const RecordFieldValue = (props: RecordFieldValueProps) => {
+  const record = useRecord();
+  const { original } = readFieldCell(record.fields, props.field);
+  if (original === null) return <RecordTypedValue {...props} />;
+  return (
+    <RecordOriginalValue
+      field={props.field}
+      original={original}
+      readOnly={props.readOnly}
+      wrap={props.wrap || props.multiline}
+    >
+      <RecordTypedValue {...props} />
+    </RecordOriginalValue>
+  );
+};
+
+const RecordTypedValue = ({
   field,
   readOnly,
   multiline,

@@ -7,6 +7,7 @@ import { documentUpdatesMergeHandler } from '@colanode/server/jobs/document-upda
 import { emailPasswordResetSendHandler } from '@colanode/server/jobs/email-password-reset-sent';
 import { emailVerifySendHandler } from '@colanode/server/jobs/email-verify-send';
 import { emailWorkspaceInvitationSendHandler } from '@colanode/server/jobs/email-workspace-invitation-send';
+import { fieldChangeHandler } from '@colanode/server/jobs/field-change';
 import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
 import { nodeUpdatesMergeHandler } from '@colanode/server/jobs/node-updates-merge';
 import { notionMigrationHandler } from '@colanode/server/jobs/notion-migration';
@@ -28,6 +29,7 @@ type JobHandlerMap = {
 };
 
 export const jobHandlerMap: JobHandlerMap = {
+  'field.change': fieldChangeHandler,
   'notion.migration': notionMigrationHandler,
   'notion.page.scan': notionPageScanHandler,
   'notion.sync': notionSyncHandler,

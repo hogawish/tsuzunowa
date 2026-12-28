@@ -61,9 +61,13 @@ export * from './types/node-catch-up';
 export * from './types/database-ahead';
 export * from './types/node-ahead';
 export * from './types/file-ahead';
+export * from './types/field-change';
 export * from './types/node-archive';
 export * from './lib/agent-input';
+export * from './lib/cell-text';
 export * from './lib/column-widths';
+export * from './lib/field-conversion';
+export * from './lib/field-conversion-views';
 export * from './lib/agent-blocks';
 export * from './lib/agent-database';
 
