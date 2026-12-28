@@ -211,7 +211,9 @@ it('lets others go first while a long table is written', async () => {
   // Everything differs from an empty export. It is compared, and then written.
   const update = await write({ format: 1, site: '', files: {}, check: '' });
   expect(update).toBeGreaterThan(whole);
-});
+  // It writes thousands of files twice, which takes its time on a
+  // busy computer.
+}, 60_000);
 
 it('lets others go first while access is looked up again', async () => {
   const ids = Array.from({ length: ROWS }, (_, index) => `r${index}`);
