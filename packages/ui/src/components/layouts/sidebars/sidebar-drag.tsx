@@ -1,7 +1,12 @@
 import { type DragEvent, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
-import type { LocalNode } from '@colanode/client/types';
+import type {
+  LocalDatabaseNode,
+  LocalFolderNode,
+  LocalNode,
+  LocalPageNode,
+} from '@colanode/client/types';
 import { extractNodeRole } from '@colanode/core';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -33,8 +38,10 @@ export type SidebarPlace = {
   after: string | null;
 };
 
-const canChangeParent = (node: LocalNode) =>
-  node.type === 'page' || node.type === 'database';
+const canChangeParent = (
+  node: LocalNode
+): node is LocalPageNode | LocalDatabaseNode | LocalFolderNode =>
+  node.type === 'page' || node.type === 'database' || node.type === 'folder';
 
 /** Puts items where they are dropped, and knows why some cannot go there. */
 export const useSidebarMove = () => {
@@ -51,7 +58,7 @@ export const useSidebarMove = () => {
         ? null
         : 'Only people who manage this Space can change the order.';
     if (!canChangeParent(node))
-      return 'Only pages and databases can be moved to another place.';
+      return 'Only pages, databases and folders can be moved to another place.';
     if ('publicationId' in node && node.publicationId)
       return 'This item comes from a publication, so it stays where it is.';
     const parent = collections.nodes.get(parentId);
@@ -97,7 +104,7 @@ export const useSidebarMove = () => {
     const problem = findProblem(node, parentId);
     if (problem) throw new Error(problem);
     if (node.parentId === parentId) return reorder(node, after);
-    if (node.type === 'page' || node.type === 'database')
+    if (canChangeParent(node))
       await reviewMove({ node, parentId, after, offersReference: true });
   };
 

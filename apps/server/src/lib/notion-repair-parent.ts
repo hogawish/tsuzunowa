@@ -44,7 +44,7 @@ export async function listMoveDestinations(
       const source = await readRepairNode(ctx, nodeId);
       const target = await readRepairNode(ctx, parentId);
       if (
-        (source.node.type !== 'page' && source.node.type !== 'database') ||
+        !['page', 'database', 'folder'].includes(source.node.type) ||
         !['space', 'page', 'folder'].includes(target.node.type) ||
         !hasConsistentPath(source.tree) ||
         !hasConsistentPath(target.tree) ||

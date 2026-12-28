@@ -1,15 +1,15 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight, Folder } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
-import type { LocalDatabaseNode, LocalPageNode } from '@colanode/client/types';
 import {
   extractNodeRole,
   type SpaceMoveInput,
   type SpaceMoveShares,
 } from '@colanode/core';
+import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { NodeMoveReview } from '@colanode/ui/components/nodes/node-move-review';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -25,13 +25,14 @@ import {
   initialShares,
   previewMove,
   type NodeMovePreview,
+  type NodeMoveRequest,
 } from '@colanode/ui/lib/move-node';
 
 export const NodeMoveDialog = ({
   node,
   onClose,
 }: {
-  node: LocalPageNode | LocalDatabaseNode;
+  node: NodeMoveRequest['node'];
   onClose: () => void;
 }) => {
   const { userId, groupRoles, collections } = useWorkspace();
@@ -254,7 +255,11 @@ export const NodeMoveDialog = ({
                         ])
                       }
                     >
-                      <Folder className="size-4 shrink-0" />
+                      <Avatar
+                        id={item.id}
+                        name={item.name}
+                        className="size-4 shrink-0"
+                      />
                       <span className="flex-1 truncate">
                         {item.name || 'Untitled'}
                       </span>
