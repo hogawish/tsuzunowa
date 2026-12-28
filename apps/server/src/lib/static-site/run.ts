@@ -1,8 +1,9 @@
 import { once } from 'node:events';
-import type { Writable } from 'node:stream';
+import { Readable, type Writable } from 'node:stream';
 
 import type { StaticSiteProgress, StaticSiteSummary } from '@colanode/core';
 import { redis } from '@colanode/server/data/redis';
+import { readAvatar } from '@colanode/server/lib/avatars';
 import { createLogger } from '@colanode/server/lib/logger';
 import type { SiteReader } from '@colanode/server/lib/static-site/access';
 import {
@@ -17,7 +18,6 @@ import {
   ZipOutputError,
 } from '@colanode/server/lib/static-site/write-site';
 import { ZipWriter } from '@colanode/server/lib/static-site/zip-writer';
-import { storage } from '@colanode/server/lib/storage';
 import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
 
 const logger = createLogger('server:static-site');
@@ -243,7 +243,10 @@ export const startRun = (request: SiteRequest, gone?: AbortSignal) => {
       });
       await writeSite(site, zip, {
         openFile: readStoredFile,
-        openIcon: (id) => storage.download(`avatars/${id}.jpeg`),
+        openIcon: async (id) => {
+          const { data, type } = await readAvatar(id);
+          return { stream: Readable.from([data]), type };
+        },
         signal,
         onProgress: (change) => void report({ ...change, state: 'writing' }),
       });

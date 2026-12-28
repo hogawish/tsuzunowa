@@ -17,8 +17,7 @@ Emoji icons and the named text/background palette are supported. An icon that is
 an image in the export ZIP is uploaded and becomes the icon of the Container, as
 long as it is a JPEG, PNG or WebP image of at most 10 MB, the same as for the
 icon of a page. An image with the same bytes is uploaded once, however many
-Callouts show it. The server scales it down and keeps it as a JPEG, so its
-transparent parts turn black.
+Callouts show it. The server scales it down and keeps its transparent parts.
 
 Every other icon is omitted with `callout-icon` and the content is kept: an
 image that the ZIP does not hold, one of another type or size, an address on

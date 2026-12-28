@@ -312,7 +312,9 @@ blockquote[data-type='container'][data-icon-image]::before {
   width: 1.25rem;
   height: 1.25rem;
   border-radius: 0.25rem;
-  background: var(--muted) var(--container-icon, none) center / cover no-repeat;
+  /* The gray holds the place only until the image is here: it would show
+     through the transparent parts. */
+  background: var(--container-icon, var(--muted)) center / cover no-repeat;
   print-color-adjust: exact;
   pointer-events: none;
 }

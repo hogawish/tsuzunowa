@@ -1157,9 +1157,9 @@ describe('the image icon of a container', () => {
 
   it('is uploaded again and gets the ID of the other workspace', async () => {
     const { source, image, root } = make();
-    source.icons.set(image, strToU8('\u0089PNG picture'));
+    source.icons.set(image, strToU8('\u0089PNG picture', true));
     const { bytes } = await source.export(root);
-    expect(manifestOf(bytes).icons).toHaveLength(1);
+    expect(manifestOf(bytes).icons).toMatchObject([{ mimeType: 'image/png' }]);
     const target = emptyWorkspace([]);
     await importInto(target, bytes);
     const icon = iconOf(target, nodeNamed(target, 'Pictured')[0]);

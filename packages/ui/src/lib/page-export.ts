@@ -63,9 +63,11 @@ const safeLink = (value: string) => {
 };
 const blobImageData = async (blob: Blob, mimeType = '') => {
   // Some storage download responses omit Content-Type, including cached blob
-  // URLs. Recognize actual image signatures rather than trusting a filename or
+  // URLs, and a browser types an image it kept by the name of the file.
+  // Recognize actual image signatures rather than trusting a filename or
   // treating an arbitrary untyped response as an image.
-  if (!blob.type || blob.type === 'application/octet-stream') {
+  const untyped = !blob.type || blob.type === 'application/octet-stream';
+  if (untyped || blob.type.startsWith('image/')) {
     const head = await new Promise<Uint8Array>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () =>
@@ -92,7 +94,7 @@ const blobImageData = async (blob: Blob, mimeType = '') => {
       type = 'image/avif';
     else if (text(0, 2) === 'BM') type = 'image/bmp';
     // The server does not name every kind of picture. The page knows the rest.
-    else if (mimeType.startsWith('image/')) type = mimeType;
+    else if (untyped && mimeType.startsWith('image/')) type = mimeType;
     if (type) blob = new Blob([blob], { type });
   }
   if (!blob.type.startsWith('image/'))

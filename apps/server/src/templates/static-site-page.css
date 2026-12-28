@@ -414,6 +414,9 @@ input[type='checkbox']:disabled:checked::before {
   margin-top: 0.375rem;
   padding: 0;
   border-radius: 0.25rem;
+}
+
+.container-icon-image:empty {
   background: var(--accent);
 }
 

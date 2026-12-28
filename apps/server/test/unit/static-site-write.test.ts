@@ -364,7 +364,10 @@ const write = async (given?: Site) => {
     openIcon: async (id) => {
       openedIcons.push(id);
       if (id !== ICON) throw new Error('No such icon');
-      return { stream: Readable.from([Buffer.from('icon bytes')]) };
+      return {
+        stream: Readable.from([Buffer.from('icon bytes')]),
+        type: 'image/png',
+      };
     },
   });
   return Buffer.concat(chunks);
@@ -578,7 +581,7 @@ it('writes an uploaded container icon once and keeps the place of a lost one', a
   else bodies.delete('child');
   expect(openedIcons).toEqual([ICON, LOST_ICON]);
   const icons = [...written.keys()].filter((name) => name.includes('-icon'));
-  expect(icons).toHaveLength(1);
+  expect(icons).toEqual([expect.stringMatching(/-icon\.png$/)]);
   expect(written.get(icons[0]!)!.toString()).toBe('icon bytes');
   const html = written.get('pages/1.html')!.toString('utf8');
   expect(html.split('../' + icons[0]).length - 1).toBe(2);

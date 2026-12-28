@@ -760,8 +760,9 @@ it('holds the image in an exported page and survives one that is lost', async ()
         'text/html'
       )
       .querySelector('blockquote')!;
-  const png = new Blob([new Uint8Array([137, 80, 78, 71])], {
-    type: 'image/png',
+  // A browser types a kept image by its name, which always ends in .jpeg.
+  const png = new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], {
+    type: 'image/jpeg',
   });
   const box = await read(async () => png);
   expect(box.querySelector('img')!.src).toMatch(/^data:image\/png/);

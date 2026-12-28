@@ -495,7 +495,7 @@ type WriteOptions = {
     file: NonNullable<SiteFile['stored']>
   ) => Promise<{ stream: Readable }>;
   /** Reads an uploaded icon, which is no file of a page. */
-  openIcon: (id: string) => Promise<{ stream: Readable }>;
+  openIcon: (id: string) => Promise<{ stream: Readable; type: string }>;
   loadBodies?: typeof readBodies;
   onProgress?: (progress: SiteProgress) => void;
   signal?: AbortSignal;
@@ -563,10 +563,11 @@ export const writeSite = async (
   const icons = new Map<string, string | null>();
   const addIcon = async (id: string) => {
     if (icons.has(id)) return;
-    const path = `files/${createSiteKey(site.rootId, id)}-icon.jpeg`;
     icons.set(id, null);
     try {
-      const { stream } = await openIcon(id);
+      const { stream, type } = await openIcon(id);
+      const extension = type === 'image/png' ? 'png' : 'jpeg';
+      const path = `files/${createSiteKey(site.rootId, id)}-icon.${extension}`;
       const { error } = await zip.addStream(path, stream, 0);
       if (error) throw new UnreadableFileError(error);
       icons.set(id, path);
