@@ -13,7 +13,8 @@ import { database } from '@colanode/server/data/database';
 import { storage } from '@colanode/server/lib/storage';
 
 import { buildTestApp } from '../helpers/app';
-import { setupSite, type SiteFixture, unpack } from '../helpers/static-site';
+import { setupSite, type SiteFixture } from '../helpers/static-site';
+import { unpack } from '../helpers/zip';
 
 // Each test exports many times.
 vi.setConfig({ testTimeout: 30_000 });

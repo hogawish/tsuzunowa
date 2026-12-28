@@ -63,7 +63,7 @@ The default is 400 days, and the minimum is 31.
 Workspace owners cannot open every space, and that is intended. When a space
 needs them, for example because its only administrator has left, an owner can
 make themselves its administrator: **Access review**, **Spaces and pages**, **Who
-can open it**, **Become an administrator**. The name of the space stays hidden
+can open it**, **Become a Space admin**. The name of the space stays hidden
 until then. A reason is required. Nobody is notified.
 
 Only an owner who signed in on a device can do this. Workspace administrators,
@@ -82,6 +82,14 @@ Collaborators, together with what happened to that person's access afterwards.
 
 An owner who adds themselves to a group that can open the space is not asked for
 a reason. The change to the group is recorded like any other.
+
+## Role names in the CSV files
+
+The columns "Workspace role", "Access", "Before" and "After" hold the values
+that the API and CSV imports use, such as `collaborator`. The columns at the end
+whose title has "(name)" hold the [names shown in the app](sharing-and-space-views.md#roles),
+such as Member for a workspace and Contributor for a space. New columns are
+added at the end, so that the position of the others stays the same.
 
 ## How current access is decided
 

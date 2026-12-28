@@ -46,6 +46,12 @@ const People = ({
   );
 };
 
+const noteShared = (people: SpaceMoveAudience['loses'] = []) =>
+  people.map((person) => ({
+    ...person,
+    note: person.keepsShared ? 'keeps the pages shared with them' : undefined,
+  }));
+
 const Audience = ({ audience }: { audience: SpaceMoveAudience }) => (
   <div aria-live="polite" className="space-y-3">
     <People
@@ -55,12 +61,7 @@ const Audience = ({ audience }: { audience: SpaceMoveAudience }) => (
     />
     <People
       title="Will no longer see it"
-      people={audience.loses.map((person) => ({
-        ...person,
-        note: person.keepsShared
-          ? 'keeps the pages shared with them'
-          : undefined,
-      }))}
+      people={noteShared(audience.loses)}
       empty="Nobody."
     />
     <People
@@ -69,6 +70,14 @@ const Audience = ({ audience }: { audience: SpaceMoveAudience }) => (
         ...person,
         note: `${person.from} → ${person.to}`,
       }))}
+    />
+    <People
+      title="Will see more of what is inside"
+      people={noteShared(audience.moreInside)}
+    />
+    <People
+      title="Will see less of what is inside"
+      people={noteShared(audience.lessInside)}
     />
   </div>
 );

@@ -170,10 +170,15 @@ export const startServer = async (
     };
   }
 
-  /** Whether it is waiting for the database, a disk or a storage. */
+  /**
+   * Whether it is waiting for the database, a disk or a storage. Closing a file
+   * goes by a name of its own, and can take long when the machine is busy.
+   */
   const isBusy = () =>
     underWay > 0 ||
-    process.getActiveResourcesInfo().some((name) => name.startsWith('FSReq')) ||
+    process
+      .getActiveResourcesInfo()
+      .some((name) => name.startsWith('FSReq') || name === 'CloseReq') ||
     [...pools.keys()].some(
       (pool) =>
         pool.options.connectionString === url.toString() &&

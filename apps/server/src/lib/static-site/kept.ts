@@ -112,12 +112,18 @@ const listContents = (site: Site): SiteContents => {
   const parents: Record<string, string> = Object.fromEntries(
     files.map(({ id, parentId }) => [id, parentId])
   );
-  for (const { tree } of site.entries.values())
+  const trees = [
+    ...[...site.entries.values()].map(({ tree }) => tree),
+    ...site.rollupTrees.values(),
+  ];
+  for (const tree of trees)
     tree.forEach(({ id }, index) => {
       if (index) parents[id] = tree[index - 1]!.id;
     });
   return {
-    ids: [...site.entries.keys()],
+    // A result tells of the rows it was worked out from, also of those that are
+    // not in the archive themselves.
+    ids: [...new Set([...site.entries.keys(), ...site.rollupTrees.keys()])],
     fileIds: files.map(({ id }) => id),
     parents,
   };

@@ -6,6 +6,7 @@ import {
   TextStorageLimits,
 } from '@colanode/client/lib/browser-storage';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { saveRecordResults } from '@colanode/client/lib/record-results';
 import { filesOnOpenCursorKey } from '@colanode/client/services/workspaces/file-ahead-service';
 import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -30,6 +31,8 @@ import {
   SyncNodeArchivesInput,
   SyncRecordActivityData,
   SyncDocumentUpdateData,
+  SyncRecordResultsData,
+  SyncRecordResultsInput,
 } from '@colanode/core';
 
 interface RootSynchronizers {
@@ -43,6 +46,7 @@ interface RootSynchronizers {
   documentUpdates?: Synchronizer<SyncDocumentUpdatesInput>;
   recordActivity?: Synchronizer<SyncRecordActivityInput>;
   nodeArchives?: Synchronizer<SyncNodeArchivesInput>;
+  recordResults: Synchronizer<SyncRecordResultsInput>;
 }
 
 type SyncHandlers = {
@@ -63,6 +67,7 @@ type OpenDocument = {
 };
 
 const debug = createDebugger('desktop:service:sync');
+const RESULTS_PER_WRITE = 200;
 
 export class SyncService {
   private readonly workspace: WorkspaceService;
@@ -128,6 +133,7 @@ export class SyncService {
       event.accountId === this.workspace.accountId
     ) {
       void this.workspace.nodes.restoreMissedDeletions();
+      this.readRootsAhead();
     }
     if (
       event.type === 'account.connection.opened' &&
@@ -141,6 +147,10 @@ export class SyncService {
       event.type === 'collaboration.created' &&
       event.workspace.userId === this.workspace.userId
     ) {
+      // The access can be new or changed. While the space is still on its way
+      // here, the stream would only tell at the end.
+      if (!this.rootSynchronizers.get(event.nodeId)?.nodeUpdates.caughtUp)
+        this.workspace.rootAhead?.fetch(event.nodeId);
       this.initRootSynchronizers(event.nodeId, true);
     } else if (
       event.type === 'server.updated' &&
@@ -235,6 +245,12 @@ export class SyncService {
     });
   }
 
+  /** Spaces whose first read is not known to be complete. */
+  private readRootsAhead() {
+    for (const [rootId, { initialComplete }] of this.rootSynchronizers)
+      if (!initialComplete) this.workspace.rootAhead?.fetch(rootId);
+  }
+
   public isReadingFirst(rootId: string) {
     return (
       this.rootSynchronizers.get(rootId)?.nodeUpdates.readingFirst === true
@@ -268,6 +284,7 @@ export class SyncService {
     this.destroyed = true;
     this.workspace.databaseAhead?.invalidate();
     this.workspace.nodeAhead?.invalidate();
+    void this.workspace.rootAhead?.invalidate();
     this.workspace.fileAhead?.invalidate();
     this.stopPriorityWatch();
     eventBus.unsubscribe(this.eventSubscriptionId);
@@ -322,7 +339,16 @@ export class SyncService {
               // checkpoint alone proves neither completion nor incompleteness.
               await metadata.set('sync.root.initial', key, true);
               owner.initialComplete = true;
+            } else {
+              const initial = await metadata.get('sync.root.initial', key);
+              if (initial?.value === 'true') owner.initialComplete = true;
+              // Closed halfway through the first read. A page that is opened
+              // before the read gets to it is still asked for by itself.
+              else if (initial?.value === 'false')
+                owner.nodeUpdates.continueFirstRead();
             }
+            if (!opening.fresh && !owner.initialComplete)
+              this.workspace.rootAhead?.fetch(rootId);
           } else if (caughtUp && !owner.initialComplete) {
             await metadata.set('sync.root.initial', key, true);
             owner.initialComplete = true;
@@ -398,6 +424,7 @@ export class SyncService {
     rootSynchronizers.documentUpdates?.destroy();
     rootSynchronizers.recordActivity?.destroy();
     rootSynchronizers.nodeArchives?.destroy();
+    rootSynchronizers.recordResults.destroy();
   }
 
   private async initRootSynchronizers(
@@ -475,6 +502,22 @@ export class SyncService {
             (data) => this.workspace.archives.syncServerArchive(data)
           )
         : undefined,
+      recordResults: new Synchronizer<SyncRecordResultsInput>(
+        this.workspace,
+        { type: 'record.results', rootId },
+        `${rootId}.record.results`,
+        (item) => this.applyRecordResults([item])
+      ),
+    };
+    // New settings give every row of a database a new result.
+    rootSynchronizers.recordResults.applyBatchSize = RESULTS_PER_WRITE;
+    rootSynchronizers.recordResults.onApplyBatch = async (
+      items,
+      canContinue
+    ) => {
+      if (!canContinue()) return 0;
+      await this.applyRecordResults(items);
+      return items.length;
     };
 
     rootSynchronizers.nodeTombstones.onApplyBatch = (items, canContinue) =>
@@ -521,6 +564,7 @@ export class SyncService {
       rootSynchronizers.documentUpdates?.init(),
       rootSynchronizers.recordActivity?.init(),
       rootSynchronizers.nodeArchives?.init(),
+      rootSynchronizers.recordResults.init(),
     ]);
   }
 
@@ -555,6 +599,19 @@ export class SyncService {
       rootId + '.record.activity',
       (data) => this.applyRecordActivity(data)
     );
+  }
+
+  private async applyRecordResults(items: SyncRecordResultsData[]) {
+    await saveRecordResults(this.workspace.database, items);
+    eventBus.publish({
+      type: 'record.results.updated',
+      workspace: {
+        workspaceId: this.workspace.workspaceId,
+        userId: this.workspace.userId,
+        accountId: this.workspace.accountId,
+      },
+      rootId: items[0]!.rootId,
+    });
   }
 
   private async applyRecordActivity(data: SyncRecordActivityData) {
@@ -870,6 +927,7 @@ export class SyncService {
     this.workspace.databaseAhead?.invalidate(rootId);
     this.workspace.nodeAhead?.invalidate(rootId);
     this.workspace.fileAhead?.invalidate(rootId);
+    const rootAhead = this.workspace.rootAhead?.invalidate(rootId);
     const synchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     if (this.activeRootId === rootId) this.prioritizeRoot(undefined);
@@ -885,6 +943,7 @@ export class SyncService {
     }
     await Promise.all([
       clearFlag,
+      rootAhead,
       // The entry also says whether its first read is complete.
       ...Object.values(synchronizers ?? {}).map((synchronizer) =>
         typeof synchronizer === 'object' ? synchronizer.delete() : undefined
@@ -898,6 +957,7 @@ export class SyncService {
     this.workspace.databaseAhead?.invalidate(rootId);
     this.workspace.nodeAhead?.invalidate(rootId);
     this.workspace.fileAhead?.invalidate(rootId);
+    void this.workspace.rootAhead?.invalidate(rootId);
     const rootSynchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     void this.recordRootSync(rootId);

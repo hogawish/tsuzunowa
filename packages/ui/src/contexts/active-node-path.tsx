@@ -40,8 +40,8 @@ export const ActiveNodePathProvider = ({ children }: PropsWithChildren) => {
 };
 
 /**
- * Tells the sidebar where the open page sits. The sidebar lists nothing
- * inside a database or a folder, so either one stands for what it holds.
+ * Tells the sidebar where the open page sits. The sidebar does not list the
+ * rows of a database or the files of a folder, so these stand for them.
  */
 export const usePublishNodePath = (
   breadcrumb: readonly LocalNode[],
@@ -49,7 +49,9 @@ export const usePublishNodePath = (
 ) => {
   const publish = useContext(PublishNodePathContext);
   const end = breadcrumb.findIndex(
-    ({ type }) => type === 'database' || type === 'folder'
+    ({ type }, index) =>
+      type === 'database' ||
+      (type === 'folder' && breadcrumb[index + 1]?.type === 'file')
   );
   const key = (end < 0 ? breadcrumb : breadcrumb.slice(0, end + 1))
     .map(({ id }) => id)

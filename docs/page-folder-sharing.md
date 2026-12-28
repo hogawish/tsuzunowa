@@ -37,3 +37,13 @@ The backend uses migration `00059`: two per-grant booleans defaulting to false
 and short-lived scope reviews. Reviews retain token and structural digests,
 actor and grant identifiers and expiry, not page text or names. Successful ON
 consumes the review; periodic cleanup removes expired reviews.
+
+## Moving a folder
+
+A space administrator can move a folder with **Move to…** or by dragging it in
+the sidebar: to the top of a space, below a page, or into another folder. Its
+contents move with it. The place it is moved to decides who can see it; access
+that came from the old place does not follow. The review counts what people can
+read inside the folder: pages, databases, files and pages in folders below it. A
+person who keeps part of it is listed under **Will see more/less of what is
+inside**.

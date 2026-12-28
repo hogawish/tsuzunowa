@@ -90,7 +90,7 @@ it('says how many spaces would have no other active admin and still suspends', a
   fireEvent.click(screen.getByLabelText('Suspend Aki'));
   await screen.findByText('Suspend Aki?');
   expect(screen.getByRole('alert').textContent).toContain(
-    'No one else is an active admin of 2 spaces'
+    'No one else is an active Space admin of 2 spaces'
   );
   fireEvent.click(screen.getByRole('button', { name: 'Suspend' }));
   await screen.findByText('Aki is suspended.');

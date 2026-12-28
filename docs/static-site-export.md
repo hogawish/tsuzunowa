@@ -55,6 +55,15 @@ views of a database before handing the archive to somebody.
 
 A related row that is not included is only counted ("1 not included").
 
+A rollup column shows the results that the server has saved, also when the rows
+behind them are not in the archive. Its heading says how it is calculated, such
+as "Sum of Hours in Tasks". **That names the relation and the number column,
+even if no view shows them.** A result that a change has made out of date is
+written as "Calculating", without the old number, and a view that filters or
+sorts by one says that rows may be missing or in another place. If the person who exports may
+not read the related database, the column says "Not available". A filter or a
+sort by a rollup works as it does for that person in the app.
+
 "Also add a table with all rows and columns" lifts this for the whole export.
 It is off unless chosen.
 
@@ -145,9 +154,9 @@ connection, prepare it on the server first.
 - They belong to the person or the key that asked for them. Nobody else can
   fetch them, and a person does not see those of their keys.
 - **Access is checked for every page, database and row in the archive each time
-  it is fetched.** If one of them was moved out of reach or closed to the reader,
-  the archive is not handed out any more. If something was only deleted since
-  then, what was above it decides.
+  it is fetched**, and for every database that its rollups read. If one of them
+  was moved out of reach or closed to the reader, the archive is not handed out
+  any more. If something was only deleted since then, what was above it decides.
 - An export is refused before it starts when the disk is running low, and before
   the archive is written when the pages and attachments found would not fit. A
   tenth of the disk, or twice the largest attachment, stays free.

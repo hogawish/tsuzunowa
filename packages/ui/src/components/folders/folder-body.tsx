@@ -10,8 +10,10 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 
 import { LocalFolderNode, FolderLayoutType } from '@colanode/client/types';
-import { NodeRole } from '@colanode/core';
+import { hasNodeRole, NodeRole } from '@colanode/core';
+import { FolderAddMenu } from '@colanode/ui/components/folders/folder-add-menu';
 import { FolderFiles } from '@colanode/ui/components/folders/folder-files';
+import { FolderItems } from '@colanode/ui/components/folders/folder-items';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   DropdownMenu,
@@ -62,7 +64,7 @@ interface FolderBodyProps {
   role: NodeRole;
 }
 
-export const FolderBody = ({ folder }: FolderBodyProps) => {
+export const FolderBody = ({ folder, role }: FolderBodyProps) => {
   const workspace = useWorkspace();
 
   const [layout, setLayout] = useState<FolderLayoutType>('grid');
@@ -106,6 +108,7 @@ export const FolderBody = ({ folder }: FolderBodyProps) => {
             <Button type="button" variant="outline" onClick={handleUploadClick}>
               <Upload className="mr-2 size-4" /> Upload
             </Button>
+            {hasNodeRole(role, 'editor') && <FolderAddMenu folder={folder} />}
           </div>
           <div className="flex flex-row gap-2">
             <Button type="button" variant="outline" size="icon" disabled>
@@ -138,6 +141,7 @@ export const FolderBody = ({ folder }: FolderBodyProps) => {
             </DropdownMenu>
           </div>
         </div>
+        <FolderItems key={folder.id} folder={folder} />
         <FolderFiles id={folder.id} name="Folder" layout={layout} />
       </div>
     </Dropzone>

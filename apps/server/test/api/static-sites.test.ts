@@ -12,7 +12,8 @@ import * as access from '@colanode/server/lib/static-site/access';
 import { sweepKeptSites } from '@colanode/server/lib/static-site/kept';
 
 import { buildTestApp } from '../helpers/app';
-import { setupSite, type SiteFixture, textOf } from '../helpers/static-site';
+import { setupSite, type SiteFixture } from '../helpers/static-site';
+import { textOf } from '../helpers/zip';
 
 const disk = vi.hoisted(() => ({ free: 0.9 }));
 vi.mock('node:fs/promises', async (load) => ({

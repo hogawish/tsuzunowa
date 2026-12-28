@@ -11,10 +11,10 @@ export const SpaceAdminWarning = ({
 }) =>
   count > 0 ? (
     <p role="alert" className="text-destructive">
-      No one else is an active admin of{' '}
+      No one else is an active Space admin of{' '}
       {count === 1 ? '1 space' : `${count} spaces`} they manage.{' '}
-      {count === 1 ? 'It has' : 'They have'} no active admin until {until}. To
-      avoid this, have them add another admin there first.
+      {count === 1 ? 'It has' : 'They have'} no active Space admin until {until}
+      . To avoid this, have them add another Space admin there first.
     </p>
   ) : null;
 
@@ -33,7 +33,7 @@ export const MemberSpaceAdminWarning = ({
   if (access.isError)
     return (
       <p role="alert" className="text-destructive">
-        Could not check which spaces they are the only admin of.
+        Could not check which spaces they are the only Space admin of.
       </p>
     );
   if (!access.data)

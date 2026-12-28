@@ -1,4 +1,4 @@
-import { getBlockIndent, getToggleHeadingLevel, type Block, type BlockLeaf, type PageExportSnapshot } from '@colanode/core';
+import { getBlockIndent, getToggleHeadingLevel, readRollupAnswer, type Block, type BlockLeaf, type PageExportSnapshot } from '@colanode/core';
 
 type Json = Record<string, unknown>;
 type Result = {
@@ -458,7 +458,10 @@ export const transferToNotion = async (options: {
         if (record.kind !== 'record') continue;
         const properties: Json = { Name: { title: richText(record.name) } };
         for (const field of fields) {
-          const value = record.values?.[field.id]?.value;
+          const value =
+            field.type === 'rollup'
+              ? readRollupAnswer(record.rollups?.[field.id])
+              : record.values?.[field.id]?.value;
           const label = (value: unknown) =>
             (field.type === 'select' || field.type === 'multi_select') &&
             typeof value === 'string'

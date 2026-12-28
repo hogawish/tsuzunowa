@@ -235,6 +235,7 @@ const createRenderer = (site: Site) => {
       initialViewId: viewId,
       nameField: found.nameField,
       records: found.records,
+      rollupNotes: found.rollupNotes,
       references,
     };
     return { [Symbol.iterator]: () => renderDatabase(input) };
@@ -318,12 +319,14 @@ const createRenderer = (site: Site) => {
   const renderFields = (entry: SiteEntry): string => {
     let fields: FieldAttributes[] = [];
     let record;
+    let notes: ReadonlyMap<string, string> | undefined;
     if (site.rootRecord && entry.id === site.rootId)
-      ({ fields, record } = site.rootRecord);
+      ({ fields, record, rollupNotes: notes } = site.rootRecord);
     else {
       const found = site.databases.get(entry.parentId ?? '');
       const shown = found?.selected.records.get(entry.id);
       record = found?.records.get(entry.id);
+      notes = found?.rollupNotes;
       fields = Object.values(found?.fields ?? {})
         .filter(({ id }) => shown?.has(id))
         .sort((a, b) => compareString(a.index, b.index));
@@ -335,7 +338,7 @@ const createRenderer = (site: Site) => {
         { class: 'fields' },
         ...fields.map(
           (field) =>
-            tag('dt', {}, escapeHtml(field.name)) +
+            tag('dt', { title: notes?.get(field.id) }, escapeHtml(field.name)) +
             tag(
               'dd',
               {},

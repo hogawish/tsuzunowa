@@ -6,6 +6,7 @@ import type {
   FileSubtype,
   RecordNode,
   RichTextContent,
+  RollupResults,
   PageExportSnapshot,
   PageShareSubject,
   PageShareFolderPreview,
@@ -27,6 +28,8 @@ export type SharedDatabase = {
   database: DatabaseNode;
   nodes: (DatabaseViewNode | RecordNode | FileNode)[];
   initialViewId?: string;
+  /** Left out by a server that does not work rollups out. */
+  rollups?: RollupResults;
 };
 export type SharedFile = NamedItem & {
   mimeType?: string;

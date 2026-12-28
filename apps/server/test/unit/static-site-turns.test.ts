@@ -175,6 +175,7 @@ it('lets others go first while a long table is written', async () => {
           nameField: 'Name',
           views,
           records: new Map(records.map((record) => [record.id, record])),
+          rollupNotes: new Map(),
           selected,
         },
       ],

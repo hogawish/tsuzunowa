@@ -86,9 +86,10 @@ export const WorkspaceUserReturnDialog = ({
           </label>
           {orphaned > 0 && !restore && (
             <p role="alert" className="text-destructive">
-              They are the only admin of {count(orphaned, 'space', 'spaces')}.
-              Starting fresh leaves{' '}
-              {orphaned === 1 ? 'that space' : 'those spaces'} without an admin.
+              They are the only Space admin of{' '}
+              {count(orphaned, 'space', 'spaces')}. Starting fresh leaves{' '}
+              {orphaned === 1 ? 'that space' : 'those spaces'} without a Space
+              admin.
             </p>
           )}
         </fieldset>

@@ -175,7 +175,9 @@ it('marks members when inviting to the Workspace', async () => {
   });
   render(<Field target={{ type: 'workspace' }} />);
   await user.type(input(), 'mi');
-  expect(await option('Mio')).toHaveTextContent('Already a member · Guest');
+  expect(await option('Mio')).toHaveTextContent(
+    'Already in this workspace · Guest'
+  );
   await user.keyboard('{Enter}');
   expect(onChange).toHaveBeenLastCalledWith(['mia@example.com']);
   expect(screen.queryByRole('note')).toBeNull();
