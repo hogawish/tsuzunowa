@@ -9,6 +9,10 @@ import {
   type AccessReason,
   type AccessState,
   accessChangeKinds,
+  getItemRoleName,
+  getRecordedRoleName,
+  getSpaceRoleName,
+  getWorkspaceRoleName,
 } from '@colanode/core';
 import { BecomeSpaceAdmin } from '@colanode/ui/components/accounts/become-space-admin';
 import { Badge } from '@colanode/ui/components/ui/badge';
@@ -78,17 +82,17 @@ const ItemName = ({ item }: { item: AccessItem }) => (
   </span>
 );
 
-const reasonText = (reason: AccessReason) => {
+const reasonText = (reason: AccessReason, itemType: string) => {
   switch (reason.via) {
     case 'direct':
-      return `Added directly as ${reason.role}`;
+      return `Added directly as ${getItemRoleName(itemType, reason.role)}`;
     case 'group':
-      return `Group “${reason.groupName}” as ${reason.role}`;
+      return `Group “${reason.groupName}” as ${getSpaceRoleName(reason.role)}`;
     case 'share':
       return [
         `Page share of “${reason.page.name ?? reason.page.id}”`,
         reason.groupName && `to group “${reason.groupName}”`,
-        `as ${reason.role}`,
+        `as ${getSpaceRoleName(reason.role)}`,
         reason.includesFolders && '(including pages in folders)',
       ]
         .filter(Boolean)
@@ -98,11 +102,17 @@ const reasonText = (reason: AccessReason) => {
   }
 };
 
-const Reasons = ({ reasons }: { reasons: AccessReason[] }) => (
+const Reasons = ({
+  item,
+  reasons,
+}: {
+  item: AccessItem;
+  reasons: AccessReason[];
+}) => (
   <ul>
     {reasons.map((reason, index) => (
       <li key={index} className="whitespace-normal">
-        {reasonText(reason)}
+        {reasonText(reason, item.type)}
       </li>
     ))}
   </ul>
@@ -224,8 +234,8 @@ const GrantTable = ({ items }: { items: AccessGrant[] }) => (
       key: grant.item.id,
       cells: [
         <ItemName item={grant.item} />,
-        grant.role,
-        <Reasons reasons={grant.reasons} />,
+        getItemRoleName(grant.item.type, grant.role),
+        <Reasons item={grant.item} reasons={grant.reasons} />,
       ],
     }))}
   />
@@ -262,7 +272,8 @@ const People = ({ scope }: { scope: Scope }) => {
             <div>
               <h4 className="font-semibold">{report.person.name}</h4>
               <p className={muted}>
-                {report.person.email} · {report.person.role} · Last active{' '}
+                {report.person.email} ·{' '}
+                {getWorkspaceRoleName(report.person.role)} · Last active{' '}
                 {date(report.person.lastActiveAt, 'unknown')}
               </p>
             </div>
@@ -317,10 +328,10 @@ const People = ({ scope }: { scope: Scope }) => {
                   </p>
                 </>,
                 person.suspended
-                  ? `${person.role} (suspended)`
+                  ? `${getWorkspaceRoleName(person.role)} (suspended)`
                   : person.canEnter
-                    ? person.role
-                    : 'not active',
+                    ? getWorkspaceRoleName(person.role)
+                    : 'Not active',
                 person.canCreateSpaces ? 'Yes' : 'No',
                 date(person.lastActiveAt, 'Unknown'),
                 <Button
@@ -398,9 +409,9 @@ const Items = ({ scope }: { scope: Scope }) => {
                       {entry.person.email}
                     </p>
                   </>,
-                  entry.person.role,
-                  entry.role,
-                  <Reasons reasons={entry.reasons} />,
+                  getWorkspaceRoleName(entry.person.role),
+                  getItemRoleName(report.item.type, entry.role),
+                  <Reasons item={report.item} reasons={entry.reasons} />,
                 ],
               }))}
             />
@@ -456,11 +467,15 @@ const Items = ({ scope }: { scope: Scope }) => {
   );
 };
 
-const stateText = (state: AccessState | null): string => {
+const stateText = (
+  entry: AccessHistoryEntry,
+  state: AccessState | null
+): string => {
   if (!state) return 'none';
   const parts: string[] = [];
   const text = (value: unknown) => (typeof value === 'string' ? value : '');
-  if (state.role) parts.push(text(state.role));
+  const role = getRecordedRoleName(entry, state);
+  if (role) parts.push(role);
   if (state.status) parts.push(text(state.status));
   if (state.mode) parts.push(text(state.mode));
   if (state.name) parts.push(`“${text(state.name)}”`);
@@ -551,7 +566,7 @@ const HistoryTable = ({
             </p>
           )}
         </>,
-        `${stateText(entry.before)} → ${stateText(entry.after)}`,
+        `${stateText(entry, entry.before)} → ${stateText(entry, entry.after)}`,
       ],
     }))}
   />
@@ -669,7 +684,9 @@ const Attention = ({ scope }: { scope: Scope }) => {
             key: admin.accountId,
             cells: [
               `${admin.name} (${admin.email})`,
-              admin.role,
+              admin.role === 'operator'
+                ? 'Server operator'
+                : getWorkspaceRoleName(admin.role),
               <>
                 {date(admin.lastActiveAt, 'No signed-in device')}{' '}
                 {admin.unused && <Unused days={report.unusedDays} />}
@@ -681,15 +698,15 @@ const Attention = ({ scope }: { scope: Scope }) => {
       {scope.workspaceId && (
         <div className="space-y-2">
           {heading(
-            'Spaces with one active admin or none',
+            'Spaces with one active Space admin or none',
             report.spacesWithFewAdmins.length
           )}
           <p className={muted}>
-            If the only admin leaves, the space has nobody who looks after its
-            access. Ask them to add another admin.
+            If the only Space admin leaves, the space has nobody who looks after
+            its access. Ask them to add another Space admin.
           </p>
           <DataTable
-            columns={['Space', 'Active admin']}
+            columns={['Space', 'Active Space admin']}
             empty="None."
             rows={report.spacesWithFewAdmins.map(({ space, admin }) => ({
               key: space.id,
@@ -698,7 +715,7 @@ const Attention = ({ scope }: { scope: Scope }) => {
                 admin ? (
                   `${admin.name} (${admin.email})`
                 ) : (
-                  <Badge variant="destructive">No active admin</Badge>
+                  <Badge variant="destructive">No active Space admin</Badge>
                 ),
               ],
             }))}
@@ -741,7 +758,7 @@ const Attention = ({ scope }: { scope: Scope }) => {
               cells: [
                 <ItemName item={share.page} />,
                 `${share.subject.type === 'group' ? 'Group ' : ''}${share.subject.name}`,
-                `${share.role}${share.includesFolders ? ', including pages in folders' : ''}`,
+                `${getSpaceRoleName(share.role)}${share.includesFolders ? ', including pages in folders' : ''}`,
               ],
             }))}
           />

@@ -4,7 +4,11 @@ import { useState } from 'react';
 
 import type { SpaceCreationMutationInput } from '@colanode/client/mutations';
 import { buildQueryKey } from '@colanode/client/queries';
-import type { SpaceCreationMode, SpaceCreationOutput } from '@colanode/core';
+import {
+  type SpaceCreationMode,
+  type SpaceCreationOutput,
+  workspaceRoleTexts,
+} from '@colanode/core';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Command,
@@ -33,7 +37,7 @@ const modes: { value: SpaceCreationMode; label: string; detail: string }[] = [
   {
     value: 'selected',
     label: 'Administrators and people you choose',
-    detail: 'Owners, admins, and the collaborators you add below.',
+    detail: 'Owners, admins, and the members you add below.',
   },
   {
     value: 'admins',
@@ -194,7 +198,7 @@ export const WorkspaceSpaceCreationPolicy = () => {
               <Command>
                 <CommandInput placeholder="Search by name or email" />
                 <CommandList>
-                  <CommandEmpty>No collaborator to add.</CommandEmpty>
+                  <CommandEmpty>No member to add.</CommandEmpty>
                   <CommandGroup>
                     {policy.candidates.map((person) => (
                       <CommandItem
@@ -223,8 +227,8 @@ export const WorkspaceSpaceCreationPolicy = () => {
             </PopoverContent>
           </Popover>
           <p className={muted}>
-            Only people with the Collaborator role can be added. They lose this
-            permission when their role changes.
+            Only people with the {workspaceRoleTexts.collaborator.name} role can
+            be added. They lose this permission when their role changes.
           </p>
         </div>
       )}

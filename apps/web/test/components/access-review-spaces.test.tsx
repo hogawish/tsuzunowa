@@ -40,11 +40,15 @@ it('lists the spaces with one active admin or none', async () => {
     </QueryClientProvider>
   );
   fireEvent.click(screen.getByText('Review access'));
-  const heading = await screen.findByText(/^Spaces with one active admin/);
-  expect(heading.textContent).toBe('Spaces with one active admin or none (2)');
+  const heading = await screen.findByText(
+    /^Spaces with one active Space admin/
+  );
+  expect(heading.textContent).toBe(
+    'Spaces with one active Space admin or none (2)'
+  );
   const rows = within(heading.parentElement!).getAllByRole('row').slice(1);
   expect(rows.map((row) => row.textContent)).toEqual([
-    'Name hidden space · hidden-idNo active admin',
+    'Name hidden space · hidden-idNo active Space admin',
     'Plans spaceAki (aki@example.com)',
   ]);
 });

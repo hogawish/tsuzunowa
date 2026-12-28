@@ -73,7 +73,7 @@ export const spaceAdminRoutes: FastifyPluginCallbackZod = (
         case 'already':
           return reply.code(409).send({
             code: ApiErrorCode.BadRequest,
-            message: 'You are already an administrator of this space.',
+            message: 'You are already a Space admin of this space.',
           });
         default:
           return reply.code(204).send();

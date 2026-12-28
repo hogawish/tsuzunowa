@@ -10,6 +10,7 @@ import { useMutation } from '@colanode/ui/hooks/use-mutation';
 
 interface NodeCollaboratorProps {
   nodeId: string;
+  nodeType: string;
   collaboratorId: string;
   role: NodeRole;
   canEdit: boolean;
@@ -18,6 +19,7 @@ interface NodeCollaboratorProps {
 
 export const NodeCollaborator = ({
   nodeId,
+  nodeType,
   collaboratorId,
   role,
   canEdit,
@@ -57,6 +59,7 @@ export const NodeCollaborator = ({
       </div>
       <div className="flex flex-row items-center gap-1">
         <NodeCollaboratorRoleDropdown
+          nodeType={nodeType}
           value={role}
           canEdit={canEdit}
           onChange={(newRole) => {
