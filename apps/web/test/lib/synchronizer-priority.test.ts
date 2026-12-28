@@ -191,6 +191,10 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     nodeReactions: { syncServerNodeReaction: noop },
     documents: { syncServerDocumentUpdate: noop },
   });
+  const fetchRoot = vi.fn();
+  Object.assign(workspace, {
+    rootAhead: { fetch: fetchRoot, invalidate: async () => {} },
+  });
   const service = new SyncService(workspace);
   const roots = (
     service as unknown as {
@@ -241,6 +245,14 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     expect(await initial('disconnected')).toBeUndefined();
     expect(await initial('interrupted')).toBe('false');
     expect(await initial('warm')).toBe('true');
+    // Only what was not read to the end is asked for ahead, and one left
+    // halfway still counts as being read for the first time.
+    expect(new Set(fetchRoot.mock.calls.map(([id]) => id))).toEqual(
+      new Set(['pending', 'other', 'disconnected', 'interrupted'])
+    );
+    expect(service.isReadingFirst('interrupted')).toBe(true);
+    expect(service.isReadingFirst('warm')).toBe(false);
+    expect(service.isReadingFirst('disconnected')).toBe(false);
     const progress = roots.get('interrupted')!.nodeUpdates.onCaughtUpChange;
     progress(true);
     await vi.waitFor(async () =>
@@ -293,7 +305,9 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     expect(await read('member.pending')).toBeUndefined();
     expect(await read('member.other')).toBe('false');
     active.add('pending');
+    fetchRoot.mockClear();
     event('collaboration.created', 'pending');
+    expect(fetchRoot).toHaveBeenCalledExactlyOnceWith('pending');
     await vi.waitFor(async () =>
       expect(await read('member.pending')).toBe('false')
     );

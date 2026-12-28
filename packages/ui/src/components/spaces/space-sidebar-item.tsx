@@ -29,6 +29,8 @@ import { sortSpaceChildren } from '@colanode/ui/lib/spaces';
 
 interface SpaceSidebarItemProps {
   space: LocalSpaceNode;
+  /** What the space holds is still being read for the first time. */
+  arriving?: boolean;
   pinned?: boolean;
   onTogglePin?: () => void;
   hidden?: boolean;
@@ -38,6 +40,7 @@ interface SpaceSidebarItemProps {
 
 export const SpaceSidebarItem = ({
   space,
+  arriving,
   pinned,
   onTogglePin,
   hidden,
@@ -107,11 +110,15 @@ export const SpaceSidebarItem = ({
                 )}
               </button>
             </CollapsibleTrigger>
-            {nodeChildrenGetQuery.isLoading && (
+            {(arriving || nodeChildrenGetQuery.isLoading) && (
               <SyncIndicator
                 kind="loading"
                 message="Loading space contents…"
-                className="group-data-[state=closed]/sidebar-space:hidden"
+                className={
+                  arriving
+                    ? undefined
+                    : 'group-data-[state=closed]/sidebar-space:hidden'
+                }
                 compact
               />
             )}

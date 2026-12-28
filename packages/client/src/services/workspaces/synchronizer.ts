@@ -57,6 +57,10 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       this.cursorKey === this.requestedCursorKey()
     );
   }
+  /** The first read was begun before this start, and never came to its end. */
+  public continueFirstRead(): void {
+    if (!this.drained) this.initialRead = true;
+  }
   // Told when this stream starts or stops having something left to read.
   public onCaughtUpChange: ((caughtUp: boolean) => void) | undefined;
   // Given a whole batch before it is applied, so a processor that needs to

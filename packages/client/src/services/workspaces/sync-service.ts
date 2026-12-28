@@ -128,6 +128,7 @@ export class SyncService {
       event.accountId === this.workspace.accountId
     ) {
       void this.workspace.nodes.restoreMissedDeletions();
+      this.readRootsAhead();
     }
     if (
       event.type === 'account.connection.opened' &&
@@ -141,6 +142,10 @@ export class SyncService {
       event.type === 'collaboration.created' &&
       event.workspace.userId === this.workspace.userId
     ) {
+      // The access can be new or changed. While the space is still on its way
+      // here, the stream would only tell at the end.
+      if (!this.rootSynchronizers.get(event.nodeId)?.nodeUpdates.caughtUp)
+        this.workspace.rootAhead?.fetch(event.nodeId);
       this.initRootSynchronizers(event.nodeId, true);
     } else if (
       event.type === 'server.updated' &&
@@ -235,6 +240,12 @@ export class SyncService {
     });
   }
 
+  /** Spaces whose first read is not known to be complete. */
+  private readRootsAhead() {
+    for (const [rootId, { initialComplete }] of this.rootSynchronizers)
+      if (!initialComplete) this.workspace.rootAhead?.fetch(rootId);
+  }
+
   public isReadingFirst(rootId: string) {
     return (
       this.rootSynchronizers.get(rootId)?.nodeUpdates.readingFirst === true
@@ -268,6 +279,7 @@ export class SyncService {
     this.destroyed = true;
     this.workspace.databaseAhead?.invalidate();
     this.workspace.nodeAhead?.invalidate();
+    void this.workspace.rootAhead?.invalidate();
     this.workspace.fileAhead?.invalidate();
     this.stopPriorityWatch();
     eventBus.unsubscribe(this.eventSubscriptionId);
@@ -322,7 +334,16 @@ export class SyncService {
               // checkpoint alone proves neither completion nor incompleteness.
               await metadata.set('sync.root.initial', key, true);
               owner.initialComplete = true;
+            } else {
+              const initial = await metadata.get('sync.root.initial', key);
+              if (initial?.value === 'true') owner.initialComplete = true;
+              // Closed halfway through the first read. A page that is opened
+              // before the read gets to it is still asked for by itself.
+              else if (initial?.value === 'false')
+                owner.nodeUpdates.continueFirstRead();
             }
+            if (!opening.fresh && !owner.initialComplete)
+              this.workspace.rootAhead?.fetch(rootId);
           } else if (caughtUp && !owner.initialComplete) {
             await metadata.set('sync.root.initial', key, true);
             owner.initialComplete = true;
@@ -870,6 +891,7 @@ export class SyncService {
     this.workspace.databaseAhead?.invalidate(rootId);
     this.workspace.nodeAhead?.invalidate(rootId);
     this.workspace.fileAhead?.invalidate(rootId);
+    const rootAhead = this.workspace.rootAhead?.invalidate(rootId);
     const synchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     if (this.activeRootId === rootId) this.prioritizeRoot(undefined);
@@ -885,6 +907,7 @@ export class SyncService {
     }
     await Promise.all([
       clearFlag,
+      rootAhead,
       // The entry also says whether its first read is complete.
       ...Object.values(synchronizers ?? {}).map((synchronizer) =>
         typeof synchronizer === 'object' ? synchronizer.delete() : undefined
@@ -898,6 +921,7 @@ export class SyncService {
     this.workspace.databaseAhead?.invalidate(rootId);
     this.workspace.nodeAhead?.invalidate(rootId);
     this.workspace.fileAhead?.invalidate(rootId);
+    void this.workspace.rootAhead?.invalidate(rootId);
     const rootSynchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     void this.recordRootSync(rootId);
