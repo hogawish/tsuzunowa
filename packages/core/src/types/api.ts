@@ -60,6 +60,7 @@ export enum ApiErrorCode {
   TokenInvalid = 'token_invalid',
   SessionExpired = 'session_expired',
   RootNotFound = 'root_not_found',
+  IpNotAllowed = 'ip_not_allowed',
 
   ValidationError = 'validation_error',
   TooManyRequests = 'too_many_requests',
@@ -71,6 +72,7 @@ export enum ApiErrorCode {
 }
 
 export const SESSION_EXPIRED_SOCKET_CODE = 4001;
+export const IP_NOT_ALLOWED_SOCKET_CODE = 4003;
 
 export const apiErrorOutputSchema = z.object({
   message: z.string(),

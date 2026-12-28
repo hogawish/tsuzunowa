@@ -51,7 +51,7 @@ interface GoogleUserResponse {
   picture?: string | null;
 }
 
-const fetchGoogleToken = async (
+export const fetchGoogleToken = async (
   code: string,
   clientId: string,
   clientSecret: string
@@ -81,7 +81,7 @@ const fetchGoogleToken = async (
   }
 };
 
-const fetchGoogleUser = async (
+export const fetchGoogleUser = async (
   accessToken: string
 ): Promise<GoogleUserResponse | null> => {
   try {

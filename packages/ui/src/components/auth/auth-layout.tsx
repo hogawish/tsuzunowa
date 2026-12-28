@@ -5,6 +5,7 @@ import { Server } from '@colanode/client/types';
 import { AuthCancel } from '@colanode/ui/components/auth/auth-cancel';
 import { AuthServer } from '@colanode/ui/components/auth/auth-server';
 import { ServerNotice } from '@colanode/ui/components/servers/server-notice';
+import { ServerRefusal } from '@colanode/ui/components/servers/server-refusal';
 import {
   TsuzunowaLogo,
   TsuzunowaWordmark,
@@ -43,6 +44,7 @@ export const AuthLayout = () => {
           )}
         </div>
       </div>
+      <ServerRefusal domain={server?.domain} sticky />
       <ServerNotice domain={server?.domain} sticky />
     </div>
   );

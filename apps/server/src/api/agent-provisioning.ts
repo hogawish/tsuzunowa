@@ -37,6 +37,7 @@ import {
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
+import { currentKeyUse } from '@colanode/server/lib/request-address';
 import { createWorkspace } from '@colanode/server/lib/workspaces';
 
 const denied = { message: 'Agent creation or target unavailable.' };
@@ -83,7 +84,7 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
       }
       await tx
         .updateTable('agent_keys')
-        .set({ last_used_at: new Date() })
+        .set(currentKeyUse())
         .where('id', '=', key.id)
         .execute();
       await recordAgentEvent(
@@ -149,7 +150,7 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
                 ...key.created_workspace_scopes,
                 [ids.workspaceId]: { [ids.spaceId]: 'write' },
               }),
-              last_used_at: new Date(),
+              ...currentKeyUse(),
             })
             .where('id', '=', credential.id)
             .execute();

@@ -17,6 +17,9 @@ import type {
   AccessTargetType,
   BrowserStoragePolicy,
   ContentReviewStatus,
+  IpRange,
+  IpRestrictionAction,
+  IpRestrictionState,
   StoredResults,
 } from '@colanode/core';
 import {
@@ -701,6 +704,28 @@ export interface DatabaseSchema {
     policy: JSONColumnType<BrowserStoragePolicy, string, string>;
     version: number;
   };
+  ip_restriction_settings: {
+    id: number;
+    version: number;
+    enabled: boolean;
+    ranges: JSONColumnType<IpRange[], string, string>;
+    /** With `confirm_by`: what applies again unless somebody confirms. */
+    previous: ColumnType<
+      IpRestrictionState | null,
+      string | null,
+      string | null
+    >;
+    confirm_by: Date | null;
+    suspended: Generated<boolean>;
+  };
+  ip_restriction_settings_audit: {
+    sequence: Generated<number>;
+    action: IpRestrictionAction;
+    actor_account_id: string | null;
+    previous: JSONColumnType<IpRestrictionState, string, string>;
+    next: JSONColumnType<IpRestrictionState, string, string>;
+    changed_at: Generated<Date>;
+  };
   server_notice: {
     id: number;
     message: string;
@@ -756,6 +781,7 @@ export interface DatabaseSchema {
     expires_at: Date;
     revoked_at: Date | null;
     last_used_at: Date | null;
+    last_used_ip: Generated<string | null>;
   };
   agent_membership_delegations: {
     account_id: string;
@@ -780,6 +806,7 @@ export interface DatabaseSchema {
     expires_at: Date;
     revoked_at: Date | null;
     last_used_at: Date | null;
+    last_used_ip: Generated<string | null>;
   };
   agent_key_events: {
     id: string;

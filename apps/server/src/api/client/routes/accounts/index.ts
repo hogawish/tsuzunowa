@@ -18,6 +18,7 @@ import { accountVerificationSettingsRoutes } from './account-verification-settin
 import { ownAgentKeyRoutes, serverAgentKeyRoutes } from './agent-keys';
 import { ownManagementRoutes, adminManagementRoutes } from './agent-management';
 import { agentMembershipDelegationRoutes } from './agent-membership-delegations';
+import { ipRestrictionRoutes } from './ip-restriction';
 import { serverAppearanceRoutes } from './server-appearance';
 import { serverBrowserStorageRoutes } from './server-browser-storage';
 import { serverNoticeRoutes } from './server-notice';
@@ -77,6 +78,9 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     });
     subInstance.register(accountVerificationSettingsRoutes, {
       prefix: '/server-administration/account-verification',
+    });
+    subInstance.register(ipRestrictionRoutes, {
+      prefix: '/server-administration/ip-restriction',
     });
     subInstance.register(accountApprovalRoutes, {
       prefix: '/server-administration/account-approvals',

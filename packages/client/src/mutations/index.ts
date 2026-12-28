@@ -8,6 +8,7 @@ export * from './accounts/agent-key';
 export * from './accounts/account-approval';
 export * from './accounts/account-suspension';
 export * from './accounts/account-verification';
+export * from './accounts/ip-restriction';
 export * from './accounts/server-appearance';
 export * from './accounts/server-browser-storage';
 export * from './accounts/server-notice';
