@@ -3,6 +3,7 @@ import { z } from 'zod/v4';
 
 import { ApiErrorCode } from '@colanode/core';
 import { storage } from '@colanode/server/lib/storage';
+import { setFileHeaders } from '@colanode/server/lib/storage/file-response';
 
 // The form generateId gives an avatar.
 const avatarIdPattern = /^[0-9a-z]+av$/;
@@ -32,7 +33,7 @@ export const avatarDownloadRoute: FastifyPluginCallbackZod = (
       try {
         const { stream } = await storage.download(`avatars/${avatarId}.jpeg`);
 
-        reply.header('Content-Type', 'image/jpeg');
+        setFileHeaders(reply, { type: 'image/jpeg' });
         return reply.send(stream);
       } catch {
         return reply.code(500).send({

@@ -35,6 +35,8 @@ it('returns an uploaded avatar', async () => {
   const response = await get(id);
   expect(response.statusCode).toBe(200);
   expect(response.headers['content-type']).toBe('image/jpeg');
+  expect(response.headers['x-content-type-options']).toBe('nosniff');
+  expect(response.headers['content-disposition']).toBeUndefined();
   expect(response.rawPayload).toEqual(image);
 });
 

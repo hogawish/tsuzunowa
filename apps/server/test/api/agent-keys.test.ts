@@ -316,6 +316,12 @@ it('keeps two keys independent, enforces live scope, and saves allowed edits', a
   const file = await app.inject({ url: base + '/files/' + fileId, headers: b });
   expect(file.statusCode).toBe(200);
   expect(file.body).toBe('test');
+  expect(file.headers).toMatchObject({
+    'content-type': 'application/octet-stream',
+    'content-disposition':
+      'attachment; filename="synthetic.txt"; filename*=UTF-8\'\'synthetic.txt',
+    'x-content-type-options': 'nosniff',
+  });
   expect(
     (
       await app.inject({

@@ -17,6 +17,7 @@ import {
   readPageSharingTree,
 } from '@colanode/server/lib/page-share-folder-scope';
 import { isSharedFileBlock } from '@colanode/server/lib/page-shares';
+import { setFileHeaders } from '@colanode/server/lib/storage/file-response';
 import { sendReadFailure } from '@colanode/server/lib/storage/read-failure';
 import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
 import {
@@ -151,9 +152,11 @@ export const fileDownloadRoute: FastifyPluginCallbackZod = (
           setHttpTrafficTarget(request, getFileTrafficSpace(tree, fileId));
         }
 
-        if (contentType) {
-          reply.header('Content-Type', contentType);
-        }
+        // File storage does not keep a type; the upload does.
+        setFileHeaders(reply, {
+          name: file.name,
+          type: contentType || upload.mime_type,
+        });
 
         if (allowedByPage) reply.header('Cache-Control', 'private, no-store');
         return reply.send(stream);

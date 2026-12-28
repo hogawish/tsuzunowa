@@ -1,6 +1,12 @@
 import { sql, type Kysely, type Transaction } from 'kysely';
 
-import { AccountStatus, UserStatus, WorkspaceStatus } from '@colanode/core';
+import {
+  AccountStatus,
+  hasWorkspaceRole,
+  UserStatus,
+  WorkspaceStatus,
+  type WorkspaceRole,
+} from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { recordAgentEvent } from '@colanode/server/lib/agent-keys';
@@ -40,6 +46,41 @@ const withRetry = async <T>(work: (tx: Tx) => Promise<T>): Promise<T> => {
       await new Promise((resolve) => setTimeout(resolve, attempt * 50));
     }
   }
+};
+
+/**
+ * The status to show and act on where the suspension itself is not to be told.
+ * For a query on `accounts`.
+ */
+export const accountStatusBeforeSuspension = sql<AccountStatus>`
+  CASE WHEN accounts.status = ${sql.lit(AccountStatus.Suspended)} THEN coalesce(
+    (SELECT previous_status FROM account_suspensions
+      WHERE account_id = accounts.id AND resumed_at IS NULL),
+    ${sql.lit(AccountStatus.Active)}
+  ) ELSE accounts.status END`;
+
+/**
+ * Whether a role would give a suspended person more than they have now. Their
+ * role can still be lowered, and they can be removed.
+ */
+export const isRaisedWhileSuspended = async (
+  tx: Tx,
+  member: { account_id: string; role: WorkspaceRole; status: UserStatus },
+  role: WorkspaceRole
+): Promise<boolean> => {
+  if (
+    role === 'none' ||
+    (member.status === UserStatus.Active && hasWorkspaceRole(member.role, role))
+  )
+    return false;
+  // The lock makes this change and a suspension wait for each other.
+  const account = await tx
+    .selectFrom('accounts')
+    .select('status')
+    .where('id', '=', member.account_id)
+    .forShare()
+    .executeTakeFirst();
+  return account?.status === AccountStatus.Suspended;
 };
 
 /**

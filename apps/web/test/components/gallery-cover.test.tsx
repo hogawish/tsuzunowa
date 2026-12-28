@@ -95,6 +95,39 @@ it('downloads only the selected image and releases it when removed', async () =>
   expect(revokeObjectURL).toHaveBeenCalledWith('blob:cover');
 });
 
+it('shows a picture that arrives as plain data', async () => {
+  state.files = [{ ...file('second'), mimeType: 'image/svg+xml' }];
+  Object.assign(window, {
+    colanode: {
+      executeQuery: vi.fn(async () => ({
+        url: 'https://files.example/second',
+        headers: {},
+      })),
+    },
+  });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({
+      ok: true,
+      blob: async () =>
+        new Blob(['<svg/>'], { type: 'application/octet-stream' }),
+    }))
+  );
+  const rendered = render(
+    <GalleryCover
+      record={record}
+      mode="page-cover"
+      size="medium"
+      aspect="cover"
+    />
+  );
+  await waitFor(() =>
+    expect(rendered.container.querySelector('img')?.src).toBe(
+      `data:image/svg+xml;base64,${btoa('<svg/>')}`
+    )
+  );
+});
+
 it('does not request images when the preview is disabled', () => {
   state.files = [file('first')];
   const executeQuery = vi.fn();
