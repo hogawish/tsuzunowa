@@ -62,12 +62,12 @@ const buildService = (stateCount: number) => {
     },
     database: {
       insertInto: () => ({
-        values: (row: { id: string }) => ({
+        values: (rows: { id: string }[]) => ({
           onConflict: () => ({
             // The real driver runs SQLite synchronously and hands back an
             // already-settled promise, so nothing here may await a task.
             execute: () => {
-              stored.push(row.id);
+              stored.push(...rows.map(({ id }) => id));
               return Promise.resolve();
             },
           }),
@@ -106,6 +106,7 @@ it('gives the worker a turn while storing a page of node states', async () => {
 it('still yields when elapsed time passes the budget before the count does', async () => {
   const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
   const tasks = mockMessageTasks();
+  // Fewer than one write stores, so only the time can end the turn.
   const { nodes, stored, states } = buildService(4);
 
   void nodes.fetchNodeStates(
@@ -115,7 +116,7 @@ it('still yields when elapsed time passes the budget before the count does', asy
   clock.mockReturnValue(50);
   await drainMicrotasks();
 
-  expect(stored).toHaveLength(1);
+  expect(stored).toHaveLength(4);
   expect(tasks).toHaveLength(1);
 });
 

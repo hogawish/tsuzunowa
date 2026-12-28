@@ -4,6 +4,7 @@ import ms from 'ms';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { EventLoop } from '@colanode/client/lib/event-loop';
+import { SyncWaitError } from '@colanode/client/lib/sync-wait';
 import { AccountSocket } from '@colanode/client/services/accounts/account-socket';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
@@ -171,6 +172,13 @@ export class Synchronizer<TInput extends SynchronizerInput> {
         try {
           await this.onBatch(message.items.map((item) => item.data));
         } catch (error) {
+          if (error instanceof SyncWaitError) {
+            this.status = 'idle';
+            if (this.destroyed) return;
+            this.setCaughtUp(false);
+            this.retryAfter(error.delay);
+            return;
+          }
           // A readahead only saves requests. If it fails the items still
           // apply, each fetching what it needs on its own.
           debug(`Error preparing batch: ${error}`);
@@ -279,7 +287,11 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       return;
     }
 
-    const delay = 1000 * 2 ** (this.consecutiveFailures - 1);
+    this.retryAfter(1000 * 2 ** (this.consecutiveFailures - 1));
+  }
+
+  private retryAfter(delay: number): void {
+    this.clearRetryTimer();
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
       this.initConsumer();

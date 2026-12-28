@@ -11,8 +11,13 @@ import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspac
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
-import { generateId, IdType, pageAttributesSchema } from '@colanode/core';
-import type { SyncNodeUpdateData } from '@colanode/core';
+import {
+  generateId,
+  getNodeModel,
+  IdType,
+  pageAttributesSchema,
+} from '@colanode/core';
+import type { RecordAttributes, SyncNodeUpdateData } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 
 const rootId = generateId(IdType.Space);
@@ -213,3 +218,111 @@ it('reduces durable commits on a file-backed SQLite database without changing it
     rmdirSync(path);
   }
 }, 120_000);
+
+const databaseId = generateId(IdType.Database);
+const fieldId = generateId(IdType.Field);
+const recordSchema = getNodeModel('record').attributesSchema;
+
+/** A row, and the update that gives it another value. */
+const row = (index: number) => {
+  const nodeId = generateId(IdType.Record);
+  const doc = new YDoc();
+  const write = (value: string, revision: number): SyncNodeUpdateData => {
+    const attributes = {
+      type: 'record',
+      parentId: databaseId,
+      databaseId,
+      name: `Row ${index}`,
+      fields: { [fieldId]: { type: 'text', value } },
+    };
+    return {
+      ...update(revision),
+      nodeId,
+      data: encodeState(doc.update(recordSchema, attributes)!),
+    };
+  };
+  return { first: write('before', index), second: write('after', 500 + index) };
+};
+const contents = async (database: Kysely<WorkspaceDatabaseSchema>) => ({
+  nodes: await database.selectFrom('nodes').selectAll().orderBy('id').execute(),
+  states: await database
+    .selectFrom('node_states')
+    .selectAll()
+    .orderBy('id')
+    .execute(),
+  pending: await database.selectFrom('node_updates').selectAll().execute(),
+});
+
+it('writes changes to many rows as one by one, also over unsent edits', async () => {
+  const rows = Array.from({ length: 48 }, (_, index) => row(index));
+  const single = await fixture(':memory:', false);
+  const batched = await fixture(':memory:', false);
+  try {
+    // Another cell of the first row was edited here and is not sent yet.
+    const edited = new YDoc(rows[0]!.first.data);
+    const local = edited.update(recordSchema, {
+      ...edited.getObject<RecordAttributes>(),
+      name: 'Renamed here',
+    })!;
+    const pending = {
+      id: generateId(IdType.Update),
+      node_id: rows[0]!.first.nodeId,
+      data: local,
+      created_at: rows[0]!.first.createdAt,
+    };
+    for (const { database, nodes } of [single, batched]) {
+      for (const { first } of rows) await nodes.syncServerNodeUpdate(first);
+      await database.insertInto('node_updates').values(pending).execute();
+    }
+    const changes = rows.map(({ second }) => second);
+    for (const change of changes)
+      await single.nodes.syncServerNodeUpdate(change);
+    const before = batched.commits;
+    for (let index = 0; index < changes.length; index += 16)
+      expect(
+        await batched.nodes.trySyncServerNodeUpdateBatch(
+          changes.slice(index, index + 16),
+          () => true
+        )
+      ).toBe(16);
+    expect(batched.commits - before).toBe(3);
+    const result = await contents(batched.database);
+    expect(result).toEqual(await contents(single.database));
+    expect(result.pending).toHaveLength(1);
+    const first = result.nodes.find(({ id }) => id === pending.node_id)!;
+    expect(JSON.parse(first.attributes)).toMatchObject({
+      name: 'Renamed here',
+      fields: { [fieldId]: { value: 'after' } },
+    });
+  } finally {
+    await single.database.destroy();
+    await batched.database.destroy();
+  }
+});
+
+it('leaves everything but plain changes to rows held here to the usual path', async () => {
+  const { database, nodes } = await fixture(':memory:', false);
+  try {
+    const [a, b, c, unknown] = [row(0), row(1), row(2), row(3)];
+    for (const { first } of [a, b, c]) await nodes.syncServerNodeUpdate(first);
+    const batch = (...items: SyncNodeUpdateData[]) =>
+      nodes.trySyncServerNodeUpdateBatch(items, () => true);
+    const before = await contents(database);
+    expect(await batch(unknown.second, a.second)).toBe(0);
+    expect(await batch(a.first, b.first)).toBe(0);
+    expect(await batch(a.second, a.second)).toBe(0);
+    expect(await batch(update(9), a.second, b.second)).toBe(0);
+    // The scope changes while the batch is being written.
+    let checks = 0;
+    expect(
+      await nodes.trySyncServerNodeUpdateBatch(
+        [a.second, b.second],
+        () => ++checks < 3
+      )
+    ).toBe(0);
+    expect(await contents(database)).toEqual(before);
+    expect(await batch(a.second, b.second, unknown.second, c.second)).toBe(2);
+  } finally {
+    await database.destroy();
+  }
+});
