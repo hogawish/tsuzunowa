@@ -39,6 +39,86 @@ new project and verify the existing pages and attachments before switching
 over. Keep the original project and volumes available for rollback. A project
 name change by itself creates a separate stack.
 
+## Update to the built-in gateway
+
+The built-in gateway changes which ports `release.yaml` publishes. Releases whose
+`hosting/docker` folder has no `external-proxy.yaml` publish the Web service on
+port 4000 and the API on port 3000. From the first release that has it,
+`release.yaml` publishes only the Web service, which passes the API on. Port 3000
+is then closed, and the server's address becomes `http://localhost:4000/config`.
+See [the built-in gateway](gateway.md).
+
+### Keep both addresses
+
+Add the second Compose file to your usual command. Browsers need no change:
+
+```sh
+docker compose -p <project> -f hosting/docker/release.yaml \
+  -f hosting/docker/external-proxy.yaml up -d --wait
+```
+
+### Change the server's address
+
+A browser keeps its account, and the edits it has not sent yet, under the
+server's old address. Follow this order:
+
+1. **While the old address still works, wait until all edits have arrived**, in
+   every browser. Open the pages edited last. **Sync details**, at the top, must say
+   **No queued edits**; it covers only the page that is open. **Uploads** must
+   show no unfinished file.
+2. **Sign out of the account at the old address**, in every browser, with
+   **Logout**. This removes the account's data from the browser. Edits that have
+   not arrived are lost.
+3. **Update the stack** with `release.yaml` alone, and any settings from
+   [the built-in gateway](gateway.md).
+4. **Sign in at the new address**, in every browser. Choose **Add a server**, enter the new address,
+   and sign in.
+
+If the stack was updated first and a browser still has unsent edits, do not sign
+out there. [Go back to the two addresses](#go-back-to-the-two-addresses), let the
+edits arrive, and start again from step 1.
+
+### Go back to the two addresses
+
+Going back changes only how the services are reached. **Keep the Web and API images
+you run now, and the same project name and volumes.** If people signed in at the
+gateway's address, first follow steps 1 and 2 above in every browser.
+
+Remove the `TSUZUNOWA_` settings you added for the gateway, such as
+`TSUZUNOWA_HTTP_PORT` and `TSUZUNOWA_BIND_ADDRESS`, because they also apply here.
+Restore what you changed in the server's `config.json`, such as `trustedProxies`.
+Then use either of these:
+
+- **The current Compose files**, which is the simpler way. Run the command under
+  [Keep both addresses](#keep-both-addresses).
+- **Your previous Compose file, with the current images.** Its own defaults are the
+  older images, so set both:
+
+  ```sh
+  export TSUZUNOWA_SERVER_IMAGE=<the API image you run now>
+  export TSUZUNOWA_WEB_IMAGE=<the Web image you run now>
+  docker compose -p <project> -f <previous release.yaml> up -d --wait
+  docker network rm <project>_gateway
+  ```
+
+  If you use external storage, use the current Compose files instead. The files
+  up to `v0.4.0-alpha.2` do not mount the `identity` volume it needs.
+
+The `caddy` volume stays, and the gateway uses its certificates again next time.
+
+**Do not go back to an older Web image.** A newer Web version updates the database
+in each browser that opens a workspace, and an older one may not be able to read
+it. The browser then shows **Could not open this workspace**. Its data is kept, and
+the workspace opens again with the newer Web image. An older API image has the same
+limit: once a newer server has changed the database, it needs the
+[paired backup](../hosting/backup/README.md) from before the update.
+
+### Your own Compose file
+
+It keeps working if it runs the Web image without a command:
+the image still serves the app's files over HTTP on port 8080. The files are now
+in `/srv`, and Caddy replaces Nginx.
+
 ## Start without building
 
 These commands start a fresh project. For an existing installation, follow
@@ -79,6 +159,8 @@ that it is on the repository's `main` history, and runs before any image push:
   `sharp` image processing and real storage writes under the non-root user.
 - Web root/deep links, approved icon, non-root operation and genuine 404
   responses for missing assets instead of silently returning HTML.
+- The built-in gateway over HTTP and HTTPS, the address it reports for a visitor,
+  and the arrangement without it.
 
 Both application images run as non-root. The supplied Compose file uses a
 read-only application filesystem, a writable uploads volume and `/tmp`, drops
@@ -147,6 +229,9 @@ The build writes that list and fails if a package has no license text.
 | License                | `/license.txt`              | `/app/LICENSE`                  |
 | Fonts, icons and emoji | `/third-party-notices.txt`  | `/app/THIRD-PARTY-NOTICES`      |
 | npm packages           | `/third-party-licenses.txt` | `/app/THIRD-PARTY-LICENSES.txt` |
+
+The Web image also has the licenses of Caddy and the Go packages in it, under
+`/usr/share/licenses/caddy`.
 
 The Web paths are URLs. In the app they are under **App information**,
 **Third-party notices**.

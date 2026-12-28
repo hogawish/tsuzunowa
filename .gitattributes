@@ -6,3 +6,8 @@ assets/branding/fonts/*.ttf -text
 # Shell scripts run on Linux hosts. A CRLF checkout on Windows makes them
 # unusable there (`bad interpreter: /bin/sh^M`), so pin them to LF.
 *.sh text eol=lf
+
+# Built into a Linux image.
+*.caddy text eol=lf
+Caddyfile text eol=lf
+*.Caddyfile text eol=lf

@@ -20,6 +20,9 @@ it learns that address from the `X-Forwarded-For` header the proxy adds.
   `trustedProxies` is set, `CF-Connecting-IP` is not read.
 - `[]` means that no proxy is in front of the server.
 
+With the gateway in `hosting/docker/release.yaml`, the address is always the same:
+see [the visitor's address](gateway.md#the-visitors-address).
+
 ## Updating
 
 Nothing changes until the setting is added. Without it, forwarded addresses are
