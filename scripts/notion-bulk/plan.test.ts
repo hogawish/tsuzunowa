@@ -5001,11 +5001,114 @@ test('a row with only its CSV has its dates read', () => {
     'March 4, 2030 24:00',
     'March 4, 2030 11:26 AM (EST)',
     'March 4, 2030 11:26 AM (GMT+99)',
-    // A date column holds days, so a range with a time stays text.
-    'March 4, 2030 10:00 AM → 11:00 AM',
-    '2030/03/04 10:00 (GMT+9) → 2030/03/05 11:00 (GMT+9)',
+    'March 4, 2030 11:00 AM → sometime',
+    '2030/03/05 10:00 (GMT+9) → 2030/03/04 11:00 (GMT+9)',
   ])
     assert.deepEqual(read(cell), { [KEPT]: cell }, cell);
+});
+
+test('a range with a time gives its days, and keeps its text', () => {
+  const read = (cell: string) =>
+    readFields([dated, csvRow(cell)], { When: { type: 'date' } });
+  // The day is the one written, whatever clock the time is on.
+  for (const cell of [
+    'March 4, 2030 10:00 AM → 11:00 AM',
+    'March 4, 2030 1:00 AM (GMT+9) → 1:30 AM',
+    '2030/03/04 10:00 (GMT+9) → 11:00',
+  ]) {
+    const { types, values } = read(cell);
+    assert.deepEqual(
+      values[1],
+      { When: '2030-03-04T00:00:00.000Z', [KEPT]: cell },
+      cell
+    );
+    assert.deepEqual(types, { When: 'date', [KEPT]: 'text' });
+  }
+  const long = '2030/03/04 10:00 (GMT+9) → 2030/03/05 11:00 (GMT+9)';
+  assert.deepEqual(read(long).values[1], {
+    When: '2030-03-04T00:00:00.000Z',
+    'When(終了)': '2030-03-05T00:00:00.000Z',
+    [KEPT]: long,
+  });
+});
+
+test('a column with no cell of its type stays the text it is', () => {
+  const rows = [csvRow('50%'), csvRow('100%'), csvRow('')].map((row) => ({
+    ...row,
+    properties: stampRow('number', '', row.values[1]!).properties,
+  }));
+  const { types, values } = readFields(rows, { When: { type: 'number' } });
+  assert.deepEqual(types, { When: 'text' });
+  assert.deepEqual(values[0], { When: '50%' });
+});
+
+test('columns kept for unreadable cells are hidden in every view', async () => {
+  const id = 'a'.repeat(32);
+  const csv = 'Tasks ' + id + '_all.csv';
+  const row = (name: string, count: string) =>
+    '<article><h1 class="page-title">' +
+    name +
+    '</h1><table class="properties"><tr class="property-row property-row-number"><th>Count</th><td>' +
+    count +
+    '</td></tr><tr class="property-row property-row-text"><th>Seen</th><td>x</td></tr></table></article>';
+  await planZipRows(
+    {
+      [csv]: 'Name,Count\nOne,3\nTwo,about 3\n',
+      ['Tasks ' + id + '/One.html']: row('One', '3'),
+      ['Tasks ' + id + '/Two.html']: row('Two', 'about 3'),
+    },
+    (plan, fetch) => {
+      const database = attributes(fetch(csv)!);
+      assert(database.type === 'database');
+      const kept = Object.values(database.fields).find(
+        ({ name }) => name === 'Count(文字列変換)'
+      )!;
+      const view = attributes(fetch(csv + '#table-view')!);
+      assert(view.type === 'database_view');
+      assert.deepEqual(
+        Object.values(view.fields!).map(({ id, display }) => [
+          id === kept.id,
+          display,
+        ]),
+        [
+          [false, true],
+          [false, true],
+          [true, false],
+        ]
+      );
+      // What the export's table left out is said, and what it holds is not.
+      assert.deepEqual(plan.columnsNotExported, [
+        { path: csv, name: 'Seen', type: 'text', rows: 2 },
+        { path: csv, name: 'Uses', type: 'relation' },
+      ]);
+      assert(
+        planDifferences(plan).some(
+          ({ code, setting }) =>
+            code === 'zip-column-not-exported' && setting === 'Uses'
+        )
+      );
+      assert.equal(plan.databasesWithoutSchema, undefined);
+    },
+    false,
+    undefined,
+    false,
+    {
+      format: 1,
+      fetchedAt: '2026-01-01T00:00:00.000Z',
+      missing: [],
+      databases: {
+        [id]: {
+          fields: {
+            Title: { type: 'title' },
+            Count: { type: 'number' },
+            Uses: { type: 'relation' },
+          },
+          schemaOnly: true,
+          rows: [],
+        },
+      },
+    }
+  );
 });
 
 test('a time in the CSV agrees with the same time in the HTML', () => {
@@ -5051,7 +5154,7 @@ test('a range keeps its last day where the schema types the column', () => {
       When: '2026-01-05T00:00:00.000Z',
       'When(終了)': '2026-01-09T00:00:00.000Z',
     },
-    { [KEPT]: timed },
+    { When: '2026-01-05T00:00:00.000Z', [KEPT]: timed },
   ]);
   // With the name of the last day taken, the column stays text whole.
   assert.deepEqual(

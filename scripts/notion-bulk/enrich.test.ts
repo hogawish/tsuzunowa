@@ -615,6 +615,12 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         ...emptyColumn,
         name: 'Stage(文字列変換)',
       });
+      // The column kept beside it is there to be shown, and starts hidden.
+      for (const view of [board, table])
+        assert.deepEqual(view.fields?.[emptyColumn.id], {
+          id: emptyColumn.id,
+          display: false,
+        });
       assert.deepEqual(storedRecord.fields[emptyColumn.id], {
         type: 'text',
         value: 'late offline text',
