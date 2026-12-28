@@ -17,6 +17,7 @@ import {
   ZipOutputError,
 } from '@colanode/server/lib/static-site/write-site';
 import { ZipWriter } from '@colanode/server/lib/static-site/zip-writer';
+import { storage } from '@colanode/server/lib/storage';
 import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
 
 const logger = createLogger('server:static-site');
@@ -242,6 +243,7 @@ export const startRun = (request: SiteRequest, gone?: AbortSignal) => {
       });
       await writeSite(site, zip, {
         openFile: readStoredFile,
+        openIcon: (id) => storage.download(`avatars/${id}.jpeg`),
         signal,
         onProgress: (change) => void report({ ...change, state: 'writing' }),
       });

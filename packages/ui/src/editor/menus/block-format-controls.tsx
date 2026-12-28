@@ -2,6 +2,7 @@ import { Editor } from '@tiptap/core';
 import { toast } from 'sonner';
 
 import { BlockAlignControls } from '@colanode/ui/editor/menus/block-align-controls';
+import { ContainerIconControl } from '@colanode/ui/editor/menus/container-icon-control';
 import {
   blockTypes,
   canConvertBlock,
@@ -13,7 +14,6 @@ import {
   setBlockBackground,
   type BlockKind,
 } from '@colanode/ui/lib/block-formatting';
-import { containerIcon } from '@colanode/ui/lib/container';
 import { editContainer } from '@colanode/ui/lib/container-actions';
 import { editorColors, editorTextColors } from '@colanode/ui/lib/editor';
 import { cn } from '@colanode/ui/lib/utils';
@@ -39,9 +39,6 @@ export const BlockFormatControls = ({
   const container =
     target.node.type.name === 'blockquote' &&
     target.node.attrs.container === true;
-  const icon = containerIcon(target.node.attrs.icon);
-  const icons = ['💡', '📌', '✅', '⚠️', '💬', '📝'];
-  if (icon && !icons.includes(icon)) icons.push(icon);
   const hasText = target.node.textContent.length > 0;
   const current = {
     color: currentTextColor(target.node),
@@ -64,25 +61,13 @@ export const BlockFormatControls = ({
             {container ? 'Unwrap container' : 'Wrap in container'}
           </button>
           {container && (
-            <label className="flex items-center justify-between text-xs font-medium">
-              Container icon
-              <select
-                className="rounded border bg-popover p-1 text-sm"
-                value={icon ?? ''}
-                onChange={(event) =>
-                  apply(() =>
-                    editContainer(editor, blockId, 'icon', event.target.value)
-                  )
-                }
-              >
-                <option value="">None</option>
-                {icons.map((value) => (
-                  <option key={value} value={value}>
-                    {value}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <ContainerIconControl
+              editor={editor}
+              icon={target.node.attrs.icon}
+              onPick={(icon) =>
+                apply(() => editContainer(editor, blockId, 'icon', icon))
+              }
+            />
           )}
         </>
       )}

@@ -194,7 +194,10 @@ it('lets others go first while a long table is written', async () => {
   });
   const most = await watch((count) => {
     touch = count;
-    return writeSite(site, zip, { loadBodies: async () => new Map() });
+    return writeSite(site, zip, {
+      loadBodies: async () => new Map(),
+      openIcon: async () => Promise.reject(new Error('No icons here')),
+    });
   });
   expect(written).toBeGreaterThan(ROWS * 100);
   expect(most).toBeGreaterThan(0);

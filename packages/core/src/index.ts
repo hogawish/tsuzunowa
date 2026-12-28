@@ -65,6 +65,7 @@ export * from './types/node-archive';
 export * from './lib/agent-input';
 export * from './lib/column-widths';
 export * from './lib/agent-blocks';
+export * from './lib/container-icon';
 export * from './lib/agent-database';
 
 export * from './registry/nodes/database-canvas';

@@ -35,6 +35,7 @@ import {
   filterReferences,
   fitsField,
   mapValue,
+  readBlockIcon,
   type SourceAddress,
 } from './mapping';
 
@@ -250,6 +251,7 @@ export const collectTransfer = async (
       unavailable.add(id);
       notes.push({ code: 'file-unavailable', nodeId: item.id });
     }
+    for (const block of blocks) addIcon(readBlockIcon(block));
     return [...blocks];
   };
 
@@ -522,6 +524,11 @@ export const writeTransfer = async (
         const users = [node, ...(node.kind === 'database' ? node.views : [])];
         for (const user of users.filter(({ avatar }) => avatar === icon.id)) {
           delete user.avatar;
+          manifest.notes.push({ code: 'icon-unavailable', nodeId: node.id });
+        }
+        for (const block of 'body' in node ? (node.body ?? []) : []) {
+          if (readBlockIcon(block) !== icon.id) continue;
+          block.attrs = { ...block.attrs, icon: null };
           manifest.notes.push({ code: 'icon-unavailable', nodeId: node.id });
         }
       }

@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { buildEditorContent, mapContentsToBlocks } from '@colanode/client/lib';
 import { getBlockIndent, type RichTextContent } from '@colanode/core';
+import { ContainerIcons } from '@colanode/ui/components/documents/container-icons';
 import { DocumentBlockMenu } from '@colanode/ui/components/documents/document-block-menu';
 import { Button } from '@colanode/ui/components/ui/button';
 import { sharedDocumentEditorClass } from '@colanode/ui/editor/classes';
@@ -305,6 +306,7 @@ export const SharedPageEditor = ({
       <DocumentBlockMenu editor={editor} documentId={pageId}>
         <EditorContent editor={editor} />
       </DocumentBlockMenu>
+      {editor && <ContainerIcons editor={editor} />}
       {externalReference && (
         <ExternalReferenceDialog
           request={externalReference}

@@ -25,6 +25,7 @@ import {
 } from '@colanode/client/types';
 import { RichTextContent, richTextContentSchema } from '@colanode/core';
 import { mergeUpdates, YDoc } from '@colanode/crdt';
+import { ContainerIcons } from '@colanode/ui/components/documents/container-icons';
 import { DocumentBlockMenu } from '@colanode/ui/components/documents/document-block-menu';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -670,6 +671,7 @@ export const DocumentEditor = ({
       <DocumentBlockMenu editor={editor} documentId={node.id}>
         <EditorContent editor={editor} />
       </DocumentBlockMenu>
+      {editor && <ContainerIcons editor={editor} />}
       {externalReferenceRequest && (
         <ExternalReferenceDialog
           request={externalReferenceRequest}

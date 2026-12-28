@@ -111,6 +111,8 @@ connection, prepare it on the server first.
 
 ## Differences from the app
 
-Uploaded icons are shown as the first letter of the title. Code has no syntax
+Uploaded icons of pages are shown as the first letter of the title. Those of
+containers are included as images, and one that the server cannot read leaves an
+empty square. Code has no syntax
 colors, Mermaid diagrams are shown as their source, and only the light
 appearance exists. Comments, history and sharing are not included.
