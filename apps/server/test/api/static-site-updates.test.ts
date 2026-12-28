@@ -209,7 +209,9 @@ it('takes along new results of rollups, though no row was changed', async () => 
       fields,
     });
   const hours = (value: number) => ({ hours: { type: 'number', value } });
-  const task = await addRow(tasks, 'Task', hours(4321));
+  // The export lists a SHA-256 of every file, and four digits alone can turn up
+  // in one. A number with a decimal point cannot.
+  const task = await addRow(tasks, 'Task', hours(4321.5));
   const projects = await site.add(IdType.Database, {
     type: 'database',
     parentId: site.page,
@@ -258,7 +260,7 @@ it('takes along new results of rollups, though no row was changed', async () => 
   await addRow(projects, 'Steady project', related(steady));
   await calculateSpace(site.space);
   await update();
-  expect(await folderText()).toContain('4321');
+  expect(await folderText()).toContain('4321.5');
 
   const setHours = async (value: number) =>
     expect(
@@ -276,16 +278,16 @@ it('takes along new results of rollups, though no row was changed', async () => 
   const twoPages = { added: 0, changed: 2, removed: 0 };
 
   // Until it is calculated anew, the old number must not stay either.
-  await setHours(8765);
+  await setHours(8765.5);
   expect(await update()).toMatchObject(twoPages);
   expect(await folderText()).toContain('Calculating');
-  expect(await folderText()).not.toContain('4321');
+  expect(await folderText()).not.toContain('4321.5');
   await expectSame();
 
   // Only the saved result changes here.
   await calculateSpace(site.space);
   expect(await update()).toMatchObject(twoPages);
-  expect(await folderText()).toContain('8765');
+  expect(await folderText()).toContain('8765.5');
   expect(await folderText()).not.toContain('Calculating');
   await expectSame();
   expect(await update()).toMatchObject({ changed: 0 });
