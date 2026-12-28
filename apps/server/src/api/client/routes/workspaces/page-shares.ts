@@ -31,7 +31,10 @@ import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { transferToNotion } from '@colanode/server/lib/notion-transfer';
 import { getPageTree, readPageAccess } from '@colanode/server/lib/page-access';
-import { readPageExport } from '@colanode/server/lib/page-export';
+import {
+  canReadExportTree,
+  readPageExport,
+} from '@colanode/server/lib/page-export';
 import { inviteToPage } from '@colanode/server/lib/page-invitations';
 import {
   readFolderScopePages,
@@ -47,6 +50,20 @@ import {
   mergeSharedPageBody,
   sharedPageBody,
 } from '@colanode/server/lib/page-shares';
+import { readAsPerson } from '@colanode/server/lib/static-site/access';
+import {
+  createSiteTicket,
+  createTicket,
+  readSiteProgress,
+} from '@colanode/server/lib/static-site/download';
+import {
+  deleteKeptSite,
+  listKeptSites,
+  openKeptSite,
+  readKeptSite,
+  startKeptSite,
+} from '@colanode/server/lib/static-site/kept';
+import { SiteRefusedError } from '@colanode/server/lib/static-site/run';
 import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
 
 const params = z.object({ workspaceId: z.string(), pageId: z.string() });
@@ -613,6 +630,146 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           message: 'Export content is unavailable.',
         });
       return result;
+    }
+  );
+
+  instance.post(
+    '/:pageId/static-site',
+    {
+      schema: {
+        params,
+        body: z.object({
+          everything: z.boolean().default(false),
+          maxFileSize: z.number().int().min(0).nullable().default(null),
+          /** Writes it on the server, to be downloaded later. */
+          keep: z.boolean().default(false),
+        }),
+      },
+    },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { id: workspaceId, user } = request.workspace;
+      const { pageId } = request.params;
+      // Refused here already, where the person can still be told why.
+      const rows = (await canReadChatNode(workspaceId, pageId))
+        ? await fetchNodeTree(pageId)
+        : [];
+      if (
+        rows.at(-1)?.id !== pageId ||
+        rows.some((row) => row.workspace_id !== workspaceId) ||
+        !(await canReadExportTree(rows.map(mapNode), user.id))
+      )
+        return reply.code(404).send({
+          code: ApiErrorCode.NotFound,
+          message: 'Export content is unavailable.',
+        });
+      const { keep, ...options } = request.body;
+      const input = { workspaceId, userId: user.id, rootId: pageId, options };
+      if (!keep) return createSiteTicket(input);
+      try {
+        const reader = await readAsPerson(workspaceId, user.id);
+        return { id: await startKeptSite(input, reader) };
+      } catch (error) {
+        if (!(error instanceof SiteRefusedError)) throw error;
+        return reply.code(error.reason === 'room' ? 507 : 409).send({
+          code: ApiErrorCode.BadRequest,
+          message: error.message,
+        });
+      }
+    }
+  );
+
+  instance.get(
+    '/:pageId/static-site',
+    { schema: { params } },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { id: workspaceId, user } = request.workspace;
+      return {
+        exports: await listKeptSites(
+          { workspaceId, userId: user.id },
+          request.params.pageId
+        ),
+      };
+    }
+  );
+
+  instance.post(
+    '/:pageId/static-site/:exportId/ticket',
+    { schema: { params: params.extend({ exportId: z.string().max(100) }) } },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { pageId, exportId } = request.params;
+      const owner = {
+        workspaceId: request.workspace.id,
+        userId: request.workspace.user.id,
+      };
+      const site = await readKeptSite(exportId, owner);
+      if (!site?.progress.archive)
+        return reply.code(404).send({
+          code: ApiErrorCode.NotFound,
+          message: 'This export is not here any more. Please export again.',
+        });
+      // The ticket is checked in full when it is used. Here the person can
+      // still be told that access has changed.
+      const opened = await openKeptSite(
+        exportId,
+        owner,
+        await readAsPerson(owner.workspaceId, owner.userId)
+      );
+      if (!opened || opened === 'changed')
+        return reply.code(403).send({
+          code: ApiErrorCode.NotFound,
+          message:
+            'You may not open everything in this export any more. Please export again.',
+        });
+      await opened.close();
+      return {
+        ticket: await createTicket({
+          ...owner,
+          id: exportId,
+          rootId: pageId,
+          options: { everything: false, maxFileSize: null },
+          isKept: true,
+        }),
+      };
+    }
+  );
+
+  instance.delete(
+    '/:pageId/static-site/:exportId',
+    { schema: { params: params.extend({ exportId: z.string().max(100) }) } },
+    async (request, reply) => {
+      const { id: workspaceId, user } = request.workspace;
+      const deleted = await deleteKeptSite(request.params.exportId, {
+        workspaceId,
+        userId: user.id,
+      });
+      return deleted
+        ? { success: true }
+        : reply.code(404).send({
+            code: ApiErrorCode.NotFound,
+            message: 'This export is not here any more.',
+          });
+    }
+  );
+
+  instance.get(
+    '/:pageId/static-site/:exportId',
+    { schema: { params: params.extend({ exportId: z.string().max(100) }) } },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const progress = await readSiteProgress(
+        request.params.exportId,
+        request.workspace.id,
+        request.workspace.user.id
+      );
+      if (!progress)
+        return reply.code(404).send({
+          code: ApiErrorCode.NotFound,
+          message: 'This export is not known any more.',
+        });
+      return progress;
     }
   );
 

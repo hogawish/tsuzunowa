@@ -11,7 +11,7 @@ const copyTemplates = async () => {
 
   const files = await fs.readdir(srcDir);
   for (const file of files) {
-    if (!file.endsWith('.html')) {
+    if (!/\.(html|css|js)$/.test(file)) {
       continue;
     }
 

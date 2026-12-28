@@ -318,6 +318,53 @@ change is committed checks the new state. An already delivered response or
 downloaded content cannot be recalled. The new API is designed for trusted
 network origins with HTTPS outside the loopback environment.
 
+### Static web pages
+
+A key with read access can export a page, folder, database or row, with
+everything below it, as the
+[static web pages](static-site-export.md) that the app offers. The paths are
+below `/agent/v1/workspaces/{workspaceId}`.
+
+| Request | Purpose |
+| --- | --- |
+| `POST /nodes/{nodeId}/static-site` | Ask for an export |
+| `GET /static-sites/{exportId}?wait=30` | How far it is, or what is in it |
+| `GET /static-sites/{exportId}/file` | Fetch the ZIP. `Range` continues a broken download |
+| `DELETE /static-sites/{exportId}` | Stop it, or delete it |
+
+The body of the POST is optional, and so is everything in it:
+
+- `attachments`: `all` (default), `100mb` or `10mb` for those up to that size,
+  or `none`.
+- `everything`: `true` adds a table with all rows and columns to each
+  database. By default the export has what the views show.
+- `wait`: up to 50 seconds to wait for the end.
+- `download`: `true` answers with the ZIP itself if it is ready within `wait`,
+  with its id in `X-Export-Id` and what is missing in `X-Export-Missing`.
+  Otherwise the answer is the usual one with the id, and the export goes on.
+
+A small page takes one request with `{"wait": 50, "download": true}`.
+
+While it is written, the answer has `state` (`waiting`, `reading` or
+`writing`) and `progress`. When it is `done`, `contents` counts pages,
+databases, rows and attachments, `file` has the size, SHA-256 and time of
+expiry, and `missing` tells what is not in it: attachments that could not be
+read (listed with their ids and the reason, the first 200), attachments above
+the chosen size, and databases that a page shows and the key may not read. `complete` is true when nothing is missing. When it is
+`failed`, `error` says why.
+
+Only what the key itself may read is included. **Unlike the other routes, an
+export has the names of people:** the display names of those who appear on its
+pages, such as in an assignee column or a mention. `contents.namesOfPeople`
+counts them. It has no email addresses, pictures or ids of people, and names
+nobody who does not appear.
+
+Refused requests: 429 while another export is being written, 409 when five
+are kept already, 507 when the disk is running low, 403 when the key may not
+read everything in the archive any more, and 404 for exports of other keys and
+expired ones. `static-site.request`, `static-site.download` and
+`static-site.delete` are recorded with the key's other operations.
+
 ## Validation
 
 Synthetic API tests cover two keys for the same account, cross-Space and

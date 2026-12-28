@@ -36,6 +36,11 @@ it('keeps shared record card content while omitting action buttons from HTML exp
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ userId: 'reader', workspaceId: 'workspace' }),
 }));
+// Asks the server for earlier exports as soon as the dialog opens. It has its
+// own test in static-site-export.test.tsx.
+vi.mock('@colanode/ui/components/pages/kept-static-sites', () => ({
+  KeptStaticSites: () => null,
+}));
 vi.mock('react-intersection-observer', () => ({
   useInView: () => ({ ref: () => {}, inView: false }),
 }));
