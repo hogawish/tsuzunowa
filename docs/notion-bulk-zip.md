@@ -904,6 +904,18 @@ database's columns, or the page of a row that shows the column;
 `databasesWithoutSchema` counts the databases with no snapshot. `enrich` does
 not supply their values.
 
+`values` in the configuration supplies relations, formulas and rollups that were
+read from Notion separately. It is the absolute path of a folder with one JSON
+file for each database, named by its ID; `notion-values.ts` has the format. A
+row is matched by its ID, never by its title, and a column the export does have
+keeps the values of the export. A relation becomes a relation column; a formula
+or a rollup becomes text. A related row that is not in this import is left out,
+and so is the text of a result that may name one; both are listed in
+`relationsWithheld`. `addedFromNotion` in the plan report says how much was
+added and when it was read, which can be later than the export. The files also
+describe the other columns of their databases, so `rows` is not needed for that.
+The values are part of the plan: use a new empty `output` to change them.
+
 Properties seen only in row HTML or in the API snapshot also appear, with no
 destination field ID when the export lacks that column. Keep the reports and
 harvest files private. Use a new plan to collect this metadata from a

@@ -28,6 +28,12 @@ import {
   type NotionDatabase,
   type RowsFile,
 } from './notion-rows';
+import {
+  createValueWriter,
+  relatedDatabase,
+  valueFields,
+  type NotionValues,
+} from './notion-values';
 import { pairRowsByValues, type LooseRowReason } from './pair-by-values';
 import { rowFolderOwners } from './row-folders';
 import {
@@ -440,6 +446,25 @@ export type PlanSummary = {
     rows?: number;
   }[];
   /**
+   * What was read from Notion for the columns the export left out. Left out
+   * when the run was given no such values.
+   */
+  addedFromNotion?: {
+    /** When the first and the last of them were read. */
+    readFrom: string;
+    readTo: string;
+    databases: number;
+    columns: number;
+    /** Cells with a value. */
+    values: number;
+    /** Exported rows of those databases that Notion no longer had. */
+    rowsNotRead: number;
+    /** Values that Notion could not give, or not whole. */
+    incomplete: number;
+    /** Results that may name a row this import does not hold. */
+    withheld: number;
+  };
+  /**
    * Databases whose columns in Notion are not known here, so a column their
    * export left out is only found where the page of a row shows it.
    */
@@ -802,7 +827,9 @@ export async function buildPlan(
   pairRowsByTitle = false,
   notionRows?: RowsFile,
   sourceUnion?: SourceUnion,
-  timeZone?: string
+  timeZone?: string,
+  /** Values the export has no columns for, as they were read from Notion. */
+  values?: NotionValues
 ): Promise<PlanSummary> {
   const dom = new JSDOM('');
   const placed = placeDataSources(
@@ -821,7 +848,8 @@ export async function buildPlan(
       pairRowsByTitle,
       placed.notionRows,
       sourceUnion,
-      timeZone
+      timeZone,
+      values
     );
   } finally {
     dom.window.close();
@@ -867,7 +895,9 @@ async function planWithDocument(
   pairRowsByTitle = false,
   notionRows?: RowsFile,
   sourceUnion?: SourceUnion,
-  timeZone?: string
+  timeZone?: string,
+  /** Values the export has no columns for, as they were read from Notion. */
+  values?: NotionValues
 ): Promise<PlanSummary> {
   const rootId = generateId(IdType.Page);
   const warnings = new Set([
@@ -2095,6 +2125,16 @@ async function planWithDocument(
     const id = archiveSourceId(record.path);
     if (id && !recordsByArchiveId.has(id)) recordsByArchiveId.set(id, record);
   }
+  const databaseIdOf = (item: Item) => {
+    const id = idsByPath.get(item.path) ?? archiveDatabaseId(item.path);
+    return id && csvById.get(id) !== null ? id : undefined;
+  };
+  const valuesOf = (item: Item) => values?.get(databaseIdOf(item) ?? '');
+  const databasesByNotionId = new Map<string, Item>();
+  for (const item of items.values()) {
+    const id = item.kind === 'database' ? databaseIdOf(item) : undefined;
+    if (id) databasesByNotionId.set(id, item);
+  }
   // Every row has its ID by now, so a relation can name the rows it points
   // at instead of keeping their names as text.
   const relationLookup: RelationLookup = (_row, href) => {
@@ -2111,6 +2151,74 @@ async function planWithDocument(
       ? { recordId: target.id, databaseId: database.id }
       : undefined;
   };
+  const addedColumns = new Map<Item, ReadonlySet<number>>();
+  if (values) {
+    const added = {
+      readFrom: '',
+      readTo: '',
+      databases: 0,
+      columns: 0,
+      values: 0,
+      rowsNotRead: 0,
+      incomplete: 0,
+      withheld: 0,
+    };
+    const writer = createValueWriter(values, recordsByArchiveId, timeZone);
+    for (const item of items.values()) {
+      const table = valuesOf(item);
+      if (item.kind !== 'database' || !table) continue;
+      const missing = writer.missing(
+        table,
+        item.columns ?? [],
+        ({ rowId, column, value }) => {
+          const row = recordsByArchiveId.get(rowId);
+          if (!row || row.parent !== item.path) return;
+          added.withheld++;
+          totals.relationsWithheld.push({
+            database: item.path,
+            path: row.path,
+            name: column,
+            value,
+            target: value,
+            reason: 'not-checked',
+            rollup: true,
+          });
+          totals.relationsWithheldCount++;
+          warnings.add(relationsWithheldWarning);
+        }
+      );
+      if (!missing.length) continue;
+      const columns = [...(item.columns ?? [])];
+      const start = columns.length;
+      item.columns = [...columns, ...missing.map(({ column }) => column.name)];
+      addedColumns.set(item, new Set(missing.map((_, index) => start + index)));
+      const read = new Map(table.rows.map((row) => [row.id, row]));
+      for (const recordId of item.records ?? []) {
+        const row = recordsById.get(recordId)!;
+        const rowId = archiveSourceId(row.path) ?? '';
+        const source = read.get(rowId);
+        if (!source) added.rowsNotRead++;
+        const cells = missing.map(({ column, cells }) => {
+          if (source?.values[column.id]?.complete === false) added.incomplete++;
+          return cells.get(rowId) ?? '';
+        });
+        added.values += cells.filter(Boolean).length;
+        row.values = [
+          ...Array.from(
+            { length: start },
+            (_, index) => row.values?.[index] ?? ''
+          ),
+          ...cells,
+        ];
+      }
+      added.databases++;
+      added.columns += missing.length;
+      if (!added.readFrom || table.readAt < added.readFrom)
+        added.readFrom = table.readAt;
+      if (table.readAt > added.readTo) added.readTo = table.readAt;
+    }
+    totals.addedFromNotion = added;
+  }
   const rollupNames = readRollupNames(
     items.values(),
     readRelationTargets,
@@ -2135,18 +2243,28 @@ async function planWithDocument(
     // The fields planner is told the row, not where it came from; this says
     // which row each one was, for the report.
     const rowPaths = new Map(rows.map((row) => [row, row.path] as const));
-    const apiId = idsByPath.get(item.path) ?? archiveDatabaseId(item.path);
-    const apiSource =
-      apiId && csvById.get(apiId) !== null
-        ? notionRows?.databases[apiId]
+    const apiId = databaseIdOf(item);
+    const apiSource = apiId ? notionRows?.databases[apiId] : undefined;
+    const table = valuesOf(item);
+    const apiFields =
+      apiSource || table
+        ? { ...(table && valueFields(table)), ...apiSource?.fields }
         : undefined;
+    const related = (table?.columns ?? []).flatMap((column) => {
+      const id = relatedDatabase(column);
+      const target = id && databasesByNotionId.get(id);
+      const field = apiFields?.[column.name];
+      return target && field?.type === 'relation'
+        ? [[column.name, { ...field, databaseId: target.id }] as const]
+        : [];
+    });
     const columns = planNotionFields(
       item.columns ?? [],
       rows,
       warnings,
       item.name,
       (name) => totals.fieldFallbacks.push({ path: item.path, name }),
-      apiSource?.fields,
+      apiFields && { ...apiFields, ...Object.fromEntries(related) },
       (typed) => totals.fieldsTypedFromApi.push({ path: item.path, ...typed }),
       timeZone,
       () =>
@@ -2178,11 +2296,11 @@ async function planWithDocument(
         item,
         rows,
         columns,
-        apiId && apiSource && notionRows
+        apiId && apiFields
           ? {
               databaseId: apiId,
-              fetchedAt: notionRows.fetchedAt,
-              fields: apiSource.fields,
+              fetchedAt: apiSource ? notionRows!.fetchedAt : table!.readAt,
+              fields: apiFields,
             }
           : undefined
       )
@@ -2666,9 +2784,10 @@ async function planWithDocument(
           ];
         // A CSV gives a file as its encoded path. Text that only looks like
         // one is no file of the export.
+        const added = parent && addedColumns.get(parent);
         propertyFiles = (parent?.columns ?? []).map((name, index) => ({
           name,
-          links: (item.values?.[index] ?? '')
+          links: (added?.has(index) ? '' : (item.values?.[index] ?? ''))
             .split(/,\s*/)
             .filter((value) => value.includes('/'))
             .map((value) => {
