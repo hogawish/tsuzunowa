@@ -28,7 +28,7 @@ import {
   type NotionDatabase,
   type RowsFile,
 } from './notion-rows';
-import { pairRowsByValues } from './pair-by-values';
+import { pairRowsByValues, type LooseRowReason } from './pair-by-values';
 import { rowFolderOwners } from './row-folders';
 import {
   rowsWithoutBody,
@@ -107,6 +107,7 @@ import {
   notionCsvFolderStem,
   readCollections,
   selectRowBodies,
+  shortStem,
   wholeNotionTable,
   type Collection,
   type CollectionRow,
@@ -144,10 +145,31 @@ type Item = NotionImportRow & {
   titleLink?: string;
   /**
    * No file of its own: a page standing in for an ancestor Notion names but
-   * the export left out, so the items below it keep their nesting.
+   * the export left out, so the items below it keep their nesting, or a page
+   * made to hold others, which then says in `text` what they are.
    */
-  standIn?: { notionId: string };
+  standIn?: { notionId?: string; text?: string };
   ambiguousPropertyTypes?: Map<string, Set<string>>;
+};
+
+export type LooseRowPage = {
+  path: string;
+  /** The database it is kept beside, where only one can be meant. */
+  databasePath?: string;
+  reason: LooseRowReason;
+};
+
+const looseRowMessages: Record<LooseRowReason, string> = {
+  'no-values':
+    'The export gives this page no values, and no row is left that it could be.',
+  template:
+    'This page is no row of its database, but most likely one of its templates.',
+  'several-rows':
+    'Rows with different values fit this page, and the export does not say which is its own.',
+  'several-pages':
+    'More pages fit a row of the database than it has rows like it.',
+  'no-row': 'No row of the database has the title and values of this page.',
+  'no-table': 'The export has no table this page could be a row of.',
 };
 
 export type DatabaseColumnTypes = {
@@ -445,6 +467,12 @@ export type PlanSummary = {
   notionStandInParents: number;
   /** Pages the archive marks as rows that no database claimed. */
   unclaimedRowPages: number;
+  /** Row pages that became pages of their own, and why. */
+  looseRowPages?: LooseRowPage[];
+  /** Rows, in all databases, that no page of the export was joined to. */
+  rowsWithoutPage?: number;
+  /** Rows Notion lists that the CSV left out, made from their pages. */
+  rowsAddedFromPages?: number;
   /** Row pages without a database whose values were written into their text. */
   rowValuePages?: number;
   /** Row bodies paired to a row by title alone, when that was allowed. */
@@ -603,6 +631,13 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
             : ''),
       })
     ),
+    ...(plan.looseRowPages ?? []).map(({ path, databasePath, reason }) => ({
+      code: 'row-page-kept-as-page',
+      source: { path },
+      ...(databasePath && { setting: databasePath }),
+      reason,
+      message: looseRowMessages[reason],
+    })),
     ...plan.fieldFallbacks.map(({ path, name }) => ({
       code: 'zip-field-kept-as-text',
       source: { path },
@@ -1072,12 +1107,49 @@ async function planWithDocument(
       harvestedDatabaseOwners.set(id, table?.database ?? null);
   }
   const rowOwners = rowFolderOwners(csvTables, aliases);
-  const byValues = pairRowsByValues(
+  // The page of a row shows its values. The export leaves them out where the
+  // row has none, so only the folder tells that this is the page of a row.
+  const withoutValues = new Set<Item>();
+  const pageFolders = new Set<string>();
+  for (const item of items.values())
+    if (item.kind === 'page')
+      for (const name of [stem(item.path), shortStem(item.path)])
+        pageFolders.add(name);
+  for (const item of items.values()) {
+    if (item.kind !== 'page' || item.row || !item.html) continue;
+    if (pageFolders.has(dir(item.path).slice(0, -1))) continue;
+    const id = notionId(stem(item.path));
+    const known = id ? notionParents?.get(id) : undefined;
+    if (known && known.kind !== 'database') continue;
+    if (!rowOwners.byFolder(item).size) continue;
+    item.row = true;
+    if (!known) withoutValues.add(item);
+  }
+  const {
+    paired: byValues,
+    loose: withoutRow,
+    added: addedRows,
+  } = pairRowsByValues(
     csvTables,
     items.values(),
     rowOwners,
-    notionParents
+    notionParents,
+    notionRows
   );
+  // A link to a page looks like the page being there. Where the folder and the
+  // values say the page is a row, it is only a link.
+  for (const [source, children] of childPaths)
+    childPaths.set(
+      source,
+      children.filter((path) => {
+        const child = items.get(path);
+        if (!child || !byValues.has(child)) return true;
+        return (
+          !notionParents?.has(notionId(stem(path)) ?? '') &&
+          pageFolders.has(dir(path).slice(0, -1))
+        );
+      })
+    );
   const boundByDb = new Map<
     string,
     ReturnType<typeof bindRows<CollectionRow>>
@@ -1194,6 +1266,11 @@ async function planWithDocument(
     // dropped is already named among the differences above.
     ...weaklyPaired.filter(({ path }) => assignedBodyPaths.has(path)),
   ];
+  for (const [body, { table, row }] of addedRows) {
+    if (bodies.get(row) !== body) continue;
+    table.rows.push(row);
+    totals.rowsAddedFromPages = (totals.rowsAddedFromPages ?? 0) + 1;
+  }
   let valuePaired = 0;
   for (const difference of claimedByValues)
     if (assignedBodyPaths.has(difference)) valuePaired++;
@@ -1258,6 +1335,7 @@ async function planWithDocument(
 
   for (const { path, database, rows } of csvTables)
     attachRows(database, rows, path);
+  totals.rowsWithoutPage = unpairedCsvRows;
   if (unpairedCsvRows)
     warnings.add(
       `Kept ${unpairedCsvRows} CSV ${unpairedCsvRows === 1 ? 'row' : 'rows'} without paired body pages. These rows lacked a matching body or unambiguous ownership evidence.`
@@ -1835,6 +1913,50 @@ async function planWithDocument(
     const owner = folderOwner(item, unused);
     if (owner && !inside(owner, item)) item.parent = owner.path;
   }
+  // A row page without a row would be listed among the pages around its
+  // database. It is kept on a page of its own beside the database instead,
+  // which says what the pages on it are.
+  const looseRowPages: LooseRowPage[] = [];
+  for (const item of [...items.values()]) {
+    if (!item.row || item.kind !== 'page') continue;
+    const { table, reason: why } = withoutRow.get(item) ?? {
+      reason: 'no-row' as const,
+    };
+    const reason =
+      withoutValues.has(item) && (why === 'template' || why === 'no-row')
+        ? 'no-values'
+        : why;
+    const database = table?.database;
+    looseRowPages.push({
+      path: item.path,
+      ...(database && { databasePath: database.path }),
+      reason,
+    });
+    const beside = database?.parent ? items.get(database.parent) : undefined;
+    if (!database || !beside || inside(beside, item)) continue;
+    const template = reason === 'template';
+    const path =
+      (template ? '#row-templates/' : '#pages-without-row/') + database.path;
+    if (!items.has(path))
+      items.set(path, {
+        id: generateId(IdType.Page),
+        path,
+        name:
+          database.name +
+          (template ? ' のテンプレート' : ' の行と結び付かなかったページ'),
+        kind: 'page',
+        parent: beside.path,
+        standIn: {
+          text: template
+            ? 'このページは移行時に作られたものです。下にあるのはデータベースの行ではなく、行を作るときのテンプレートと思われるページです。'
+            : 'このページは移行時に作られたものです。下にあるのはデータベースの行の本文ですが、どの行のものかを書き出しから決められませんでした。',
+        },
+      });
+    item.parent = path;
+  }
+  totals.looseRowPages = looseRowPages.sort((a, b) =>
+    a.path.localeCompare(b.path)
+  );
   for (const item of items.values())
     if (item.row && item.kind === 'page' && !item.parent)
       totals.unclaimedRowPages++;
@@ -2392,6 +2514,7 @@ async function planWithDocument(
         }
       } else if (item.standIn) {
         const href =
+          item.standIn.notionId &&
           'https://www.notion.so/' + item.standIn.notionId.replace(/-/g, '');
         content = [
           {
@@ -2399,20 +2522,26 @@ async function planWithDocument(
             content: [
               {
                 type: 'text',
-                text: 'このページは移行時に作られたものです。Notionにある元のページは書き出しに含まれていなかったため、下にぶら下がるページの並びを保つために名前だけを置いています。',
+                text:
+                  item.standIn.text ??
+                  'このページは移行時に作られたものです。Notionにある元のページは書き出しに含まれていなかったため、下にぶら下がるページの並びを保つために名前だけを置いています。',
               },
             ],
           },
-          {
-            type: 'paragraph',
-            content: [
-              {
-                type: 'text',
-                text: href,
-                marks: [{ type: 'link', attrs: { href } }],
-              },
-            ],
-          },
+          ...(href
+            ? [
+                {
+                  type: 'paragraph',
+                  content: [
+                    {
+                      type: 'text',
+                      text: href,
+                      marks: [{ type: 'link', attrs: { href } }],
+                    },
+                  ],
+                },
+              ]
+            : []),
         ];
       } else if (item.kind === 'record') {
         const column = parent?.columns?.indexOf('Body') ?? -1;

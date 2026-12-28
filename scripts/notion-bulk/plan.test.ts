@@ -627,22 +627,13 @@ test('harvested row IDs place every body and keep ZIP and API column types disti
     files,
     (summary, fetch, body, report) => {
       const database = fetch(path)!;
-      // The last two rows read the same on every comparable column, so
-      // the export cannot say which body is which. Each still joins a row
-      // of its own rather than being left beside the database as a page.
-      // The first two differ in a value the pages show.
-      assert.equal(summary.valuePairedRows, 2);
-      assert.equal(summary.notionBoundRows, 2);
+      // The last two rows read the same in every column, so it makes no
+      // difference which body joins which of them. The first two differ in
+      // a value the pages show.
+      assert.equal(summary.valuePairedRows, 4);
+      assert.equal(summary.notionBoundRows, 0);
       assert.equal(summary.titlePairedRows, 0);
-      assert.deepEqual(
-        summary.rowBodyDifferences
-          .map(({ code, path }) => ({ code, path }))
-          .sort((a, b) => a.path.localeCompare(b.path)),
-        paths
-          .slice(2)
-          .sort()
-          .map((path) => ({ code: 'row-body-row-chosen-by-order', path }))
-      );
+      assert.deepEqual(summary.rowBodyDifferences, []);
       for (const [index, path] of paths.entries()) {
         const node = fetch(path)!;
         const attrs = attributes(node);
@@ -961,6 +952,93 @@ test('names the rows whose page is not in the export, by database', async () => 
   );
 });
 
+test('a link to the page of a row does not make it a page of its own', async () => {
+  const tasks = csvFile('Tasks', 'a'.repeat(32));
+  const body = 'Tasks/' + rowFile('Row', 'b'.repeat(32));
+  const other = rowFile('Other', 'c'.repeat(32));
+  await planZipRows(
+    {
+      [other]: page(childBlock(body, 'b')),
+      [tasks]: 'Name,State\nRow,Open',
+      [body]: propertyRows([['text', 'State', 'Open']]) + page('<p>text</p>'),
+    },
+    (summary, fetch) => {
+      assert.equal(attributes(fetch(body)!).type, 'record');
+      assert.equal(fetch(body)!.parent_id, fetch(tasks)!.id);
+      assert.deepEqual(summary.looseRowPages, []);
+    }
+  );
+});
+
+test('keeps pages without a row on a page beside their database', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const tasks = csvFile('Home/Tasks', id('a'));
+  const home = rowFile('Home', id('9'));
+  const row = (title: string, state: string, note: string) =>
+    propertyRows([
+      ['text', 'State', state],
+      ['text', 'Note', note],
+    ]).replace('>Row<', '>' + title + '<') + page('<p>text</p>');
+  const inTasks = (name: string, digit: string) =>
+    'Home/Tasks/' + rowFile(name, id(digit));
+  await planZipRows(
+    {
+      [home]: page('<p>home</p>'),
+      // The last row holds no value at all.
+      [tasks]:
+        'Name,State,Note\r\nTwin,Open,https://example.com/1\r\nTwin,Open,https://example.com/2\r\nDone,Shut,\r\n,,\r\n',
+      [inTasks('Twin', '1')]: row('Twin', 'Open', 'a link'),
+      [inTasks('Done', '2')]: row('Done', 'Shut', ''),
+      [inTasks('Untitled', '3')]: row('', '', ''),
+      [inTasks('Unknown', '4')]: row('Unknown', 'Shut', ''),
+      // The export shows no values here, and every fitting row has its page.
+      [inTasks('Bare', '6')]: page('<p>text</p>'),
+      ['Elsewhere/' + rowFile('Lone', id('5'))]: row('Lone', 'Open', ''),
+    },
+    (summary, fetch, body) => {
+      assert.equal(attributes(fetch(inTasks('Untitled', '3'))!).type, 'record');
+      assert.deepEqual(summary.looseRowPages, [
+        {
+          path: 'Elsewhere/' + rowFile('Lone', id('5')),
+          reason: 'no-table',
+        },
+        {
+          path: inTasks('Bare', '6'),
+          databasePath: tasks,
+          reason: 'no-values',
+        },
+        {
+          path: inTasks('Twin', '1'),
+          databasePath: tasks,
+          reason: 'several-rows',
+        },
+        {
+          path: inTasks('Unknown', '4'),
+          databasePath: tasks,
+          reason: 'no-row',
+        },
+      ]);
+      assert.equal(summary.rowsWithoutPage, 2);
+      const holder = fetch('#pages-without-row/' + tasks)!;
+      assert.equal(holder.parent_id, fetch(home)!.id);
+      assert.equal(attributes(holder).type, 'page');
+      assert.match(body(holder), /どの行のものか/);
+      for (const [name, digit] of [
+        ['Twin', '1'],
+        ['Unknown', '4'],
+        ['Bare', '6'],
+      ] as const)
+        assert.equal(fetch(inTasks(name, digit))!.parent_id, holder.id);
+      assert.equal(
+        planDifferences(summary).filter(
+          ({ code }) => code === 'row-page-kept-as-page'
+        ).length,
+        4
+      );
+    }
+  );
+});
+
 test('tells rows without a page from rows whose page is not known', async () => {
   const id = (digit: string) => digit.repeat(32);
   const row = (columns: string[]) =>
@@ -1094,7 +1172,7 @@ test('keeps folder and exact Notion ID associations without guessing on duplicat
       'Install.html': page('<p>Unrelated flat page</p>'),
       [manual]: page('<p>Explicit body</p>'),
       'Alpha/Repeat.html': page(
-        '<p>Two rows in the folder claim this body</p>'
+        '<p>Two equal rows in the folder fit this body</p>'
       ),
       'Conflicts.csv': 'Name\nSetup',
       'Conflicts.html': page(
@@ -1114,14 +1192,15 @@ test('keeps folder and exact Notion ID associations without guessing on duplicat
       assert.equal(attributes(fetch('Alpha/Café.html')!).type, 'record');
       assert(body(fetch(manual)!).includes('Explicit body'));
       assert.equal(attributes(fetch('Install.html')!).type, 'page');
-      assert.equal(attributes(fetch('Alpha/Repeat.html')!).type, 'page');
+      // The rows are equal in every column, so either is right.
+      assert.equal(attributes(fetch('Alpha/Repeat.html')!).type, 'record');
       assert.equal(attributes(fetch('Beta.csv#row-0')!).type, 'record');
       assert.equal(attributes(fetch('Conflicts.html#row-0')!).type, 'record');
       assert.equal(attributes(fetch('Conflicts/Setup.html')!).type, 'page');
       assert.equal(attributes(fetch('Flat setup.html')!).type, 'page');
       assert.equal(summary.records, 7);
       assert(
-        summary.warnings.some((warning) => warning.includes('4 CSV rows'))
+        summary.warnings.some((warning) => warning.includes('3 CSV rows'))
       );
     }
   );
@@ -1804,8 +1883,10 @@ test('restores ID-less folders, CSV bodies and children linked from records', as
       assert.equal(fetch(child)!.parent_id, fetch(row)!.id);
       assert.equal(fetch(plain)!.parent_id, fetch(top)!.id);
       assert.equal(fetch(linked)!.parent_id, fetch(top)!.id);
-      assert.equal(fetch(loose)!.parent_id, fetch('#unresolved-parents')!.id);
-      assert(summary.unresolvedParents.includes(loose));
+      const beside = fetch('#pages-without-row/' + db)!;
+      assert.equal(fetch(loose)!.parent_id, beside.id);
+      assert.equal(beside.parent_id, fetch(top)!.id);
+      assert.equal(summary.looseRowPages![0]!.path, loose);
     }
   );
 });
@@ -2005,7 +2086,11 @@ test('keeps view ownership ahead of a weaker folder match when the first column 
         assert.equal(fetch(real)!.parent_id, fetch(csv)!.id);
         assert.equal(fetch(other)!.parent_id, summary.rootId);
         assert.equal(fetch(weak)!.parent_id, fetch('#unresolved-parents')!.id);
-        assert.equal(summary.rowBodyDifferences.length, 0);
+        // It is named, because its folder is the one of the database.
+        assert.deepEqual(
+          summary.rowBodyDifferences.map(({ path }) => path),
+          [weak]
+        );
       },
       reverse
     );
@@ -2067,7 +2152,10 @@ test('prefers a closer ID-less folder and stops at a database in mixed exports',
     },
     (summary, fetch) => {
       assert.equal(fetch(child)!.parent_id, fetch(inner)!.id);
-      assert.equal(fetch(loose)!.parent_id, fetch('#unresolved-parents')!.id);
+      assert.equal(
+        fetch(loose)!.parent_id,
+        fetch('#pages-without-row/' + db)!.id
+      );
       assert.equal(fetch(matched)!.parent_id, fetch(db)!.id);
       assert.equal(fetch(db)!.parent_id, fetch(prefix + '.html')!.id);
     }
@@ -3980,6 +4068,23 @@ test('a folder Notion shortened still names the database when only one can own i
       const owners = summary.linkedDatabaseOwners!;
       assert.equal(owners[0]!.outcome, 'database');
       assert.equal(owners[0]!.match, 'shortened');
+    }
+  );
+});
+
+test('a folder named with digits of an ID belongs to that page', async () => {
+  const first = 'Plan 1111' + 'c'.repeat(24) + '2222.html';
+  const second = 'Plan 3333' + 'd'.repeat(24) + '4444.html';
+  const child = 'Plan 3333-4444/' + rowFile('Notes', 'e'.repeat(32));
+  await planZipRows(
+    {
+      [first]: page('<p>one</p>'),
+      [second]: page('<p>two</p>'),
+      [child]: page('<p>notes</p>'),
+    },
+    (summary, fetch) => {
+      assert.equal(fetch(child)!.parent_id, fetch(second)!.id);
+      assert(!summary.unresolvedParents.includes(child));
     }
   );
 });

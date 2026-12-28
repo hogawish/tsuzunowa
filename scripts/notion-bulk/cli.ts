@@ -884,6 +884,22 @@ async function main() {
           notionApi: plan.notionBoundRows ?? 0,
           title: plan.titlePairedRows ?? 0,
           values: plan.valuePairedRows ?? 0,
+          addedFromPages: plan.rowsAddedFromPages ?? 0,
+        },
+        // Always given, because nothing else shows a row that went wrong:
+        // verify compares the server with this plan.
+        rowPages: {
+          keptAsPages: plan.looseRowPages?.length ?? null,
+          reasons: Object.fromEntries(
+            [...new Set(plan.looseRowPages?.map(({ reason }) => reason))].map(
+              (reason) => [
+                reason,
+                plan.looseRowPages!.filter((page) => page.reason === reason)
+                  .length,
+              ]
+            )
+          ),
+          rowsWithoutPage: plan.rowsWithoutPage ?? null,
         },
         differences: [
           ...splitExportDifferences(source.splitExports ?? []),

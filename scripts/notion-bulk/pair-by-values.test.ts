@@ -46,17 +46,25 @@ const table = (path: string, ...rows: string[][]) => {
   const database: Page = { path, kind: 'database', name: 'Tasks' };
   return { path, database, rows: rows.map((values) => ({ values })) };
 };
+const settle = (
+  tables: ReturnType<typeof table>[],
+  pages: Page[],
+  parents?: Parameters<typeof pairRowsByValues>[3],
+  rows?: Parameters<typeof pairRowsByValues>[4]
+) =>
+  pairRowsByValues(
+    tables,
+    pages,
+    rowFolderOwners(tables, new Map()),
+    parents,
+    rows
+  );
 const pair = (
   tables: ReturnType<typeof table>[],
   pages: Page[],
   parents?: Parameters<typeof pairRowsByValues>[3]
 ) => {
-  const paired = pairRowsByValues(
-    tables,
-    pages,
-    rowFolderOwners(tables, new Map()),
-    parents
-  );
+  const { paired } = settle(tables, pages, parents);
   return pages.map((page) => {
     const claim = paired.get(page);
     return claim && claim.table.rows.indexOf(claim.row);
@@ -89,7 +97,7 @@ test('a page takes the one row its title and values fit', () => {
           'Twin',
           cell('date', 'Due', '<time>@January 2, 2026</time>')
         ),
-        // Two rows read the same.
+        // Two rows read the same, so either serves.
         rowPage(
           'Tasks/Same.html',
           'Same',
@@ -111,7 +119,7 @@ test('a page takes the one row its title and values fit', () => {
         ),
       ]
     ),
-    [2, 1, undefined, undefined, 6, undefined]
+    [2, 1, 3, undefined, 6, undefined]
   );
 });
 
@@ -163,6 +171,184 @@ test('a page that fits a row of two databases is placed only by its parent', () 
   );
 });
 
+test('what is settled decides the rows that are left', () => {
+  const tasks = table(
+    CSV,
+    ['Name', 'State', 'Note'],
+    ['Twin', 'Red', ''],
+    ['Twin', 'Red', 'https://example.com/a'],
+    ['Same', 'Red', ''],
+    ['Same', 'Red', '']
+  );
+  const red = cell('select', 'State', choice('Red'));
+  const pages = [
+    // How the CSV words this note cannot be compared.
+    rowPage('Tasks/Twin.html', 'Twin', red, cell('text', 'Note', 'a page')),
+    rowPage('Tasks/Twin 2.html', 'Twin', red, cell('text', 'Note', '')),
+    ...[1, 2, 3].map((n) => rowPage(`Tasks/Same ${n}.html`, 'Same', red)),
+  ];
+  assert.deepEqual(pair([tasks], pages), [
+    2,
+    1,
+    // Three pages for two equal rows: one is no row, and which is unknown.
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  const { loose } = settle([tasks], pages);
+  assert.deepEqual(
+    pages.slice(2).map((page) => loose.get(page)?.reason),
+    ['several-pages', 'several-pages', 'several-pages']
+  );
+});
+
+test('a value the page does not list speaks against a row', () => {
+  const tasks = table(CSV, ['Name', 'State'], ['', ''], ['', 'Red'], ['A', '']);
+  assert.deepEqual(
+    pair(
+      [tasks],
+      [
+        rowPage('Tasks/Untitled.html', 'Untitled'),
+        rowPage('Tasks/A.html', 'A', cell('person', 'Owner', 'Someone')),
+      ]
+    ),
+    [1, 3]
+  );
+});
+
+test('a date with a time belongs to the row that has the time', () => {
+  const tasks = table(
+    CSV,
+    ['Name', 'Due'],
+    ['Twin', 'January 2, 2026'],
+    ['Twin', 'January 2, 2026 3:00 PM']
+  );
+  const due = (text: string) => cell('date', 'Due', `<time>${text}</time>`);
+  assert.deepEqual(
+    pair(
+      [tasks],
+      [
+        rowPage('Tasks/Twin.html', 'Twin', due('January 2, 2026 3:00 PM')),
+        rowPage('Tasks/Twin 2.html', 'Twin', due('January 2, 2026')),
+      ]
+    ),
+    [2, 1]
+  );
+});
+
+test('a title that mentions a page is found by the page it names', () => {
+  const first = 'Plan%20A%20' + 'c'.repeat(32) + '.html';
+  const second = 'Plan%20B%20' + 'd'.repeat(32) + '.html';
+  const tasks = table(
+    CSV,
+    ['Name', 'State'],
+    [`Untitled (${first}) `, 'Red'],
+    [`Untitled (${second}) done`, 'Red']
+  );
+  const red = cell('select', 'State', choice('Red'));
+  assert.deepEqual(
+    pair(
+      [tasks],
+      [
+        rowPage('Tasks/B.html', `<a href="../${second}">@Plan B</a> done`, red),
+        rowPage(
+          'Tasks/A.html',
+          `<a href="../${first}">@Plan with a long name</a>`,
+          red
+        ),
+      ]
+    ),
+    [2, 1]
+  );
+});
+
+test('the folder may be named after another table of the same database', () => {
+  const database = 'a1b2' + 'c'.repeat(24) + 'd3e4';
+  const [empty, filled] = ['Board', 'Shots'].map((name, index) =>
+    table(
+      `Board ${database}_${name} ${String(index).repeat(32)}_all.csv`,
+      ['Name', 'State'],
+      ...(index
+        ? [
+            ['One', 'Red'],
+            ['Two', 'Red'],
+          ]
+        : [])
+    )
+  );
+  const red = cell('select', 'State', choice('Red'));
+  const pages = [
+    rowPage('Board/One.html', 'One', red),
+    rowPage('Board a1b2-d3e4/Two.html', 'Two', red),
+  ];
+  const { paired } = settle([empty!, filled!], pages);
+  assert.deepEqual(
+    pages.map((page) => paired.get(page)?.row),
+    [filled!.rows[1], filled!.rows[2]]
+  );
+});
+
+test('Notion tells a template from a row, and a row the CSV left out', () => {
+  const [row, extra, template] = ['c', 'd', 'e'].map((c) => c.repeat(32));
+  const parent = { parent: 'a'.repeat(32), kind: 'database' as const };
+  const tasks = table(CSV, ['Name', 'State'], ['One', 'Red']);
+  const red = cell('select', 'State', choice('Red'));
+  const pages = [
+    rowPage(`Tasks/One ${template}.html`, 'One', red),
+    rowPage(`Tasks/One ${row}.html`, 'One', red),
+    rowPage(`Tasks/Untitled ${extra}.html`, 'Untitled', red),
+  ];
+  const { paired, loose, added } = settle(
+    [tasks],
+    pages,
+    new Map([row, extra, template].map((id) => [id!, parent])),
+    {
+      format: 1,
+      fetchedAt: '2026-01-01T00:00:00.000Z',
+      missing: [],
+      databases: {
+        ['a'.repeat(32)]: {
+          fields: {},
+          rows: [row, extra].map((id) => ({ id: id!, title: '', values: {} })),
+        },
+      },
+    }
+  );
+  assert.equal(loose.get(pages[0]!)?.reason, 'template');
+  assert.equal(paired.get(pages[1]!)?.row, tasks.rows[1]);
+  assert.deepEqual(added.get(pages[2]!)?.row.values, ['', 'Red']);
+  // A row deleted after the export is not listed, but its row is there.
+  const later = table(CSV, ['Name', 'State'], ['One', 'Red'], ['Two', 'Red']);
+  const deleted = rowPage(`Tasks/Two ${template}.html`, 'Two', red);
+  const kept = settle(
+    [later],
+    [deleted, pages[1]!],
+    new Map([row, template].map((id) => [id!, parent])),
+    {
+      format: 1,
+      fetchedAt: '2026-01-01T00:00:00.000Z',
+      missing: [],
+      databases: {
+        ['a'.repeat(32)]: {
+          fields: {},
+          rows: [{ id: row!, title: '', values: {} }],
+        },
+      },
+    }
+  );
+  assert.equal(kept.paired.get(deleted)?.row, later.rows[2]);
+  assert.equal(kept.loose.size, 0);
+  // Without Notion, a page left over once every row has one is no row.
+  const alone = settle(
+    [tasks],
+    [pages[1]!, rowPage('Tasks/Form.html', 'Form')]
+  );
+  assert.deepEqual(
+    [...alone.loose.values()].map(({ reason }) => reason),
+    ['template']
+  );
+});
+
 test('a value is compared the way each side writes it', () => {
   assert.equal(sameValue(property('text', 'one<br>two'), 'one\ntwo'), true);
   assert.equal(
@@ -180,5 +366,9 @@ test('a value is compared the way each side writes it', () => {
   assert.deepEqual(namedTimes('2026/01/02 → 2026/01/04'), [
     { date: '2026-1-2' },
     { date: '2026-1-4' },
+  ]);
+  assert.deepEqual(namedTimes('2026/01/02 9:00 (GMT+9) → 10:30'), [
+    { date: '2026-1-2', time: '9:00' },
+    { date: '2026-1-2', time: '10:30' },
   ]);
 });

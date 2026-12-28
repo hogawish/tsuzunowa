@@ -1040,7 +1040,32 @@ has no page for a row, `row-body-not-exported` in the report lists the row by
 name under its database. Its values are imported, but its text is not.
 `row-body-undecided` lists the rows whose page may be one of the pages the
 export has, where nothing in the export says which. Its message gives the
-number of those pages. They are kept apart from the rows. A body can be
+number of those pages. They are kept apart from the rows.
+
+A page of a row is also found by its values. Its title and every value it
+lists have to fit the row. Rows that hold the very same values count as one,
+because it makes no difference which of them a page is joined to. Where rows
+with different values fit, none is chosen.
+
+A page that finds no row stays a page. It is kept on a page made beside its
+database, not among the other pages there: one page for the likely templates
+of the database, one for the pages whose row could not be told. The report
+lists each as `row-page-kept-as-page` with the reason, and `rowPages` gives
+the totals, also when they are zero: `keptAsPages`, and `rowsWithoutPage` for
+the rows no page was joined to. Check both before `apply`. `verify` compares
+the server with the plan, so it cannot find a page that the plan misplaced.
+
+| Reason          | Meaning                                                                    |
+| --------------- | -------------------------------------------------------------------------- |
+| `template`      | Notion does not list the page as a row, or every row already has its page. |
+| `no-values`     | The export gives the page no values, and no row is left that it could be.  |
+| `several-rows`  | Rows with different values fit the page.                                   |
+| `several-pages` | More pages fit a row than there are rows like it.                          |
+| `no-row`        | No row has the title and values of the page.                               |
+| `no-table`      | The export has no table for the page.                                      |
+
+A row that Notion lists and the CSV leaves out is made from its page.
+`addedFromPages` counts these. A body can be
 paired through the database's export folder, a body reference in the row, or a
 matching link in the database's companion HTML table. If the same row appears
 in multiple HTML tables, the planner collects every occurrence first. An exact
