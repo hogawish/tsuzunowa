@@ -1,5 +1,6 @@
 import {
   isLinkAddress,
+  readFieldCell,
   type DatabaseViewLayout,
   type FieldAttributes,
 } from '@colanode/core';
@@ -61,6 +62,19 @@ export const renderValue = (
   record: SiteRecord,
   references: SiteValueReferences
 ): SiteValue => {
+  const { original } = readFieldCell(record.fields, field);
+  // The type of the column was changed and cannot hold what the cell held.
+  if (original !== null)
+    return {
+      html: tag(
+        'span',
+        {
+          class: 'original',
+          title: 'Not converted when the type of this column was changed',
+        },
+        escapeHtml(original)
+      ),
+    };
   const value = record.fields[field.id]?.value;
   const ids = Array.isArray(value)
     ? value

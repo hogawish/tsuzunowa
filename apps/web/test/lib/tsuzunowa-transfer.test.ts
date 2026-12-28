@@ -13,6 +13,7 @@ import {
   fieldAttributesSchema,
   generateId,
   IdType,
+  readFieldCell,
   type DatabaseAttributes,
   type DatabaseViewAttributes,
   type FieldAttributes,
@@ -449,6 +450,48 @@ describe('a file brought into another workspace', () => {
     expect(new Set(tasks.views.map((view) => view.layout))).toEqual(
       new Set(layouts)
     );
+  });
+
+  it('keeps what a column was before its type was changed', async () => {
+    const [was, now, option] = [
+      generateId(IdType.Field),
+      generateId(IdType.Field),
+      generateId(IdType.SelectOption),
+    ];
+    const options = {
+      [option]: { id: option, name: 'n/a', color: 'red', index: 'a0' },
+    };
+    const database = made.source.create(IdType.Database, {
+      type: 'database',
+      parentId: made.root,
+      name: 'Prices',
+      fields: {
+        [now]: {
+          id: now,
+          type: 'number',
+          name: 'Price',
+          index: 'a0',
+          previous: [{ id: was, type: 'select', options }],
+        },
+      },
+    });
+    made.source.create(IdType.Record, {
+      type: 'record',
+      parentId: database,
+      databaseId: database,
+      name: 'Unpriced',
+      fields: { [was]: { type: 'string', value: option } },
+    });
+    const { bytes, notes } = await made.source.export(made.root);
+    const target = emptyWorkspace();
+    const { plan } = await importInto(target, bytes);
+    expect([...notes, ...plan.notes]).toEqual([]);
+    const [, prices] = nodeNamed(target, 'Prices');
+    const [, row] = nodeNamed(target, 'Unpriced');
+    const [field] = Object.values((prices as DatabaseAttributes).fields);
+    const values = (row as RecordAttributes).fields;
+    expect(readFieldCell(values, field!).original).toBe('n/a');
+    expect(Object.keys(values)).not.toContain(was);
   });
 
   it('is written out again with the same content', async () => {

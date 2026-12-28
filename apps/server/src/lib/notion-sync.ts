@@ -1,6 +1,11 @@
 import { sql } from 'kysely';
 
-import { UserStatus, notionSourceId, type FieldValue } from '@colanode/core';
+import {
+  clearCell,
+  UserStatus,
+  notionSourceId,
+  type FieldValue,
+} from '@colanode/core';
 import {
   NotionRateError,
   NotionReadError,
@@ -438,7 +443,7 @@ export async function executeNotionSync(runId: string) {
                 for (const key of keys)
                   if (key !== 'name') {
                     const value = next[key];
-                    if (value === null) delete fields[key];
+                    if (value === null) clearCell(fields, key, db.fields[key]);
                     else fields[key] = value as FieldValue;
                   }
                 return {

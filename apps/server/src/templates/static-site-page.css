@@ -588,6 +588,28 @@ input[type='checkbox']:disabled:checked::before {
   font-size: 0.875rem;
 }
 
+/* A value the type of its column could not hold. The sign and the line tell it
+   from a real one where the colour does not. */
+.original {
+  color: var(--muted-foreground);
+  font-style: italic;
+  text-decoration: underline dashed;
+  text-underline-offset: 0.25em;
+}
+
+.original::before {
+  content: '!' / 'Not converted: ';
+  display: inline-block;
+  width: 1.2em;
+  margin-right: 0.35em;
+  border: 1px solid currentcolor;
+  border-radius: 50%;
+  font-size: 0.7em;
+  font-style: normal;
+  line-height: 1.1;
+  text-align: center;
+}
+
 .file {
   margin: 0.25rem 0;
 }

@@ -49,6 +49,7 @@ import { CanvasUpdateMutationHandler } from './nodes/canvas-update';
 import { ContentReviewMutationHandler } from './nodes/content-review';
 import { DatabaseAheadFetchMutationHandler } from './nodes/database-ahead-fetch';
 import { DatabaseOptionsAddMutationHandler } from './nodes/database-options-add';
+import { FieldChangeMutationHandler } from './nodes/field-change';
 import { FileAheadFetchMutationHandler } from './nodes/file-ahead-fetch';
 import { NodeAheadFetchMutationHandler } from './nodes/node-ahead-fetch';
 import { NodeArchiveMutationHandler } from './nodes/node-archive';
@@ -105,6 +106,7 @@ export const buildMutationHandlerMap = (
     'node.duplicate': new NodeDuplicateMutationHandler(app),
     'node.update': new NodeUpdateMutationHandler(app),
     'node.move': new NodeMoveMutationHandler(app),
+    'field.change': new FieldChangeMutationHandler(app),
     'node.archive': new NodeArchiveMutationHandler(app),
     'content.review': new ContentReviewMutationHandler(app),
     'notion.migration': new NotionMigrationHandler(app),

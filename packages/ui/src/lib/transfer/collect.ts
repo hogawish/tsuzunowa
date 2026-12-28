@@ -5,6 +5,7 @@ import {
   compareString,
   getIdType,
   IdType,
+  previousFields,
   TRANSFER_ORIGIN_KEY,
   type FieldAttributes,
   type PageExportChild,
@@ -309,7 +310,14 @@ export const collectTransfer = async (
 
     if (item.kind === 'database') {
       const fields = item.fields ?? {};
-      databases.set(item.id, fields);
+      databases.set(
+        item.id,
+        Object.fromEntries(
+          Object.values(fields)
+            .flatMap((field) => [field, ...previousFields(field)])
+            .map((field) => [field.id, field])
+        )
+      );
       for (const field of Object.values(fields))
         if (field.type === 'relation' && field.databaseId)
           nodeRefs.add(field.databaseId);

@@ -3,6 +3,7 @@ import { ChevronDown, Trash2 } from 'lucide-react';
 import {
   PhoneFieldAttributes,
   DatabaseViewFieldFilterAttributes,
+  notConvertedOperator,
 } from '@colanode/core';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { Button } from '@colanode/ui/components/ui/button';
@@ -20,7 +21,10 @@ import {
 } from '@colanode/ui/components/ui/popover';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useViewFilter } from '@colanode/ui/hooks/use-view-filter';
-import { phoneFieldFilterOperators } from '@colanode/ui/lib/databases';
+import {
+  phoneFieldFilterOperators,
+  withNotConverted,
+} from '@colanode/ui/lib/databases';
 
 interface ViewPhoneFieldFilterProps {
   field: PhoneFieldAttributes;
@@ -28,7 +32,11 @@ interface ViewPhoneFieldFilterProps {
 }
 
 const isOperatorWithoutValue = (operator: string) => {
-  return operator === 'is_empty' || operator === 'is_not_empty';
+  return (
+    operator === 'is_empty' ||
+    operator === 'is_not_empty' ||
+    operator === notConvertedOperator
+  );
 };
 
 export const ViewPhoneFieldFilter = ({
@@ -41,10 +49,10 @@ export const ViewPhoneFieldFilter = ({
     filterId: filter.id,
   });
 
+  const operators = withNotConverted(phoneFieldFilterOperators, field);
   const operator =
-    phoneFieldFilterOperators.find(
-      (operator) => operator.value === filter.operator
-    ) ?? phoneFieldFilterOperators[0];
+    operators.find((operator) => operator.value === filter.operator) ??
+    operators[0];
 
   if (!operator) {
     return null;
@@ -89,7 +97,7 @@ export const ViewPhoneFieldFilter = ({
               </div>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              {phoneFieldFilterOperators.map((operator) => (
+              {operators.map((operator) => (
                 <DropdownMenuItem
                   key={operator.value}
                   onSelect={() => {

@@ -8,6 +8,8 @@ import {
   EmailFieldAttributes,
   FieldAttributes,
   isStringArray,
+  notConvertedOperator,
+  previousFieldIds,
   NumberFieldAttributes,
   PhoneFieldAttributes,
   SelectFieldAttributes,
@@ -181,6 +183,16 @@ export const buildFilterQuery = (
   const field = fields[filter.fieldId];
   if (!field) {
     return null;
+  }
+
+  if (filter.operator === notConvertedOperator) {
+    const earlier = previousFieldIds(field);
+    if (!earlier.length) return null;
+    // A list with nothing in it is read as the text [].
+    const held = earlier.map(
+      (id) => sql`n.attributes->'fields'->${id}->>'value' NOT IN ('', '[]')`
+    );
+    return sql<SqlBool>`(n.attributes->'fields'->${field.id}->>'value' IS NULL AND (${sql.join(held, sql` OR `)}))`;
   }
 
   switch (field.type) {

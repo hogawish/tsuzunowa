@@ -1,4 +1,12 @@
-import { getBlockIndent, getToggleHeadingLevel, readRollupAnswer, type Block, type BlockLeaf, type PageExportSnapshot } from '@colanode/core';
+import {
+  getBlockIndent,
+  getToggleHeadingLevel,
+  readFieldCell,
+  readRollupAnswer,
+  type Block,
+  type BlockLeaf,
+  type PageExportSnapshot,
+} from '@colanode/core';
 
 type Json = Record<string, unknown>;
 type Result = {
@@ -389,9 +397,10 @@ export const transferToNotion = async (options: {
           );
         }
         const first = block.type === 'toggle' ? children[0] : null;
-        const toggleHeading = block.type === 'toggle'
-          ? getToggleHeadingLevel(block.attrs?.headingLevel)
-          : null;
+        const toggleHeading =
+          block.type === 'toggle'
+            ? getToggleHeadingLevel(block.attrs?.headingLevel)
+            : null;
         if (toggleHeading) type = 'heading_' + toggleHeading;
         const value: Json =
           type === 'divider'
@@ -461,7 +470,8 @@ export const transferToNotion = async (options: {
           const value =
             field.type === 'rollup'
               ? readRollupAnswer(record.rollups?.[field.id])
-              : record.values?.[field.id]?.value;
+              : (readFieldCell(record.values ?? {}, field).original ??
+                record.values?.[field.id]?.value);
           const label = (value: unknown) =>
             (field.type === 'select' || field.type === 'multi_select') &&
             typeof value === 'string'

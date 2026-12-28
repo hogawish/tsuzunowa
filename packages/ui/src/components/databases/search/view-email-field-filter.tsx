@@ -3,6 +3,7 @@ import { ChevronDown, Trash2 } from 'lucide-react';
 import {
   EmailFieldAttributes,
   DatabaseViewFieldFilterAttributes,
+  notConvertedOperator,
 } from '@colanode/core';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { Button } from '@colanode/ui/components/ui/button';
@@ -20,7 +21,10 @@ import {
 } from '@colanode/ui/components/ui/popover';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useViewFilter } from '@colanode/ui/hooks/use-view-filter';
-import { emailFieldFilterOperators } from '@colanode/ui/lib/databases';
+import {
+  emailFieldFilterOperators,
+  withNotConverted,
+} from '@colanode/ui/lib/databases';
 
 interface ViewEmailFieldFilterProps {
   field: EmailFieldAttributes;
@@ -28,7 +32,11 @@ interface ViewEmailFieldFilterProps {
 }
 
 const isOperatorWithoutValue = (operator: string) => {
-  return operator === 'is_empty' || operator === 'is_not_empty';
+  return (
+    operator === 'is_empty' ||
+    operator === 'is_not_empty' ||
+    operator === notConvertedOperator
+  );
 };
 
 export const ViewEmailFieldFilter = ({
@@ -41,10 +49,10 @@ export const ViewEmailFieldFilter = ({
     filterId: filter.id,
   });
 
+  const operators = withNotConverted(emailFieldFilterOperators, field);
   const operator =
-    emailFieldFilterOperators.find(
-      (operator) => operator.value === filter.operator
-    ) ?? emailFieldFilterOperators[0];
+    operators.find((operator) => operator.value === filter.operator) ??
+    operators[0];
 
   if (!operator) {
     return null;
@@ -88,7 +96,7 @@ export const ViewEmailFieldFilter = ({
               </div>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              {emailFieldFilterOperators.map((operator) => (
+              {operators.map((operator) => (
                 <DropdownMenuItem
                   key={operator.value}
                   onSelect={() => {

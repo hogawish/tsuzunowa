@@ -3,6 +3,7 @@ import { ChevronDown, Trash2 } from 'lucide-react';
 import {
   UrlFieldAttributes,
   DatabaseViewFieldFilterAttributes,
+  notConvertedOperator,
 } from '@colanode/core';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { Button } from '@colanode/ui/components/ui/button';
@@ -20,7 +21,10 @@ import {
 } from '@colanode/ui/components/ui/popover';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useViewFilter } from '@colanode/ui/hooks/use-view-filter';
-import { urlFieldFilterOperators } from '@colanode/ui/lib/databases';
+import {
+  urlFieldFilterOperators,
+  withNotConverted,
+} from '@colanode/ui/lib/databases';
 
 interface ViewUrlFieldFilterProps {
   field: UrlFieldAttributes;
@@ -37,10 +41,10 @@ export const ViewUrlFieldFilter = ({
     filterId: filter.id,
   });
 
+  const operators = withNotConverted(urlFieldFilterOperators, field);
   const operator =
-    urlFieldFilterOperators.find(
-      (operator) => operator.value === filter.operator
-    ) ?? urlFieldFilterOperators[0];
+    operators.find((operator) => operator.value === filter.operator) ??
+    operators[0];
 
   if (!operator) {
     return null;
@@ -49,7 +53,9 @@ export const ViewUrlFieldFilter = ({
   const urlValue = filter.value as string | null;
 
   const hideInput =
-    operator.value === 'is_empty' || operator.value === 'is_not_empty';
+    operator.value === 'is_empty' ||
+    operator.value === 'is_not_empty' ||
+    operator.value === notConvertedOperator;
 
   return (
     <Popover
@@ -86,13 +92,14 @@ export const ViewUrlFieldFilter = ({
               </div>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              {urlFieldFilterOperators.map((operator) => (
+              {operators.map((operator) => (
                 <DropdownMenuItem
                   key={operator.value}
                   onSelect={() => {
                     const value =
                       operator.value === 'is_empty' ||
-                      operator.value === 'is_not_empty'
+                      operator.value === 'is_not_empty' ||
+                      operator.value === notConvertedOperator
                         ? null
                         : urlValue;
 

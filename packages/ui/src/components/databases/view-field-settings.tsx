@@ -1,9 +1,11 @@
-import { Eye, EyeOff, Trash2 } from 'lucide-react';
+import { ArrowRightLeft, Eye, EyeOff, Trash2 } from 'lucide-react';
 import { Fragment, useCallback, useState } from 'react';
 
+import { isConvertibleField } from '@colanode/core';
 import { FieldAddButton } from '@colanode/ui/components/databases/fields/field-add-button';
 import { FieldDeleteDialog } from '@colanode/ui/components/databases/fields/field-delete-dialog';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
+import { FieldTypeDialog } from '@colanode/ui/components/databases/fields/field-type-dialog';
 import { ViewFieldSortable } from '@colanode/ui/components/databases/view-field-sortable';
 import {
   Tooltip,
@@ -43,6 +45,8 @@ export const ViewFieldSettings = () => {
   };
 
   const [deleteFieldId, setDeleteFieldId] = useState<string | null>(null);
+  const [typeFieldId, setTypeFieldId] = useState<string | null>(null);
+  const typeField = database.fields.find(({ id }) => id === typeFieldId);
 
   const handleDisplayChange = useCallback(
     (input: MutationInput) => {
@@ -126,6 +130,21 @@ export const ViewFieldSettings = () => {
                         : 'Show field in this view'}
                     </TooltipContent>
                   </Tooltip>
+                  {database.canEdit &&
+                    !database.isLocked &&
+                    isConvertibleField(field) && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <ArrowRightLeft
+                            className="size-4 cursor-pointer"
+                            onClick={() => setTypeFieldId(field.id)}
+                          />
+                        </TooltipTrigger>
+                        <TooltipContent className="flex flex-row items-center gap-2">
+                          Change the type of this field
+                        </TooltipContent>
+                      </Tooltip>
+                    )}
                   {database.canEdit && !database.isLocked && (
                     <Tooltip>
                       <TooltipTrigger asChild>
@@ -153,6 +172,12 @@ export const ViewFieldSettings = () => {
         })}
         <FieldAddButton />
       </div>
+      {typeField && (
+        <FieldTypeDialog
+          field={typeField}
+          onClose={() => setTypeFieldId(null)}
+        />
+      )}
       {deleteFieldId && (
         <FieldDeleteDialog
           id={deleteFieldId}

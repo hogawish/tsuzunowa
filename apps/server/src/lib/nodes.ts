@@ -2,12 +2,16 @@ import { sql, type Kysely, type Transaction } from 'kysely';
 import { cloneDeep, isEqual } from 'lodash-es';
 
 import {
+  adaptLateFields,
+  adaptLateView,
   CanCreateNodeContext,
   CanDeleteNodeContext,
   CanUpdateAttributesContext,
+  carryLateValues,
   CreateNodeMutationData,
   DeleteNodeMutationData,
   extractNodeCollaborators,
+  FieldValue,
   generateId,
   getNodeModel,
   IdType,
@@ -497,6 +501,68 @@ export const publishNodeUpdate = ({
   }
 };
 
+/**
+ * Brings what a device wrote before it knew of a change of a column's type to
+ * the column as it is now. `isCurrent` says, once the write holds the Space,
+ * whether the columns it was read with are still the ones there.
+ */
+const adaptLateAttributes = async (
+  before: NodeAttributes | null,
+  after: NodeAttributes,
+  tree: SelectNode[]
+): Promise<{
+  attributes: NodeAttributes;
+  isCurrent: (trx: Transaction<DatabaseSchema>) => Promise<boolean>;
+}> => {
+  const asIs = { attributes: after, isCurrent: async () => true };
+  if (after.type === 'database') {
+    if (before?.type !== 'database') return asIs;
+    const fields = adaptLateFields(before.fields, after.fields);
+    return isEqual(fields, after.fields)
+      ? asIs
+      : { ...asIs, attributes: { ...after, fields } };
+  }
+  if (after.type !== 'record' && after.type !== 'database_view') return asIs;
+
+  const databaseId =
+    after.type === 'record' ? after.databaseId : after.parentId;
+  const node =
+    tree.find(({ id }) => id === databaseId) ?? (await fetchNode(databaseId));
+  if (node?.attributes.type !== 'database') return asIs;
+  const { fields } = node.attributes;
+  let attributes: NodeAttributes = after;
+  if (after.type === 'database_view') {
+    const view = adaptLateView(after, fields);
+    if (!isEqual(view, after)) attributes = view;
+  } else {
+    const changes = carryLateValues(
+      before?.type === 'record' ? before.fields : {},
+      after.fields,
+      fields
+    );
+    if (Object.keys(changes).length)
+      attributes = {
+        ...after,
+        fields: Object.fromEntries(
+          Object.entries({ ...after.fields, ...changes }).filter(
+            (entry): entry is [string, FieldValue] => entry[1] !== null
+          )
+        ),
+      };
+  }
+  return {
+    attributes,
+    isCurrent: async (trx) => {
+      const current = await trx
+        .selectFrom('nodes')
+        .select('revision')
+        .where('id', '=', databaseId)
+        .executeTakeFirst();
+      return !current || current.revision === node.revision;
+    },
+  };
+};
+
 export const createNodeFromMutation = async (
   workspace: WorkspaceContext,
   mutation: CreateNodeMutationData
@@ -511,7 +577,7 @@ export const createNodeFromMutation = async (
   }
 
   const ydoc = new YDoc(mutation.data);
-  const attributes = ydoc.getObject<NodeAttributes>();
+  let attributes = ydoc.getObject<NodeAttributes>();
   lap?.('decode');
   const allowed = await canWriteNodeAttributes(workspace.id, attributes);
   lap?.('writePolicy');
@@ -552,6 +618,13 @@ export const createNodeFromMutation = async (
 
   if (!model.canCreate(canCreateNodeContext)) {
     return MutationStatus.FORBIDDEN;
+  }
+
+  // A row made on a device that had not seen a change of a column's type.
+  const late = await adaptLateAttributes(null, attributes, tree);
+  if (late.attributes !== attributes) {
+    ydoc.update(model.attributesSchema, late.attributes);
+    attributes = ydoc.getObject<NodeAttributes>();
   }
 
   const rootId = tree[0]?.id ?? mutation.nodeId;
@@ -618,6 +691,8 @@ export const createNodeFromMutation = async (
       if (!createdNodeUpdate) {
         throw new Error('Failed to create node update');
       }
+      if (!(await late.isCurrent(trx)))
+        throw new Error('The columns of the database changed');
 
       const createdNode = await trx
         .insertInto('nodes')
@@ -766,6 +841,15 @@ const tryUpdateNodeFromMutation = async (
       attributes = ydoc.getObject<NodeAttributes>();
     }
   }
+  const late = await adaptLateAttributes(previousAttributes, attributes, tree);
+  if (late.attributes !== attributes) {
+    const carried = ydoc.update(
+      getNodeModel(node.type).attributesSchema,
+      late.attributes
+    );
+    if (carried) update = mergeUpdates([update, carried]);
+    attributes = ydoc.getObject<NodeAttributes>();
+  }
   // Parent changes must use the authorized subtree move transaction.
   if (
     ('parentId' in attributes ? attributes.parentId : null) !== node.parent_id
@@ -844,6 +928,8 @@ const tryUpdateNodeFromMutation = async (
       if (!createdNodeUpdate) {
         throw new Error('Failed to create node update');
       }
+      if (!(await late.isCurrent(trx)))
+        throw new Error('The columns of the database changed');
 
       const updatedNode = await trx
         .updateTable('nodes')
