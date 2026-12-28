@@ -172,17 +172,23 @@ export class ArchiveService {
     const removed = await this.workspace.database
       .transaction()
       .execute(async (trx) => {
-        // What was written here and has not reached the server stays.
-        const [nodes, documents, uploads, files] = [
+        // What was written here and has not reached the server stays. Only the
+        // queue tells: what the server has taken is not sent back to be
+        // confirmed from inside an archive.
+        const written = sql<string>`coalesce(
+          json_extract(data, '$.documentId'),
+          json_extract(data, '$.nodeId')
+        )`;
+        const [edits, uploads, files] = [
           await trx
-            .selectFrom('node_updates')
-            .select('node_id as id')
-            .where('node_id', 'in', ids)
-            .execute(),
-          await trx
-            .selectFrom('document_updates')
-            .select('document_id as id')
-            .where('document_id', 'in', ids)
+            .selectFrom('mutations')
+            .select(written.as('id'))
+            .where('type', 'in', [
+              'node.create',
+              'node.update',
+              'document.update',
+            ])
+            .where(written, 'in', ids)
             .execute(),
           await trx
             .selectFrom('uploads')
@@ -194,9 +200,7 @@ export class ArchiveService {
           await this.workspace.files.fetchUnsent(ids, trx),
         ];
         const unsent = new Set([
-          ...[...nodes, ...documents, ...uploads, ...files].map(
-            (row) => row.id
-          ),
+          ...[...edits, ...uploads, ...files].map((row) => row.id),
           // An edit that could not be stored yet needs the text it was made in.
           ...this.workspace.documents.unstoredEdits,
         ]);
@@ -221,9 +225,11 @@ export class ArchiveService {
           'document_states',
         ] as const)
           await trx.deleteFrom(table).where('id', 'in', gone).execute();
+        for (const table of ['node_updates', 'node_references'] as const)
+          await trx.deleteFrom(table).where('node_id', 'in', gone).execute();
         await trx
-          .deleteFrom('node_references')
-          .where('node_id', 'in', gone)
+          .deleteFrom('document_updates')
+          .where('document_id', 'in', gone)
           .execute();
         // This says that all files of a page are here.
         await trx

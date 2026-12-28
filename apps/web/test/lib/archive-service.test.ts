@@ -222,11 +222,36 @@ it('keeps what was written here until it is sent, and what is above it', async (
       created_at: createdAt,
     })
     .execute();
+  const queue = (type: string, data: object) =>
+    f.database
+      .insertInto('mutations')
+      .values({
+        id: type,
+        type,
+        data: JSON.stringify(data),
+        created_at: createdAt,
+        retries: 0,
+      } as never)
+      .execute();
+  const sent = () => f.database.deleteFrom('mutations').execute();
+  const updates = () =>
+    f.database.selectFrom('node_updates').select('id').execute();
+  await queue('node.update', { nodeId: grandchildId });
   await f.archive();
   expect(await f.held()).toEqual(all);
-  await f.database.deleteFrom('node_updates').execute();
+  await sent();
+  await queue('document.update', { documentId: grandchildId });
+  await new ArchiveService(f.service).init();
+  expect(await f.held()).toEqual(all);
+  expect(await updates()).toHaveLength(1);
+
+  // The server has taken it. It is not sent back from inside an archive, so
+  // the update is still listed as open here.
+  await sent();
+  await queue('node.interaction.seen', { nodeId: grandchildId });
   await new ArchiveService(f.service).init();
   expect(await f.held()).toEqual(outside);
+  expect(await updates()).toEqual([]);
 });
 
 it('keeps the text of an edit that could not be stored yet', async () => {
