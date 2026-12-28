@@ -56,6 +56,20 @@ describe('the URL of a file', () => {
     }
   );
 
+  it('takes the type of the file over the type of the response', async () => {
+    const response = () =>
+      new Blob([svg], { type: 'application/octet-stream' });
+    expect(await createFileUrl(response(), 'image/svg+xml')).toMatch(
+      /^data:image\/svg\+xml[;,]/
+    );
+    expect(created).not.toHaveBeenCalled();
+
+    await createFileUrl(response(), 'video/x-ms-wmv');
+    expect(created.mock.calls[0]![0].type).toBe('video/x-ms-wmv');
+    await createFileUrl(new Blob([svg], { type: 'image/png' }), 'text/html');
+    expect(created.mock.calls[1]![0].type).toBe('application/octet-stream');
+  });
+
   it.each([0, 1, 2, 3, 24_577, 786_431, 786_432, 786_433, 5_000_000])(
     'keeps every byte of a picture of %i bytes',
     async (size) => {

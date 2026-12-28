@@ -367,6 +367,45 @@ it('includes an unpreviewed image using the current reader’s authorized origin
   expect(download.mock.calls[0]![0]).not.toContain('synthetic-test-token');
 });
 
+it('exports an unpreviewed picture whose response names no type', async () => {
+  const download = vi
+    .spyOn(exports, 'downloadPageHtml')
+    .mockImplementation(() => {});
+  Object.assign(window, {
+    colanode: {
+      executeQuery: vi
+        .fn()
+        .mockResolvedValue({ url: 'http://localhost/drawing', headers: {} }),
+    },
+  });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue({
+      ok: true,
+      blob: async () =>
+        new Blob(['<svg/>'], { type: 'application/octet-stream' }),
+    })
+  );
+  renderExport(
+    <PageExport title="Images">
+      <SharedFileBlock
+        file={{
+          id: 'image1',
+          name: 'Drawing.svg',
+          subtype: 'image',
+          mimeType: 'image/svg+xml',
+        }}
+      />
+    </PageExport>
+  );
+  await openExport();
+  fireEvent.click(screen.getByRole('button', { name: 'Download HTML' }));
+  await waitFor(() => expect(download).toHaveBeenCalledOnce());
+  expect(download.mock.calls[0]![0]).toContain(
+    `data:image/svg+xml;base64,${btoa('<svg/>')}`
+  );
+});
+
 it.each([
   ['image/vnd.adobe.photoshop', 0, false],
   ['image/tiff', 0, false],

@@ -69,7 +69,7 @@ export const SharedFileBlock = ({
       if (!response.ok) throw new Error('File is unavailable.');
       const blob = await response.blob();
       if (controller.signal.aborted) return;
-      const url = await createFileUrl(blob);
+      const url = await createFileUrl(blob, file.mimeType);
       if (controller.signal.aborted) {
         URL.revokeObjectURL(url);
         return;
@@ -84,7 +84,7 @@ export const SharedFileBlock = ({
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [file.id, userId, load]);
+  }, [file.id, file.mimeType, userId, load]);
 
   return (
     <div

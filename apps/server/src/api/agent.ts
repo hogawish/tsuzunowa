@@ -39,6 +39,7 @@ import {
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
+import { setFileHeaders } from '@colanode/server/lib/storage/file-response';
 import { sendReadFailure } from '@colanode/server/lib/storage/read-failure';
 import {
   readStoredFile,
@@ -581,13 +582,15 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             .where('workspace_id', '=', workspace.id)
             .where('version_id', '=', file.version)
             .executeTakeFirst();
-          return upload?.uploaded_at ? upload : null;
+          return upload?.uploaded_at ? { upload, name: file.name } : null;
         }
       );
       if (!stored) return reply.code(404).send(unavailable);
       try {
-        const download = await readStoredFile(stored);
-        return reply.type('application/octet-stream').send(download.stream);
+        const download = await readStoredFile(stored.upload);
+        // An agent reads the bytes, so no type is passed on.
+        setFileHeaders(reply, { name: stored.name });
+        return reply.send(download.stream);
       } catch (error) {
         return sendReadFailure(request, reply, error, unavailable);
       }
