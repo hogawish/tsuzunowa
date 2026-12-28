@@ -349,6 +349,41 @@ function readDateRange(
     : undefined;
 }
 
+/**
+ * The days of a range that has a time in it, which a date column can show
+ * while the text with its times is kept beside it. The days are taken as they
+ * are written, so no clock moves them. A last day only where it is another
+ * day, since a column that is not a day long needs none.
+ */
+function timedRangeDays(
+  raw: string,
+  property?: NotionRowProperty | null
+): { start: string; end?: string } | undefined {
+  const texts = [raw, property?.text ?? '']
+    .map((text) => text.trim())
+    .filter((text) => text.includes('→') && /\d:\d{2}/.test(text));
+  const day = (text: string) => readDate(shownDate(text)?.slice(0, 10) ?? '');
+  const [first, ...rest] = texts.map((text) => {
+    const [from, to, ...more] = text.split('→').map((part) => part.trim());
+    const start = day(from!);
+    // The second half of a range within one day is only its time.
+    const end =
+      to && /^\d{1,2}:[0-5]\d(?:\s*[ap]m)?(?:\s*\([^)]*\))?$/i.test(to)
+        ? start
+        : day(to ?? '');
+    return start && end && !more.length && start <= end
+      ? { start, end }
+      : undefined;
+  });
+  if (
+    !first ||
+    rest.some((e) => e?.start !== first.start || e.end !== first.end) ||
+    (property?.date && property.date.slice(0, 10) !== first.start.slice(0, 10))
+  )
+    return undefined;
+  return first.end === first.start ? { start: first.start } : first;
+}
+
 function readValue(
   type: ImportedType,
   raw: string,
@@ -552,13 +587,14 @@ export function planNotionFields(
    */
   const keepRangeEnds = (name: string, column: number, heading: string) => {
     if (
-      !rows.some((row) =>
-        readDateRange(
-          row.values?.[column] ?? '',
-          row.properties?.get(name),
-          zone
-        )
-      )
+      !rows.some((row) => {
+        const raw = row.values?.[column] ?? '';
+        const property = row.properties?.get(name);
+        return (
+          readDateRange(raw, property, zone) ||
+          timedRangeDays(raw, property)?.end
+        );
+      })
     )
       return true;
     const endName = heading + '(終了)';
@@ -671,6 +707,22 @@ export function planNotionFields(
         known
       );
     const unreadableRows = rows.filter((row) => cell(row) === undefined).length;
+    // Not one cell reads as the type, as in a column of percentages. The typed
+    // column would stand empty with every value in the one kept beside it,
+    // which views do not show, so the column stays the text it is.
+    if (
+      unreadableRows &&
+      !rows.some(
+        (row) =>
+          (cell(row) ?? null) !== null ||
+          (type === 'date' &&
+            timedRangeDays(
+              row.values?.[column] ?? '',
+              row.properties?.get(name)
+            ))
+      )
+    )
+      return;
     const keptName = common.name + '(文字列変換)';
     // Without a free name for the kept text, the column stays text whole,
     // rather than losing the cells the narrower type cannot hold.
@@ -946,8 +998,11 @@ export function buildNotionRecordFields(
       continue;
     }
     if (isRangeEnd) {
-      const range = readDateRange(raw, row.properties?.get(name), zone);
-      if (range) fields[field.id] = { type: 'string', value: range.end };
+      const property = row.properties?.get(name);
+      const end = (
+        readDateRange(raw, property, zone) ?? timedRangeDays(raw, property)
+      )?.end;
+      if (end) fields[field.id] = { type: 'string', value: end };
     } else if (keepsTextFor) {
       // Only the cells the typed column beside it could not hold. A cell it
       // did hold is already there, and would read as two columns of one
@@ -991,7 +1046,12 @@ export function buildNotionRecordFields(
       field.type === 'boolean' ||
       field.type === 'number'
     ) {
-      const value = readValue(field.type, raw, row.properties?.get(name), zone);
+      const property = row.properties?.get(name);
+      const value =
+        readValue(field.type, raw, property, zone) ??
+        (field.type === 'date'
+          ? timedRangeDays(raw, property)?.start
+          : undefined);
       if (typeof value === 'string')
         fields[field.id] = { type: 'string', value };
       if (typeof value === 'boolean')

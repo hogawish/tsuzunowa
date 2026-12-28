@@ -841,7 +841,11 @@ Where the exported rows cannot settle a column's type and the harvest holds
 Notion's own schema for that database, the column is built from the schema
 instead. Cells the resulting type cannot hold keep their text in a column
 beside it named `<name>(文字列変換)`, so widening a type never drops a value;
-without a free name for that column the column stays text, whole. Web
+without a free name for that column the column stays text, whole. It also stays
+text where not one cell can be read as the type, as in a column of percentages.
+The kept columns are hidden in every view the import makes and can be shown
+from the view's column settings; `fieldsTypedFromApi` in the plan report counts
+the cells in each. Web
 addresses, email addresses and phone numbers can only arrive this way, since a
 CSV cannot tell them from any other text.
 
@@ -874,7 +878,8 @@ as in `(UTC)` or `(GMT+9)`, is used instead; the HTML may show it where its
 own `datetime` leaves it out. A row with only its CSV is read the same way,
 from `March 4, 2030 11:26 AM`, `March 4, 2030 17:00` or `2030/03/04 17:00`.
 A date such as `02/03/2026` does not say whether the day or the month comes
-first, and other zone names are not read, so those stay text. When the row was made and
+first, and other zone names are not read, so those stay text. A range with a
+time in it gives the date columns its days, and its text is kept as well. When the row was made and
 when it was last touched arrive as ordinary date columns, never as the app's
 own created_at and updated_at, which here would show the day of the import.
 
@@ -891,6 +896,13 @@ with the destination database and field IDs and field type.
   The database's `notionApi` entry gives the source database ID and snapshot
   timestamp. API types are retained alongside the HTML observations. Field
   creation still uses the ZIP's evidence and values.
+
+An export can leave out columns the database has, relations and formulas
+among them. `columnsNotExported` in the plan report lists those it can tell, and
+each is a `zip-column-not-exported` difference. It needs the snapshot of the
+database's columns, or the page of a row that shows the column;
+`databasesWithoutSchema` counts the databases with no snapshot. `enrich` does
+not supply their values.
 
 Properties seen only in row HTML or in the API snapshot also appear, with no
 destination field ID when the export lacks that column. Keep the reports and
