@@ -917,7 +917,10 @@ the wrong parent also fail.
 stops at one that differs. With either flag it is listed in `editedIcons` and as
 `icon-comparison-mismatch`. A server from before icons were part of its export
 cannot be compared: the number of icons is then in `uncheckedIcons`, and the
-status is `incomplete`. The bytes of an icon image are not compared.
+status is `incomplete`. The bytes of an icon image are not compared. The icon of
+a Callout is part of the body and is compared with it. Its image is uploaded
+before the pages, as the icons of pages are, and a stopped `apply` goes on
+without uploading it again.
 
 Titles are handled the same way. A strict run stops at a page, row or database
 that has been renamed. With either flag it is listed in `editedTitles`, with the

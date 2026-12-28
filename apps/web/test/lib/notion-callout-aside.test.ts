@@ -100,27 +100,31 @@ it('reads the color names of exported asides', () => {
   expect(plan.calloutDifferences ?? []).toEqual([]);
 });
 
-it('omits and reports icons that are not an emoji', () => {
+it('omits and reports icons that the ZIP does not hold', () => {
   const plan = read(
     aside(
       '<p>Built-in</p>',
       '',
       '<img class="icon notion-static-icon" src="https://example.invalid/icons/bell_gray.svg">'
     ) +
-      aside('<p>Own</p>', '', '<img class="icon" src="icon.png">') +
+      aside('<p>Missing</p>', '', '<img class="icon" src="gone.png">') +
+      aside('<p>Drawing</p>', '', '<img class="icon" src="icon.svg">') +
+      aside('<p>Large</p>', '', '<img class="icon" src="large.png">') +
       aside('<p>Unknown</p>', '', emoji('not an emoji')),
-    { 'icon.png': new Uint8Array([1, 2, 3]) }
+    {
+      'icon.svg': strToU8('<svg/>'),
+      'large.png': new Uint8Array(10 * 1024 * 1024 + 1),
+    }
   );
   const kept = containers(pageBody(plan));
-  expect(kept.map((block) => block.attrs?.icon)).toEqual([null, null, null]);
+  expect(kept.map((block) => block.attrs?.icon)).toEqual(Array(5).fill(null));
+  expect(kept.some((block) => block.attrs?.importIconPath)).toBe(false);
   expect(
     kept.map((block) => block.content!.map(({ content }) => content![0]!.text))
-  ).toEqual([['Built-in'], ['Own'], ['Unknown']]);
-  expect(plan.calloutDifferences?.map(({ code }) => code)).toEqual([
-    'callout-icon',
-    'callout-icon',
-    'callout-icon',
-  ]);
+  ).toEqual([['Built-in'], ['Missing'], ['Drawing'], ['Large'], ['Unknown']]);
+  expect(plan.calloutDifferences?.map(({ code }) => code)).toEqual(
+    Array(5).fill('callout-icon')
+  );
 });
 
 it('keeps a database in its place inside an exported aside', () => {
@@ -148,4 +152,16 @@ it('gives a list item its own line before a leading Container', () => {
     'blockquote',
   ]);
   expect(second!.content!.map((block) => block.type)).toEqual(['paragraph']);
+});
+
+it('keeps an image of the ZIP as the icon and not as an attachment', () => {
+  const plan = read(
+    aside('<p>Own</p>', '', '<img class="icon" src="icon.png">'),
+    { 'icon.png': new Uint8Array([1, 2, 3]) }
+  );
+  const [box] = containers(pageBody(plan));
+  expect(box!.attrs).toMatchObject({ icon: null, importIconPath: 'icon.png' });
+  expect(box!.content).toHaveLength(1);
+  expect(plan.attachments).toEqual([]);
+  expect(plan.calloutDifferences ?? []).toEqual([]);
 });

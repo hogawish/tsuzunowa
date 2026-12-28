@@ -615,3 +615,35 @@ it('leads a link to the database inside another page, whichever CSV it names', (
     )
   ).toEqual(hrefs.map(() => 'import:' + database.path));
 });
+
+it('uploads the image icon of a callout once and keeps the text without it', async () => {
+  const callout = (text: string, src: string) =>
+    `<aside class="callout" data-notion-callout=""><div><img class="icon" src="${src}"></div><div><p>${text}</p></div></aside>`;
+  const plan = read(
+    callout('One', 'a/icon.png') +
+      callout('Two', 'a/icon.png') +
+      callout('Same bytes', 'b/copy.png') +
+      callout('Refused', 'broken.png'),
+    {
+      'a/icon.png': 'lamp',
+      'b/copy.png': 'lamp',
+      'broken.png': 'broken',
+    }
+  );
+  const saved = await save(plan);
+  const name = plan.items.find((item) => item.path === PAGE + '.html')!.name;
+  const boxes = saved.blocks(name).filter((block) => block.attrs?.container);
+  expect(boxes.map((block) => block.attrs?.icon ?? null)).toEqual([
+    'avatar-lamp',
+    'avatar-lamp',
+    'avatar-lamp',
+    null,
+  ]);
+  expect(JSON.stringify(saved.blocks(name))).not.toContain('importIconPath');
+  expect(JSON.stringify(saved.blocks(name))).toContain('Refused');
+  expect(saved.uploads).toEqual([
+    'account image/png lamp',
+    'account image/png broken',
+  ]);
+  expect(saved.missingIcons).toEqual([name]);
+});

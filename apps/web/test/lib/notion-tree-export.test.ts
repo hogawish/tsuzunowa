@@ -356,3 +356,48 @@ it('keeps where text and files are aligned, through an import as well', async ()
   expect(usual!.attrs?.textAlign).toBeUndefined();
   expect(clip!.attrs).toMatchObject({ imageAlign: 'right' });
 });
+
+it('brings the image icon of a container back from its own ZIP', async () => {
+  const icon = '01jhzbza2kpyfc2qerwxx8vm06av';
+  const root = item('root');
+  root.content = {
+    type: 'rich_text',
+    blocks: {
+      box: {
+        id: 'box',
+        type: 'blockquote',
+        parentId: 'root',
+        index: 'a0',
+        attrs: { container: true, icon },
+      },
+      inside: {
+        id: 'inside',
+        type: 'paragraph',
+        parentId: 'box',
+        index: 'a0',
+        content: [{ type: 'text', text: 'Inside' }],
+      },
+    },
+  };
+  const resolveIcon = vi.fn(
+    async () =>
+      new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })
+  );
+  const { bytes } = await buildNotionTreeZip('root', {
+    read: async () => root,
+    resolveImage: async () => new Blob(),
+    resolveIcon,
+    sourceUrl: url,
+  });
+  expect(resolveIcon).toHaveBeenCalledTimes(1);
+  const plan = previewNotionZip(bytes);
+  const box = plan.items
+    .flatMap(({ body }) => body)
+    .find((block) => block.type === 'blockquote')!;
+  expect(box.attrs?.container).toBe(true);
+  expect(plan.files[String(box.attrs?.importIconPath)]).toEqual(
+    new Uint8Array([137, 80, 78, 71])
+  );
+  expect(box.content).toHaveLength(1);
+  expect(plan.attachments).toEqual([]);
+});

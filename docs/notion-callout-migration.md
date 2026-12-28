@@ -4,7 +4,7 @@ New browser ZIP imports, bulk ZIP plans, and connected page-tree migrations
 convert supported Notion Callouts to Tsuzunowa Containers. HTML exports use
 `aside.callout`, or `figure.callout` in older ones; saved Notion Markdown can use a `<callout>` wrapper with
 tab-indented or unindented children. The API reader uses the Callout block's
-rich text and owned children. These parsers do not fetch external icons.
+rich text and owned children. These parsers never fetch an icon from the web.
 
 Containers keep the supported child blocks in order, including nested
 Containers, paragraphs, headings, lists and links. Owned child pages and
@@ -13,9 +13,20 @@ the existing migration rules; a Callout does not establish ownership of a
 linked source. The browser's **Supplement from Notion** action supplements
 database properties and views; it continues to preserve existing record bodies.
 
-Emoji icons and the named text/background palette are supported. URL, file,
-custom and native Notion icons are omitted with `callout-icon`; unknown colors
-use `callout-color`. HTML exports call green `teal`, and `default_background`
+Emoji icons and the named text/background palette are supported. An icon that is
+an image in the export ZIP is uploaded and becomes the icon of the Container, as
+long as it is a JPEG, PNG or WebP image of at most 10 MB, the same as for the
+icon of a page. An image with the same bytes is uploaded once, however many
+Callouts show it. The server scales it down and keeps it as a JPEG, so its
+transparent parts turn black.
+
+Every other icon is omitted with `callout-icon` and the content is kept: an
+image that the ZIP does not hold, one of another type or size, an address on
+the web, and the icons built into Notion. The connected API and plugin routes
+omit every image icon. An image that the server refuses is omitted too. The
+browser import then names the page when it ends, and the bulk import adds a
+`callout-icon` difference to the report of `apply`. Unknown colors use
+`callout-color`. HTML exports call green `teal`, and `default_background`
 means no background. Unsupported wrapper attributes and structures use
 `callout-attributes` or `callout-structure`. The common migration report carries
 these differences without copying an icon URL or credential into the message.
@@ -39,7 +50,9 @@ Temporary signed media URLs are omitted. Review the differences before applying
 a connected plan with `--allow-differences`.
 
 Container storage uses the existing `blockquote` block with `container`, `icon`
-and `blockBackground` attributes. Older clients can retain the quote's children
+and `blockBackground` attributes. `icon` is one emoji or the ID of an uploaded
+image. A client from before image icons shows such a Container without an icon
+and keeps the value when it saves. Clients from before Containers can retain the quote's children
 and block IDs, but may drop the new decoration attributes when saving. Use an
 updated client to preserve Container presentation.
 

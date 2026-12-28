@@ -677,7 +677,7 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
  * node - a row body, say, that was folded into the record above it - has
  * nowhere to go; both stay in the report alone.
  */
-function recordReservations(db: DatabaseSync, plan: PlanSummary) {
+export function recordReservations(db: DatabaseSync, plan: PlanSummary) {
   const held = new Map<string, Set<string>>();
   for (const { code, source } of planDifferences(plan)) {
     if (!source) continue;
@@ -2099,6 +2099,17 @@ async function planWithDocument(
   const insertIcon = db.prepare(
     'INSERT INTO icons(node_id, path) VALUES (?, ?)'
   );
+  const insertCalloutIcon = db.prepare(
+    'INSERT INTO callout_icons(block_id, node_id, path) VALUES (?, ?, ?)'
+  );
+  const hasIcon = (source: string, path: string) => {
+    const file = archive.get(path);
+    return (
+      !!file &&
+      sameArchiveSource(archive, source, path) &&
+      !!iconMimeType(path, file.size)
+    );
+  };
   // An emoji becomes the app's own. An image gets its ID from the server
   // when it is uploaded, so the node only notes which file it is.
   const avatarOf = (item: Item) => {
@@ -2106,16 +2117,9 @@ async function planWithDocument(
     if ('emoji' in item.icon) {
       const avatar = emojiSkins().get(item.icon.emoji);
       if (avatar) return { avatar };
-    } else {
-      const file = archive.get(item.icon.image);
-      if (
-        file &&
-        sameArchiveSource(archive, item.html!, item.icon.image) &&
-        iconMimeType(item.icon.image, file.size)
-      ) {
-        insertIcon.run(item.id, item.icon.image);
-        return {};
-      }
+    } else if (hasIcon(item.html!, item.icon.image)) {
+      insertIcon.run(item.id, item.icon.image);
+      return {};
     }
     totals.missingIcons = (totals.missingIcons ?? 0) + 1;
     warnings.add(missingIconsWarning);
@@ -2288,6 +2292,7 @@ async function planWithDocument(
         hasFile: (path) =>
           sameArchiveSource(archive, item.html ?? source, path) &&
           archive.has(path),
+        hasIcon: (path) => hasIcon(item.html ?? source, path),
         warnings,
         resolvePage,
         linkedBlocks,
@@ -2596,12 +2601,14 @@ async function planWithDocument(
               : { id, inline: block.attrs?.inline };
             totals.rewrittenLinks++;
           } else if (block.type !== 'text' && block.type !== 'hardBreak') {
-            const { importBlockId, ...attrs } = block.attrs ?? {};
+            const { importBlockId, importIconPath, ...attrs } =
+              block.attrs ?? {};
             const linked = linkedBlocks.get(importBlockId);
-            block.attrs = {
-              ...attrs,
-              id: linked?.item === item ? linked.id : generateId(IdType.Block),
-            };
+            const id =
+              linked?.item === item ? linked.id : generateId(IdType.Block);
+            block.attrs = { ...attrs, id };
+            if (importIconPath)
+              insertCalloutIcon.run(id, item.id, String(importIconPath));
           }
           for (const mark of block.marks ?? []) {
             const href = String(mark.attrs?.href ?? '');
@@ -2721,7 +2728,9 @@ async function planWithDocument(
     for (const item of items.values()) await visit(item);
     const assignedFiles = new Set(
       db
-        .prepare('SELECT path FROM files UNION SELECT path FROM icons')
+        .prepare(
+          'SELECT path FROM files UNION SELECT path FROM icons UNION SELECT path FROM callout_icons'
+        )
         .all()
         .map((row) => String(row.path))
     );
