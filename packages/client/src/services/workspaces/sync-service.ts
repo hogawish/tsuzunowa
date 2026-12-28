@@ -526,10 +526,17 @@ export class SyncService {
     // An update applies to a state the node may no longer keep here. Ask
     // for the whole batch's states in one request rather than one each.
     rootSynchronizers.nodeUpdates.onBatch = (items) =>
-      this.workspace.nodes.prepareNodeStates(items.map((item) => item.nodeId));
+      this.workspace.nodes.prepareNodeStates(
+        items.map((item) => item.nodeId),
+        true
+      );
     if (this.workspace.account.app.meta.type === 'web') {
-      rootSynchronizers.nodeUpdates.onApplyBatch = (items, canContinue) =>
-        this.workspace.nodes.trySyncServerNodeCreateBatch(items, canContinue);
+      rootSynchronizers.nodeUpdates.onApplyBatch = async (items, canContinue) =>
+        (await this.workspace.nodes.trySyncServerNodeCreateBatch(
+          items,
+          canContinue
+        )) ||
+        this.workspace.nodes.trySyncServerNodeUpdateBatch(items, canContinue);
     }
 
     rootSynchronizers.nodeUpdates.onCaughtUpChange = (caughtUp) => {

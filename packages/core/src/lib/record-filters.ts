@@ -1,6 +1,8 @@
 // Decides in plain code which records a saved view shows. The screen asks its
 // query engine the same question (use-records-query.ts), so a change to one
 // belongs in the other; record-filter-parity.test.ts compares them.
+import { previousFieldIds } from '@colanode/core/lib/field-conversion';
+import { notConvertedOperator } from '@colanode/core/lib/field-conversion-views';
 import { SpecialId } from '@colanode/core/lib/id';
 import type { SortableRecord } from '@colanode/core/lib/record-sorting';
 import { isStringArray } from '@colanode/core/lib/utils';
@@ -226,6 +228,18 @@ const fieldTest = (
   const filter = readFilter(saved, field.type);
   const read = (record: SortableRecord) => record.fields[field.id]?.value;
   const { operator, value } = filter;
+  if (operator === notConvertedOperator) {
+    const earlier = previousFieldIds(field);
+    if (!earlier.length) return null;
+    const isBlank = (value: unknown) =>
+      value === undefined ||
+      value === null ||
+      value === '' ||
+      (Array.isArray(value) && !value.length);
+    return (record) =>
+      (read(record) ?? null) === null &&
+      earlier.some((id) => !isBlank(record.fields[id]?.value));
+  }
 
   switch (field.type) {
     case 'boolean':

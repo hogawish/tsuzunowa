@@ -3,6 +3,7 @@ import { ChevronDown, Trash2 } from 'lucide-react';
 import {
   TextFieldAttributes,
   DatabaseViewFieldFilterAttributes,
+  notConvertedOperator,
 } from '@colanode/core';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { Button } from '@colanode/ui/components/ui/button';
@@ -20,7 +21,10 @@ import {
 } from '@colanode/ui/components/ui/popover';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useViewFilter } from '@colanode/ui/hooks/use-view-filter';
-import { textFieldFilterOperators } from '@colanode/ui/lib/databases';
+import {
+  textFieldFilterOperators,
+  withNotConverted,
+} from '@colanode/ui/lib/databases';
 
 interface ViewTextFieldFilterProps {
   field: TextFieldAttributes;
@@ -37,10 +41,10 @@ export const ViewTextFieldFilter = ({
     filterId: filter.id,
   });
 
+  const operators = withNotConverted(textFieldFilterOperators, field);
   const operator =
-    textFieldFilterOperators.find(
-      (operator) => operator.value === filter.operator
-    ) ?? textFieldFilterOperators[0];
+    operators.find((operator) => operator.value === filter.operator) ??
+    operators[0];
 
   if (!operator) {
     return null;
@@ -49,7 +53,9 @@ export const ViewTextFieldFilter = ({
   const textValue = filter.value as string | null;
 
   const hideInput =
-    operator.value === 'is_empty' || operator.value === 'is_not_empty';
+    operator.value === 'is_empty' ||
+    operator.value === 'is_not_empty' ||
+    operator.value === notConvertedOperator;
 
   return (
     <Popover
@@ -86,13 +92,14 @@ export const ViewTextFieldFilter = ({
               </div>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              {textFieldFilterOperators.map((operator) => (
+              {operators.map((operator) => (
                 <DropdownMenuItem
                   key={operator.value}
                   onSelect={() => {
                     const value =
                       operator.value === 'is_empty' ||
-                      operator.value === 'is_not_empty'
+                      operator.value === 'is_not_empty' ||
+                      operator.value === notConvertedOperator
                         ? null
                         : textValue;
 

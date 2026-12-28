@@ -3,6 +3,7 @@ import { ChevronDown, Trash2 } from 'lucide-react';
 import {
   SelectFieldAttributes,
   DatabaseViewFieldFilterAttributes,
+  notConvertedOperator,
 } from '@colanode/core';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { SelectFieldOptions } from '@colanode/ui/components/databases/fields/select-field-options';
@@ -21,7 +22,10 @@ import {
 } from '@colanode/ui/components/ui/popover';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useViewFilter } from '@colanode/ui/hooks/use-view-filter';
-import { selectFieldFilterOperators } from '@colanode/ui/lib/databases';
+import {
+  selectFieldFilterOperators,
+  withNotConverted,
+} from '@colanode/ui/lib/databases';
 
 interface ViewSelectFieldFilterProps {
   field: SelectFieldAttributes;
@@ -29,7 +33,11 @@ interface ViewSelectFieldFilterProps {
 }
 
 const isOperatorWithoutValue = (operator: string) => {
-  return operator === 'is_empty' || operator === 'is_not_empty';
+  return (
+    operator === 'is_empty' ||
+    operator === 'is_not_empty' ||
+    operator === notConvertedOperator
+  );
 };
 
 export const ViewSelectFieldFilter = ({
@@ -42,10 +50,10 @@ export const ViewSelectFieldFilter = ({
     filterId: filter.id,
   });
   const selectOptions = Object.values(field.options ?? {});
+  const operators = withNotConverted(selectFieldFilterOperators, field);
   const operator =
-    selectFieldFilterOperators.find(
-      (operator) => operator.value === filter.operator
-    ) ?? selectFieldFilterOperators[0];
+    operators.find((operator) => operator.value === filter.operator) ??
+    operators[0];
 
   if (!operator) {
     return null;
@@ -93,7 +101,7 @@ export const ViewSelectFieldFilter = ({
               </div>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              {selectFieldFilterOperators.map((operator) => (
+              {operators.map((operator) => (
                 <DropdownMenuItem
                   key={operator.value}
                   onSelect={() => {

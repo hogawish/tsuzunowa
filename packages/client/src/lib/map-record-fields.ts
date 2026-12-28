@@ -1,4 +1,8 @@
-import type { FieldAttributes, FieldValue } from '@colanode/core';
+import {
+  readFieldCell,
+  type FieldAttributes,
+  type FieldValue,
+} from '@colanode/core';
 
 // Written by the app itself, so there is nothing to carry over.
 const computedTypes = new Set([
@@ -114,6 +118,11 @@ export const mapRecordFields = (
 
     fields[target.id] = value;
   }
+
+  // What a column could not convert has no place in another database.
+  for (const source of sources)
+    if (readFieldCell(values, source).original !== null)
+      skipped.push(source.name);
 
   return { fields, skipped };
 };

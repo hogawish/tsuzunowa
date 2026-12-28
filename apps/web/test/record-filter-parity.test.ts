@@ -193,3 +193,36 @@ it('joins groups like the screen, including a branch nobody can read', async () 
         expect(exported(filters)).toEqual(await onScreen(filters));
       }
 });
+
+it('finds the rows whose original was not converted, as the screen does', async () => {
+  // Every column was each of these before, the last of them most recently.
+  const earlier = ['multi_select', 'number', 'text'] as const;
+  const changed = [
+    'boolean',
+    'date',
+    'email',
+    'phone',
+    'select',
+    'url',
+  ] as const;
+  const previous = earlier.map((type) => ({ id: type, type }));
+  const restore = changed.map((type) => {
+    const before = fields[type]!;
+    fields[type] = { ...before, id: 'new-' + type, previous } as never;
+    fields['new-' + type] = fields[type]!;
+    return () => {
+      fields[type] = before;
+      delete fields['new-' + type];
+    };
+  });
+  for (const type of changed) {
+    const filters = [field('new-' + type, 'is_not_converted', null)];
+    const found = exported(filters);
+    expect(found).toEqual(await onScreen(filters));
+    // One row in four holds nothing at all.
+    expect(found).toHaveLength(12);
+  }
+  restore.forEach((undo) => undo());
+  // A column whose type was never changed has none, and hides no row.
+  expect(exported([field('url', 'is_not_converted', null)])).toHaveLength(16);
+});

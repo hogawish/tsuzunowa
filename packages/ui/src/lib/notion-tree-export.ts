@@ -1,6 +1,7 @@
 import { strToU8, zipSync } from 'fflate';
 
 import {
+  readFieldCell,
   readRollupAnswer,
   type FieldAttributes,
   type PageExportSnapshot,
@@ -37,6 +38,8 @@ const valueText = (
     } as const
   )[field.type as 'created_at'];
   if (metadataKey) return record.metadata?.[metadataKey] ?? '';
+  const { original } = readFieldCell(record.values ?? {}, field);
+  if (original !== null) return original;
   const value =
     field.type === 'rollup'
       ? readRollupAnswer(record.rollups?.[field.id])

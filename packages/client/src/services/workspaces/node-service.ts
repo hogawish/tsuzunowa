@@ -1,4 +1,5 @@
 // Modified in the Tsuzunowa fork.
+import { HTTPError } from 'ky';
 import { sql, type Transaction } from 'kysely';
 import { isEqual } from 'lodash-es';
 
@@ -25,6 +26,8 @@ import {
   applyMentionUpdates,
   checkMentionChanges,
 } from '@colanode/client/lib/mentions';
+import { readRetryAfter } from '@colanode/client/lib/retry-after';
+import { RequestPace, SyncWaitError } from '@colanode/client/lib/sync-wait';
 import {
   dropQueuedChanges,
   keepUndoneChange,
@@ -61,6 +64,9 @@ import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
 
 const UPDATE_RETRIES_LIMIT = 20;
 const MAX_CREATE_BATCH = 16;
+// The server takes a limited number of requests a minute from one device, 100
+// unless it is set otherwise. The rest are for what the user does meanwhile.
+const STREAM_STATE_REQUESTS_PER_MINUTE = 60;
 const MAX_CREATE_BATCH_BYTES = 256 * 1024;
 
 // A whole node arrives at its current revision rather than at its first, so
@@ -130,8 +136,15 @@ export class MissingNodeStateError extends Error {
 /** An update that changes a node, but does not say what the node is. */
 class IncompleteNodeError extends Error {}
 
+type PreparedNodeUpdate = NonNullable<
+  Awaited<ReturnType<NodeService['prepareServerNodeUpdate']>>
+>;
+
 export class NodeService {
   private readonly workspace: WorkspaceService;
+  private readonly streamStatePace = new RequestPace(
+    STREAM_STATE_REQUESTS_PER_MINUTE
+  );
   private missedDeletions: 'unchecked' | 'checking' | 'checked' = 'unchecked';
   // The last revision of what has left a root while this was running. An
   // update read before that can still be on its way, and would bring it back.
@@ -206,25 +219,26 @@ export class NodeService {
         })
         .json<NodeStatesOutput>();
 
-      for (const state of response.states) {
-        const row: SelectNodeState = {
-          id: state.id,
-          revision: state.revision,
-          state: decodeState(state.state),
-        };
-
+      // Each write to the disk takes far longer than storing a few rows more.
+      for (let at = 0; at < response.states.length; at += MAX_CREATE_BATCH) {
+        const rows = response.states.slice(at, at + MAX_CREATE_BATCH).map(
+          (state): SelectNodeState => ({
+            id: state.id,
+            revision: state.revision,
+            state: decodeState(state.state),
+          })
+        );
         await this.workspace.database
           .insertInto('node_states')
-          .values(row)
+          .values(rows)
           .onConflict((cb) => cb.doNothing())
           .execute();
-
-        result.set(row.id, row);
+        for (const row of rows) result.set(row.id, row);
 
         // Decoding and storing a state is synchronous work, so a page of
         // them would otherwise run as one uninterrupted turn and keep the
         // worker from reading any query message until the page is done.
-        const turn = scheduler?.afterUpdate();
+        const turn = scheduler?.afterUpdate(rows.length);
         if (turn) await turn;
       }
     }
@@ -236,8 +250,13 @@ export class NodeService {
    * Fetches, in one request, the states a batch of incoming updates is about
    * to need. Without it each update in the batch would wait for a request of
    * its own. Best effort: a failure here only means they fetch one at a time.
+   * For a stream it throws `SyncWaitError` when the server wants no more
+   * requests for now, as one request for each update would only add to them.
    */
-  public async prepareNodeStates(nodeIds: string[]): Promise<void> {
+  public async prepareNodeStates(
+    nodeIds: string[],
+    forStream = false
+  ): Promise<void> {
     if (!this.workspace.fetchesNodeStates) return;
 
     try {
@@ -258,11 +277,23 @@ export class NodeService {
         return;
       }
 
+      const delay = forStream ? this.streamStatePace.take() : 0;
+      if (delay > 0) throw new SyncWaitError(delay);
+
       await this.fetchNodeStates(
         missing.map((row) => row.id),
         true
       );
     } catch (error) {
+      if (error instanceof SyncWaitError) throw error;
+      if (
+        forStream &&
+        error instanceof HTTPError &&
+        error.response.status === 429
+      ) {
+        const delay = readRetryAfter(error.response.headers) ?? 15_000;
+        throw new SyncWaitError(Math.min(Math.max(delay, 1_000), 300_000));
+      }
       debug(`Failed to prepare node states: ${error}`);
     }
   }
@@ -1652,10 +1683,11 @@ export class NodeService {
     }
   }
 
-  private async tryUpdateServerNode(
+  /** Null when the server has no state for the node: there is nothing to do. */
+  private async prepareServerNodeUpdate(
     existingNode: SelectNode,
     update: SyncNodeUpdateData
-  ): Promise<boolean> {
+  ) {
     const lookup = await this.readNodeState(existingNode.id);
     if (lookup.status === 'unreachable') {
       // The change is to a state this device does not hold and could not ask
@@ -1672,7 +1704,7 @@ export class NodeService {
       debug(
         `Skipping update for node ${existingNode.id}: the server has no state for it`
       );
-      return true;
+      return null;
     }
 
     const nodeState = lookup.state;
@@ -1713,77 +1745,100 @@ export class NodeService {
     const mergedUpdateIds = update.mergedUpdates?.map((u) => u.id) ?? [];
     const updatesToDelete = [update.id, ...mergedUpdateIds];
 
-    const { updatedNode, createdNodeReferences, deletedNodeReferences } =
-      await this.workspace.database.transaction().execute(async (trx) => {
-        const updatedNode = await trx
-          .updateTable('nodes')
-          .returningAll()
-          .set({
-            attributes: JSON.stringify(attributes),
-            updated_at: update.createdAt,
-            updated_by: update.createdBy,
-            local_revision: localRevision.toString(),
-            server_revision: update.revision,
-            root_id: update.rootId,
-            has_document:
-              update.hasDocument == null
-                ? existingNode.has_document
-                : Number(update.hasDocument),
-          })
-          .where('id', '=', existingNode.id)
-          .where('local_revision', '=', existingNode.local_revision)
-          .executeTakeFirst();
+    return {
+      existingNode,
+      update,
+      nodeState,
+      attributes,
+      localRevision,
+      serverState,
+      updatesToDelete,
+      mentionChanges,
+    };
+  }
 
-        if (!updatedNode) {
-          throw new Error('Failed to update node');
-        }
+  private async writeServerNodeUpdate(
+    trx: Transaction<WorkspaceDatabaseSchema>,
+    {
+      existingNode,
+      update,
+      nodeState,
+      attributes,
+      localRevision,
+      serverState,
+      updatesToDelete,
+      mentionChanges,
+    }: PreparedNodeUpdate
+  ) {
+    const updatedNode = await trx
+      .updateTable('nodes')
+      .returningAll()
+      .set({
+        attributes: JSON.stringify(attributes),
+        updated_at: update.createdAt,
+        updated_by: update.createdBy,
+        local_revision: localRevision.toString(),
+        server_revision: update.revision,
+        root_id: update.rootId,
+        has_document:
+          update.hasDocument == null
+            ? existingNode.has_document
+            : Number(update.hasDocument),
+      })
+      .where('id', '=', existingNode.id)
+      .where('local_revision', '=', existingNode.local_revision)
+      .executeTakeFirst();
 
-        const upsertedState = await trx
-          .insertInto('node_states')
-          .returningAll()
-          .values({
-            id: existingNode.id,
+    if (!updatedNode) {
+      throw new Error('Failed to update node');
+    }
+
+    const upsertedState = await trx
+      .insertInto('node_states')
+      .returningAll()
+      .values({
+        id: existingNode.id,
+        revision: update.revision,
+        state: serverState,
+      })
+      .onConflict((cb) =>
+        cb
+          .doUpdateSet({
             revision: update.revision,
             state: serverState,
           })
-          .onConflict((cb) =>
-            cb
-              .doUpdateSet({
-                revision: update.revision,
-                state: serverState,
-              })
-              .where('revision', '=', nodeState.revision)
-          )
-          .executeTakeFirst();
+          .where('revision', '=', nodeState.revision)
+      )
+      .executeTakeFirst();
 
-        if (!upsertedState) {
-          throw new Error('Failed to update node state');
-        }
-
-        if (updatesToDelete.length > 0) {
-          await trx
-            .deleteFrom('node_updates')
-            .where('id', 'in', updatesToDelete)
-            .execute();
-        }
-
-        const { createdNodeReferences, deletedNodeReferences } =
-          await applyMentionUpdates(
-            trx,
-            existingNode.id,
-            update.createdBy,
-            update.createdAt,
-            mentionChanges
-          );
-
-        return { updatedNode, createdNodeReferences, deletedNodeReferences };
-      });
-
-    if (!updatedNode) {
-      debug(`Failed to update node ${existingNode.id}`);
-      return false;
+    if (!upsertedState) {
+      throw new Error('Failed to update node state');
     }
 
+    if (updatesToDelete.length > 0) {
+      await trx
+        .deleteFrom('node_updates')
+        .where('id', 'in', updatesToDelete)
+        .execute();
+    }
+
+    const { createdNodeReferences, deletedNodeReferences } =
+      await applyMentionUpdates(
+        trx,
+        existingNode.id,
+        update.createdBy,
+        update.createdAt,
+        mentionChanges
+      );
+
+    return { updatedNode, createdNodeReferences, deletedNodeReferences };
+  }
+
+  private publishServerNodeUpdate({
+    updatedNode,
+    createdNodeReferences,
+    deletedNodeReferences,
+  }: Awaited<ReturnType<NodeService['writeServerNodeUpdate']>>): void {
     debug(`Updated node ${updatedNode.id} with type ${updatedNode.type}`);
 
     eventBus.publish({
@@ -1819,11 +1874,96 @@ export class NodeService {
         nodeReference: mapNodeReference(deletedNodeReference),
       });
     }
+  }
 
-    if (updatedNode.root_id !== existingNode.root_id)
-      await this.workspace.synchronizer.moveOpenDocument(updatedNode.id);
+  private async tryUpdateServerNode(
+    existingNode: SelectNode,
+    update: SyncNodeUpdateData
+  ): Promise<boolean> {
+    const prepared = await this.prepareServerNodeUpdate(existingNode, update);
+    if (!prepared) return true;
+    const written = await this.workspace.database
+      .transaction()
+      .execute((trx) => this.writeServerNodeUpdate(trx, prepared));
+    this.publishServerNodeUpdate(written);
+
+    if (written.updatedNode.root_id !== existingNode.root_id)
+      await this.workspace.synchronizer.moveOpenDocument(
+        written.updatedNode.id
+      );
 
     return true;
+  }
+
+  /**
+   * Commits changes to several rows at once: a change to a whole column is one
+   * update per row, and a transaction for each takes minutes. Anything but a
+   * plain change to a row held here ends the batch and keeps its ordinary
+   * path, as does the whole batch when something else changed a row meanwhile.
+   */
+  public async trySyncServerNodeUpdateBatch(
+    updates: SyncNodeUpdateData[],
+    canContinue: () => boolean
+  ): Promise<number> {
+    const candidates: SyncNodeUpdateData[] = [];
+    const ids = new Set<string>();
+    for (const update of updates) {
+      if (
+        ids.has(update.nodeId) ||
+        getIdType(update.nodeId) !== IdType.Record ||
+        this.hasLeftRoot(update)
+      )
+        break;
+      ids.add(update.nodeId);
+      candidates.push(update);
+    }
+    if (candidates.length < 2 || !canContinue()) return 0;
+
+    let written;
+    try {
+      const rows = await this.workspace.database
+        .selectFrom('nodes')
+        .selectAll()
+        .where('id', 'in', [...ids])
+        .execute();
+      const held = new Map(rows.map((row) => [row.id, row]));
+      const prepared: PreparedNodeUpdate[] = [];
+      for (const update of candidates) {
+        const row = held.get(update.nodeId);
+        if (
+          !row ||
+          row.root_id !== update.rootId ||
+          BigInt(row.server_revision) >= BigInt(update.revision)
+        )
+          break;
+        const item = await this.prepareServerNodeUpdate(row, update);
+        if (!item) break;
+        prepared.push(item);
+      }
+      if (prepared.length < 2 || !canContinue()) return 0;
+
+      written = await this.workspace.database
+        .transaction()
+        .execute(async (trx) => {
+          const result = [];
+          for (const item of prepared)
+            result.push(await this.writeServerNodeUpdate(trx, item));
+          if (!canContinue()) throw new Error('Synchronization scope changed.');
+          return result;
+        });
+    } catch (error) {
+      debug(`Batch update failed; using ordinary synchronization: ${error}`);
+      return 0;
+    }
+
+    for (const node of written) {
+      try {
+        this.publishServerNodeUpdate(node);
+      } catch (error) {
+        debug(`Failed to publish node ${node.updatedNode.id}: ${error}`);
+      }
+    }
+    return written.length;
   }
 
   /**

@@ -8,6 +8,7 @@ import {
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import {
+  adaptPersonalView,
   applyPersonalView,
   changePersonalFilter,
   changePersonalSorts,
@@ -151,4 +152,21 @@ it.each([
   const after = store(...steps, draft);
   expect(orderOf(after)).toEqual(each.mine);
   expect(isPersonalViewEmpty(prunePersonalView(after, mine))).toBe(true);
+});
+
+it('follows a column whose type was changed', () => {
+  const mine = changePersonalSorts({ sorts: byId(sort('a')) }, {}, () => [
+    sort('a', 'desc'),
+  ]);
+  const adapted = adaptPersonalView(mine, [
+    {
+      id: 'new',
+      type: 'number',
+      name: 'Price',
+      index: 'a0',
+      previous: [{ id: 'a', type: 'text' }],
+    },
+  ]);
+  expect(adapted.sorts?.mine.map(({ fieldId }) => fieldId)).toEqual(['new']);
+  expect(adapted.sorts?.was.map(({ fieldId }) => fieldId)).toEqual(['new']);
 });

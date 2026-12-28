@@ -1,4 +1,8 @@
-import type { FieldAttributes, FieldValue } from '@colanode/core';
+import {
+  readFieldCell,
+  type FieldAttributes,
+  type FieldValue,
+} from '@colanode/core';
 
 /**
  * Whether a field has nothing to show for a record. A checkbox always shows
@@ -8,6 +12,7 @@ export const isRecordFieldEmpty = (
   record: { fields: Record<string, FieldValue>; updatedBy?: string | null },
   field: FieldAttributes
 ): boolean => {
+  if (readFieldCell(record.fields, field).original !== null) return false;
   const value = record.fields[field.id]?.value;
   switch (field.type) {
     case 'boolean':

@@ -204,6 +204,27 @@ describe('database view group filters', () => {
     ).toEqual([]);
   });
 
+  it('finds the rows whose original was not converted', () => {
+    fields['f-new'] = {
+      id: 'f-new',
+      type: 'number',
+      name: 'New',
+      index: 'g',
+      previous: [
+        { id: 'f-tags', type: 'multi_select' },
+        { id: 'f-none', type: 'text' },
+      ],
+    };
+    // An empty list is nothing to convert.
+    expect(select([fieldFilter('f-1', 'f-new', 'is_not_converted')])).toEqual([
+      'record-b',
+    ]);
+    fields['f-status'] = { ...fields['f-status']!, previous: [] } as never;
+    expect(
+      select([fieldFilter('f-1', 'f-status', 'is_not_converted')])
+    ).toHaveLength(3);
+  });
+
   it('returns every record when there is no filter', () => {
     expect(select([])).toEqual(['record-a', 'record-b', 'record-c']);
   });

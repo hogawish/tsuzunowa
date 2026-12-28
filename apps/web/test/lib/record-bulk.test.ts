@@ -37,6 +37,22 @@ describe('record bulk field editing', () => {
     });
     expect(cleared.fields.status).toBeUndefined();
     expect(cleared.fields.note).toEqual(record.fields.note);
+    // What the cell held before the type of its column was changed goes too.
+    const emptied = setRecordField(
+      next,
+      { databaseId: 'db', fieldId: 'status', value: null },
+      {
+        id: 'status',
+        type: 'select',
+        name: 'Status',
+        index: 'a0',
+        options: {
+          a: { id: 'a', name: 'Human note', color: 'red', index: 'a0' },
+        },
+        previous: [{ id: 'note', type: 'text' }],
+      }
+    );
+    expect(emptied.fields).toEqual({});
   });
   it('rejects a moved record instead of changing another database', () => {
     expect(() =>

@@ -45,6 +45,29 @@ const list = (...items: string[]): FieldValue => ({
 });
 
 describe('mapRecordFields: columns', () => {
+  it('names a column that shows a value from before its type changed', () => {
+    const price: FieldAttributes = {
+      id: 'amount',
+      type: 'number',
+      name: 'Price',
+      index: 'a',
+      previous: [{ id: 'price', type: 'text' }],
+    };
+    const target: FieldAttributes = {
+      id: 'other',
+      type: 'number',
+      name: 'Price',
+      index: 'a',
+    };
+    expect(
+      mapRecordFields(
+        { price: { type: 'text', value: 'about 5' } },
+        columns(price),
+        columns(target)
+      )
+    ).toEqual({ fields: {}, skipped: ['Price'] });
+  });
+
   it('fills the one column with the same name and type', () => {
     expect(
       mapRecordFields(
