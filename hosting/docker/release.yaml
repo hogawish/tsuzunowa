@@ -28,7 +28,7 @@ services:
       timeout: 2s
       retries: 30
   server:
-    image: ${TSUZUNOWA_SERVER_IMAGE:-ghcr.io/hogawish/tsuzunowa-server:v0.2.0-alpha.3}
+    image: ${TSUZUNOWA_SERVER_IMAGE:-ghcr.io/hogawish/tsuzunowa-server:v0.4.0-alpha.3}
     platform: linux/amd64
     environment:
       POSTGRES_URL: postgres://colanode:local-preview@postgres:5432/colanode
@@ -61,7 +61,7 @@ services:
       timeout: 3s
       retries: 60
   web:
-    image: ${TSUZUNOWA_WEB_IMAGE:-ghcr.io/hogawish/tsuzunowa-web:v0.2.0-alpha.3}
+    image: ${TSUZUNOWA_WEB_IMAGE:-ghcr.io/hogawish/tsuzunowa-web:v0.4.0-alpha.3}
     platform: linux/amd64
     command: [caddy, run, --config, /etc/caddy/gateway.Caddyfile]
     environment:

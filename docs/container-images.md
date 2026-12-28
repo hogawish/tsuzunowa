@@ -1,11 +1,11 @@
 # Official Tsuzunowa container images
 
-Starting with `v0.2.0-alpha.3`, Tsuzunowa publishes a matched Web/API pair:
+Tsuzunowa `v0.4.0-alpha.3` is available as a matched Web/API pair:
 
-- `ghcr.io/hogawish/tsuzunowa-server:v0.2.0-alpha.3`
-- `ghcr.io/hogawish/tsuzunowa-web:v0.2.0-alpha.3`
+- `ghcr.io/hogawish/tsuzunowa-server:v0.4.0-alpha.3`
+- `ghcr.io/hogawish/tsuzunowa-web:v0.4.0-alpha.3`
 
-The initial images target **linux/amd64**. Alpha releases use their complete
+The images target **linux/amd64**. Alpha releases use their complete
 prerelease tag; they do not move a `latest` or stable-version alias. Use the
 same release for both services. Source builds remain available.
 
@@ -128,13 +128,13 @@ Download [`release.yaml`](../hosting/docker/release.yaml) from the same release,
 or check out the release tag:
 
 ```sh
-git clone --branch v0.2.0-alpha.3 https://github.com/hogawish/tsuzunowa.git tsuzunowa
+git clone --branch v0.4.0-alpha.3 https://github.com/hogawish/tsuzunowa.git tsuzunowa
 cd tsuzunowa
 docker compose -p tsuzunowa -f hosting/docker/release.yaml pull
 docker compose -p tsuzunowa -f hosting/docker/release.yaml up -d --wait
 ```
 
-Open http://localhost:4000 and enter http://localhost:3000/config in **Add a
+Open http://localhost:4000 and enter http://localhost:4000/config in **Add a
 server**. This sample is for local evaluation: it binds only to loopback and
 uses example database credentials. Configure credentials, HTTPS, origins,
 backups and access controls before exposing a deployment to other people.
@@ -201,8 +201,8 @@ Published images include OCI source/revision/version labels, BuildKit
 provenance and SBOM attestations. Inspect them with:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/hogawish/tsuzunowa-server:v0.2.0-alpha.3
-docker buildx imagetools inspect ghcr.io/hogawish/tsuzunowa-web:v0.2.0-alpha.3
+docker buildx imagetools inspect ghcr.io/hogawish/tsuzunowa-server:v0.4.0-alpha.3
+docker buildx imagetools inspect ghcr.io/hogawish/tsuzunowa-web:v0.4.0-alpha.3
 ```
 
 The [release container workflow](../.github/workflows/container-release.yml)
@@ -238,9 +238,9 @@ The Web paths are URLs. In the app they are under **App information**,
 
 ## Upgrade from the source preview
 
-This packaging release adds no schema or permission migration. Back up the
-database **and uploads together** and retain your configured settings before
-upgrading. Preserve the same Compose project name so it reuses the same
+This release upgrades the database and preserves existing permission values.
+Back up the database **and uploads together** and retain your configured
+settings before upgrading. Preserve the same Compose project name so it reuses the same
 `postgres`, `valkey` and `uploads` volumes. Do not run source-build and image
 Compose deployments simultaneously under different project names and expect
 them to share data.
