@@ -2,6 +2,7 @@ import { JSONContent } from '@tiptap/core';
 
 import { defaultClasses } from '@colanode/ui/editor/classes';
 import { NodeChildrenRenderer } from '@colanode/ui/editor/renderers/node-children';
+import { tableCellWidth } from '@colanode/ui/editor/renderers/table-cell-width';
 import { editorColors } from '@colanode/ui/lib/editor';
 import { cn } from '@colanode/ui/lib/utils';
 
@@ -33,6 +34,7 @@ export const TableCellRenderer = ({
           align === 'center' && 'justify-center',
           align === 'right' && 'justify-end'
         )}
+        style={tableCellWidth(node.attrs?.colwidth)}
       >
         <NodeChildrenRenderer node={node} keyPrefix={keyPrefix} />
       </div>
