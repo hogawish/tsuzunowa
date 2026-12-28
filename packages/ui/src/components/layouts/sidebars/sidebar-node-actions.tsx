@@ -88,8 +88,10 @@ export const SidebarNodeActions = ({
       return null;
     const part = (event.clientY - row.top) / row.height;
     const holds =
-      node.type === 'page' &&
-      (dragged.type === 'page' || dragged.type === 'database');
+      (node.type === 'page' || node.type === 'folder') &&
+      (dragged.type === 'page' ||
+        dragged.type === 'database' ||
+        dragged.type === 'folder');
     if (holds && part >= 0.25 && part <= 0.75)
       return { at: 'inside', parentId: node.id, after: 'last' };
     if (part < 0.5) {
@@ -162,16 +164,17 @@ export const SidebarNodeActions = ({
             <ArrowDown className="size-4" />
             Move down
           </ContextMenuItem>
-          {(node.type === 'page' || node.type === 'database') &&
-            !node.publicationId && (
-              <ContextMenuItem
-                disabled={!canReorder || busy}
-                onSelect={() => setMove(true)}
-              >
-                <FolderInput className="size-4" />
-                <NodeMoveLabel canMove={canReorder} />
-              </ContextMenuItem>
-            )}
+          {(node.type === 'folder' ||
+            ((node.type === 'page' || node.type === 'database') &&
+              !node.publicationId)) && (
+            <ContextMenuItem
+              disabled={!canReorder || busy}
+              onSelect={() => setMove(true)}
+            >
+              <FolderInput className="size-4" />
+              <NodeMoveLabel canMove={canReorder} />
+            </ContextMenuItem>
+          )}
           {visibility && (
             <>
               <ContextMenuSeparator />
@@ -214,9 +217,12 @@ export const SidebarNodeActions = ({
           )}
         </ContextMenuContent>
       </ContextMenu>
-      {move && (node.type === 'page' || node.type === 'database') && (
-        <NodeMoveDialog node={node} onClose={() => setMove(false)} />
-      )}
+      {move &&
+        (node.type === 'page' ||
+          node.type === 'database' ||
+          node.type === 'folder') && (
+          <NodeMoveDialog node={node} onClose={() => setMove(false)} />
+        )}
       {node.type === 'page' && role && (
         <PageUpdateDialog
           page={node}
