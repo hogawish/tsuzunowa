@@ -1,11 +1,16 @@
+/** What the person asking for the code entered, applied when it is used. */
+export type AccountRegistration = {
+  password: string; // hash
+  name?: string;
+};
+
 export type AccountVerifyOtpAttributes = {
   accountId: string;
-  attempts: number;
+  registration?: AccountRegistration;
 };
 
 export type AccountPasswordResetOtpAttributes = {
   accountId: string;
-  attempts: number;
 };
 
 export type Otp<T> = {
