@@ -10,6 +10,7 @@ import { serverNoticeRoutes } from '@colanode/server/api/client/routes/accounts/
 import { configGetRoute } from '@colanode/server/api/config';
 import { createServerAppearance } from '@colanode/server/data/migrations/00055-create-server-appearance';
 import { createServerNotice } from '@colanode/server/data/migrations/00084-create-server-notice';
+import { createServerBrowserStorage } from '@colanode/server/data/migrations/00086-create-server-browser-storage';
 
 import { db, pg } from '../helpers/notion-database';
 
@@ -43,6 +44,7 @@ it('persists the operator default, rejects other accounts and stale writes, and 
     "CREATE TABLE accounts (id text primary key, status integer); INSERT INTO accounts VALUES ('operator',1),('inactive',0),('member',1)"
   );
   await createServerAppearance.up(db);
+  await createServerBrowserStorage.up(db);
   await createServerNotice.up(db);
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);

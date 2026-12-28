@@ -1,6 +1,10 @@
 import { Kysely, sql } from 'kysely';
 
 import { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace';
+import {
+  STANDARD_STORAGE_LIMITS,
+  TextStorageLimits,
+} from '@colanode/client/lib/browser-storage';
 import { BrowseBody, browseBodySchema } from '@colanode/client/queries';
 
 const MAX_BYTES = 16 * 1024 * 1024;
@@ -15,7 +19,18 @@ const canUseOffline = (requireVerified: boolean) =>
   end`;
 
 export class BrowseCache {
-  constructor(private readonly db: Kysely<WorkspaceDatabaseSchema>) {}
+  constructor(
+    private readonly db: Kysely<WorkspaceDatabaseSchema>,
+    private readonly getTextLimits = async () => STANDARD_STORAGE_LIMITS.text
+  ) {}
+
+  // A chosen amount replaces the standard ones here, pages included.
+  private async getLimits(): Promise<TextStorageLimits> {
+    const { bytes, pages } = await this.getTextLimits();
+    return pages === null
+      ? { bytes, pages }
+      : { bytes: Math.min(bytes, MAX_BYTES), pages: MAX_OPENED };
+  }
 
   public async init() {
     // A separate table lets the full-sync client keep its existing migrations,
@@ -33,7 +48,8 @@ export class BrowseCache {
       .execute();
   }
 
-  public list(requireVerified = false) {
+  public async list(requireVerified = false) {
+    const { pages } = await this.getLimits();
     return this.db
       .selectFrom('browse_cache')
       .select(['id', 'title as name', 'kind'])
@@ -41,7 +57,7 @@ export class BrowseCache {
       .orderBy('pinned', 'desc')
       .orderBy('opened_at', 'desc')
       .orderBy('id')
-      .limit(MAX_OPENED + MAX_PINNED)
+      .$if(pages !== null, (query) => query.limit(pages! + MAX_PINNED))
       .execute();
   }
 
@@ -76,7 +92,8 @@ export class BrowseCache {
     }
     const serialized = JSON.stringify(body);
     const bytes = new TextEncoder().encode(serialized).length;
-    if (bytes > MAX_BYTES) return false;
+    const limits = await this.getLimits();
+    if (bytes > limits.bytes) return false;
 
     return this.db.transaction().execute(async (trx) => {
       const current = await trx
@@ -100,7 +117,7 @@ export class BrowseCache {
       }
       if (
         current?.pinned &&
-        (await this.pinnedBytes(trx, body.id)) + bytes > MAX_BYTES
+        (await this.pinnedBytes(trx, body.id)) + bytes > limits.bytes
       ) {
         if (!sameScope) {
           await trx
@@ -123,12 +140,13 @@ export class BrowseCache {
         .values({ ...fields, id: body.id, pinned: 0 })
         .onConflict((conflict) => conflict.column('id').doUpdateSet(fields))
         .execute();
-      await this.trim(trx);
+      await this.trim(trx, limits);
       return current?.pinned === 1;
     });
   }
 
   public async setPinned(id: string, pinned: boolean, requireVerified = false) {
+    const limits = await this.getLimits();
     return this.db.transaction().execute(async (trx) => {
       const entry = await trx
         .selectFrom('browse_cache')
@@ -145,20 +163,38 @@ export class BrowseCache {
           .executeTakeFirstOrThrow();
         if (count >= MAX_PINNED) return false;
       }
-      if (pinned && (await this.pinnedBytes(trx, id)) + entry.bytes > MAX_BYTES)
+      if (
+        pinned &&
+        (await this.pinnedBytes(trx, id)) + entry.bytes > limits.bytes
+      )
         return false;
       await trx
         .updateTable('browse_cache')
         .set({ pinned: Number(pinned) })
         .where('id', '=', id)
         .execute();
-      await this.trim(trx);
+      await this.trim(trx, limits);
       return true;
     });
   }
 
   public async forget(id: string) {
     await this.db.deleteFrom('browse_cache').where('id', '=', id).execute();
+  }
+
+  /** Every body here is a copy of what the server has. */
+  public async clear() {
+    await this.db.deleteFrom('browse_cache').execute();
+  }
+
+  public measure() {
+    return this.db
+      .selectFrom('browse_cache')
+      .select([
+        sql<number>`coalesce(sum(bytes), 0)`.as('bytes'),
+        sql<number>`count(*)`.as('pages'),
+      ])
+      .executeTakeFirstOrThrow();
   }
 
   private async pinnedBytes(
@@ -174,7 +210,10 @@ export class BrowseCache {
     return result.bytes;
   }
 
-  private async trim(trx: Kysely<WorkspaceDatabaseSchema>) {
+  private async trim(
+    trx: Kysely<WorkspaceDatabaseSchema>,
+    { bytes, pages }: TextStorageLimits
+  ) {
     await sql`
       delete from browse_cache where pinned = 0 and id in (
         select id from (
@@ -182,7 +221,7 @@ export class BrowseCache {
             sum(bytes) over (order by pinned desc, opened_at desc, id) as used_bytes,
             row_number() over (partition by pinned order by opened_at desc, id) as position
           from browse_cache
-        ) where used_bytes > ${MAX_BYTES} or position > ${MAX_OPENED}
+        ) where used_bytes > ${bytes} or position > ${pages}
       )
     `.execute(trx);
   }

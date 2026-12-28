@@ -15,6 +15,7 @@ import { AccountService } from '@colanode/client/services/accounts/account-servi
 import { AccountSessions } from '@colanode/client/services/accounts/account-sessions';
 import { AppMeta } from '@colanode/client/services/app-meta';
 import { AssetService } from '@colanode/client/services/asset-service';
+import { BrowserStorageService } from '@colanode/client/services/browser-storage-service';
 import { FileSystem } from '@colanode/client/services/file-system';
 import { JobService } from '@colanode/client/services/job-service';
 import { KyselyService } from '@colanode/client/services/kysely-service';
@@ -34,6 +35,7 @@ import {
   IdType,
   serverIntegrationsConfigSchema,
   serverAppearanceSchema,
+  serverBrowserStorageSchema,
   serverNoticeSchema,
 } from '@colanode/core';
 
@@ -84,6 +86,7 @@ export class AppService {
   public readonly path: PathService;
   public readonly database: Kysely<AppDatabaseSchema>;
   public readonly metadata: MetadataService;
+  public readonly storage: BrowserStorageService;
   public readonly kysely: KyselyService;
   public readonly mediator: Mediator;
   public readonly syncScheduler?: SyncScheduler;
@@ -124,6 +127,7 @@ export class AppService {
     });
 
     this.metadata = new MetadataService(this);
+    this.storage = new BrowserStorageService(this);
 
     this.eventSubscriptionId = eventBus.subscribe((event) => {
       if (event.type === 'account.deleted') {
@@ -353,6 +357,9 @@ export class AppService {
       filesOnOpen: config.filesOnOpen,
       chatEnabled: config.chatEnabled,
       appearance: serverAppearanceSchema.safeParse(config.appearance).data,
+      browserStorage: serverBrowserStorageSchema.safeParse(
+        config.browserStorage
+      ).data,
       notice: serverNoticeSchema.safeParse(config.notice).data,
       integrations: serverIntegrationsConfigSchema.safeParse(
         config.integrations

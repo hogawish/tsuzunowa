@@ -50,6 +50,7 @@ const buildTestDatabase = (sqlite: InstanceType<typeof DatabaseSync>) => {
 const setup = (extension: string, present: boolean) => {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(`CREATE TABLE nodes(id,type,parent_id,root_id,attributes,local_revision,server_revision,created_at,created_by,updated_at,updated_by);
+    CREATE TABLE uploads(file_id PRIMARY KEY,status);
     CREATE TABLE local_files(id PRIMARY KEY,version,path,created_at,opened_at,download_status,download_progress,download_retries,download_completed_at,download_error_code,download_error_message);`);
   const now = new Date().toISOString();
   sqlite.prepare('INSERT INTO nodes VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(

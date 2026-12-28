@@ -8,6 +8,8 @@ export interface FileSystem {
   readStream(path: string): Promise<FileReadStream>;
   writeStream(path: string): Promise<WritableStream<Uint8Array>>;
   listFiles(path: string): Promise<string[]>;
+  /** The size of a file in bytes. Throws when there is none. */
+  size(path: string): Promise<number>;
   readFile(path: string): Promise<Uint8Array>;
   writeFile(path: string, data: Uint8Array): Promise<void>;
   url(path: string): Promise<string | null>;

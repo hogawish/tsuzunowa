@@ -12,6 +12,7 @@ export * from './accounts/creation-capabilities';
 export * from './accounts/server-storage';
 export * from './accounts/server-usage';
 export * from './accounts/workspace-creation-grants';
+export * from './apps/browser-storage-usage';
 export * from './apps/metadata-list';
 export * from './changes/undone-changes-list';
 export * from './documents/document-get';
