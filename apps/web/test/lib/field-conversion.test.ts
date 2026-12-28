@@ -5,6 +5,7 @@ import {
   adaptLateFields,
   adaptViewToField,
   carryLateValues,
+  clearCell,
   convertRow,
   generateId,
   IdType,
@@ -290,6 +291,24 @@ describe('writes that arrive under the old column', () => {
     expect(
       carryLateValues(row, { [field.id]: row[field.id]! }, fields)
     ).toEqual({ [field.id]: null });
+  });
+
+  it('shows a value that is still to be converted, and none once emptied', () => {
+    const { row, field, fields } = setUp();
+    const waiting = { old: row.old! };
+    expect(readFieldCell(waiting, field)).toEqual({
+      value: undefined,
+      text: null,
+      original: '12',
+    });
+    const again = change([row], field, 'select').field;
+    expect(readFieldCell(waiting, again).original).toBe('12');
+
+    // An older version takes away the value it knows, the server the others.
+    expect(carryLateValues(row, waiting, fields)).toEqual({ old: null });
+    const emptied = { ...row };
+    clearCell(emptied, field.id, field);
+    expect(emptied).toEqual({});
   });
 
   it('leaves a newer value under the new type alone', () => {

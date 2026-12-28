@@ -5,6 +5,7 @@ import { z } from 'zod/v4';
 import {
   FileStatus,
   AccountStatus,
+  clearCell,
   generateFractionalIndex,
   generateId,
   getNodeModel,
@@ -478,7 +479,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           const fields = { ...record.fields };
           for (const [id, value] of Object.entries(request.body.fields)) {
             if (parent.fields[id]?.type !== 'text') return null;
-            if (value === null) delete fields[id];
+            if (value === null) clearCell(fields, id, parent.fields[id]);
             else fields[id] = { type: 'text', value };
           }
           const ydoc = new YDoc(

@@ -46,7 +46,7 @@ export const RecordOriginalValue = ({
   return (
     <div
       className="group/original relative flex h-full w-full min-w-0 flex-row items-center gap-1"
-      title={`${original}\n\nNot converted to ${fieldTypeName(field.type)}. This is the original value.`}
+      title={`${original}\n\nThis is the original value, from before the column became ${fieldTypeName(field.type)}.`}
     >
       {canEdit && (
         <div className={isCheckbox ? 'shrink-0' : 'absolute inset-0'}>

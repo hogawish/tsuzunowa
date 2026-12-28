@@ -297,11 +297,16 @@ export type FieldCell = {
   value: FieldValue | undefined;
   /** The value as text, or null when there is none. */
   text: string | null;
-  /** What it held under an earlier type that this one cannot hold. */
+  /** What it held under an earlier type, when it has no value in this one. */
   original: string | null;
 };
 
-/** Reads a cell, with the original text when its type was changed. */
+/**
+ * Reads a cell, with the original text when its type was changed. A device can
+ * see the new column before the converted value of a row has reached it, so an
+ * earlier value is shown even if this type could hold it. Emptying a cell takes
+ * the earlier values away too, see `clearCell`.
+ */
 export const readFieldCell = (
   values: FieldValues,
   field: FieldAttributes
@@ -310,7 +315,14 @@ export const readFieldCell = (
   const text = isConvertibleField(field) ? fieldValueText(field, value) : null;
   if (value || !isConvertibleField(field) || !field.previous?.length)
     return { value, text, original: null };
-  const shown = walk(values, chainOf(field)).at(-1)!.shown;
+  const chain = chainOf(field);
+  let { shown } = walk(values, chain).at(-1)!;
+  const last = shown ? undefined : chain.findLast(({ id }) => values[id]);
+  if (last) {
+    const value = values[last.id]!;
+    const { status } = convertValue(last, value, field, readOptions(field));
+    if (status !== 'empty') shown = { field: last, value };
+  }
   return {
     value,
     text,
@@ -321,6 +333,17 @@ export const readFieldCell = (
 /** The IDs a column's earlier values are under. */
 export const previousFieldIds = (field: FieldAttributes) =>
   previousOf(field).map(({ id }) => id);
+
+/** Empties a cell, with what it held under earlier types. */
+export const clearCell = (
+  values: Record<string, FieldValue>,
+  id: string,
+  field: FieldAttributes | undefined
+) => {
+  delete values[id];
+  if (field)
+    for (const earlier of previousFieldIds(field)) delete values[earlier];
+};
 
 /**
  * The column after its type is changed. A type it has had before gets that
@@ -401,6 +424,11 @@ export const carryLateValues = (
   const changes: Record<string, FieldValue | null> = {};
   for (const field of Object.values(fields)) {
     if (!isConvertibleField(field) || !field.previous?.length) continue;
+    if (before[field.id] && !after[field.id]) {
+      // Emptied by a version that does not know about the earlier values.
+      for (const { id } of field.previous) if (after[id]) changes[id] = null;
+      continue;
+    }
     if (!sameValue(before[field.id], after[field.id])) continue;
     const late = field.previous.findLastIndex(
       ({ id }) => !sameValue(before[id], after[id])

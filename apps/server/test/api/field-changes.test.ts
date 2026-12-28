@@ -492,6 +492,13 @@ it('carries what an offline device wrote under the old column', async () => {
   for (const id of [...t.recordIds, t.databaseId, ...t.viewIds])
     expect(offline.get(id)).toEqual(await t.read(id));
 
+  // A version that does not know the old value empties the new one only.
+  await online.sync();
+  expect(await online.setCell(t.recordIds[0]!, field.id, null)()).toBe(
+    MutationStatus.OK
+  );
+  expect((await t.read<RecordAttributes>(t.recordIds[0]!)).fields).toEqual({});
+
   // A row made offline, and one by a version that has not reloaded.
   const late = generateId(IdType.Record);
   expect(

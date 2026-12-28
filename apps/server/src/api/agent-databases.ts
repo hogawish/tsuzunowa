@@ -3,6 +3,7 @@ import type { Transaction } from 'kysely';
 import { z } from 'zod/v4';
 
 import {
+  clearCell,
   AgentInputError,
   agentViewsSchema,
   buildAgentFields,
@@ -325,7 +326,7 @@ export const agentDatabaseRoutes: FastifyPluginCallbackZod = (
               buildAgentValues(parent.fields, input.values ?? {})
             )) {
               if (value) fields[id] = value;
-              else delete fields[id];
+              else clearCell(fields, id, parent.fields[id]);
             }
             const ydoc = new YDoc(
               (await fetchNodeUpdates(leaf.id, tx)).map(({ data }) => data)
