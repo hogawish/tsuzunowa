@@ -55,6 +55,10 @@ import {
   deleteStoredFile,
   deleteUploadRow,
 } from '@colanode/server/lib/storage/stored-files';
+import {
+  findRaisedCollaborators,
+  includesSuspendedMember,
+} from '@colanode/server/lib/suspended-members';
 import { jobService } from '@colanode/server/services/job-service';
 import { WorkspaceContext } from '@colanode/server/types/api';
 import {
@@ -586,7 +590,11 @@ export const createNodeFromMutation = async (
       }
       if (
         attributes.type === 'space' &&
-        !(await canCreateSpace(workspace, trx))
+        (!(await canCreateSpace(workspace, trx)) ||
+          (await includesSuspendedMember(
+            trx,
+            Object.keys(attributes.collaborators)
+          )))
       ) {
         return null;
       }
@@ -796,8 +804,17 @@ const tryUpdateNodeFromMutation = async (
     attributes
   );
 
+  const raised =
+    attributes.type === 'space'
+      ? findRaisedCollaborators(
+          extractNodeCollaborators(node.attributes),
+          attributes.collaborators
+        )
+      : [];
+
   try {
     const result = await database.transaction().execute(async (trx) => {
+      if (await includesSuspendedMember(trx, raised)) return null;
       if (
         !(await collaboratorsBelongToWorkspace(
           workspace.id,

@@ -14,6 +14,7 @@ import {
   canManageMembershipSpace,
   canReactivateMembership,
 } from '@colanode/server/lib/agent-management';
+import { accountStatusBeforeSuspension } from '@colanode/server/lib/account-suspension';
 import { agentId, recordAgentEvent } from '@colanode/server/lib/agent-keys';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { getOrCreateInvitationAccount } from '@colanode/server/lib/workspace-invitations';
@@ -57,7 +58,7 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
               'users.email',
               'users.role',
               'users.status',
-              'accounts.status as accountStatus',
+              accountStatusBeforeSuspension.as('accountStatus'),
             ])
             .where('users.workspace_id', '=', request.params.workspaceId)
             .orderBy('users.id')
@@ -162,6 +163,7 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
               changed: false,
               cleared: [],
             };
+          if (current.status === AccountStatus.Suspended) return null;
           if (
             existing &&
             !(await canReactivateMembership(
@@ -277,6 +279,7 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             target.role === 'none' ||
             target.role === 'owner' ||
             target.accountStatus === AccountStatus.Active ||
+            target.accountStatus === AccountStatus.Suspended ||
             !allowsWorkspaceInvitations(target.kind)
           )
             return null;
@@ -315,7 +318,7 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
               'users.id',
               'users.account_id',
               'users.role',
-              'accounts.status as accountStatus',
+              accountStatusBeforeSuspension.as('accountStatus'),
             ])
             .where('users.id', '=', userId)
             .where('users.workspace_id', '=', workspaceId)
