@@ -4,6 +4,8 @@ export type NodeUpdateMutationInput = {
   type: 'node.update';
   userId: string;
   nodeId: string;
+  /** What `attributes` was made from. Only what differs from it is written. */
+  before?: NodeAttributes;
   attributes: NodeAttributes;
 };
 

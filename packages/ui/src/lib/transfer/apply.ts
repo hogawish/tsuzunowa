@@ -269,6 +269,7 @@ export const applyTransfer = async (
           type: 'node.update',
           userId,
           nodeId: item.id,
+          before: attributes,
           attributes: { ...attributes, coverFileId: cover },
         });
         if (!updated.success) throw new Error(updated.error.message);

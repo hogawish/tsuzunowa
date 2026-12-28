@@ -265,6 +265,7 @@ export const tryRefusedAgain = async (
           type: 'node.update',
           userId,
           nodeId: node.id,
+          before: mapNodeAttributes(current),
           attributes: result.next,
         });
       left += result.left;

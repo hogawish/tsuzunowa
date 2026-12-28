@@ -28,7 +28,10 @@ export const SpaceContainer = ({ space, role }: SpaceContainerProps) => {
   const canDelete = hasNodeRole(role, 'admin');
   const canInvite = canEdit && hasWorkspaceRole(workspace.role, 'admin');
 
-  const handleSubmit = (values: SpaceFormValues) => {
+  const handleSubmit = (
+    _: SpaceFormValues,
+    { tags, ...edited }: Partial<SpaceFormValues>
+  ) => {
     if (!canEdit) return;
     const nodes = workspace.collections.nodes;
     if (!nodes.has(space.id)) {
@@ -40,10 +43,8 @@ export const SpaceContainer = ({ space, role }: SpaceContainerProps) => {
         return;
       }
 
-      draft.name = values.name;
-      draft.description = values.description;
-      draft.tags = parseSpaceTags(values.tags);
-      draft.avatar = values.avatar;
+      Object.assign(draft, edited);
+      if (tags !== undefined) draft.tags = parseSpaceTags(tags);
     });
   };
 

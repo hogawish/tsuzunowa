@@ -6,6 +6,7 @@ export * from './editor';
 export * from './event-bus';
 export * from './event-loop';
 export * from './mappers';
+export { mergeEdit } from './merge-edit';
 export * from './mentions';
 export * from './servers';
 export * from './types';

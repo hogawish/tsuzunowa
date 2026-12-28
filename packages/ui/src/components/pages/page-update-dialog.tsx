@@ -29,7 +29,7 @@ export const PageUpdateDialog = ({
   const workspace = useWorkspace();
   const canEdit = hasNodeRole(role, 'editor');
 
-  const handleSubmit = (values: PageFormValues) => {
+  const handleSubmit = (_: PageFormValues, edited: Partial<PageFormValues>) => {
     const nodes = workspace.collections.nodes;
     if (!nodes.has(page.id)) {
       return;
@@ -40,8 +40,7 @@ export const PageUpdateDialog = ({
         return;
       }
 
-      draft.name = values.name;
-      draft.avatar = values.avatar;
+      Object.assign(draft, edited);
     });
 
     onOpenChange(false);
