@@ -89,7 +89,7 @@ const Preview = ({
         <div className="flex flex-col gap-1 rounded-md border p-2">
           <p>
             {fieldTypeName(type)} cannot hold these. The original text stays in
-            the cell, in grey, until somebody replaces it.
+            the cell, marked as not converted, until somebody replaces it.
           </p>
           <ul className="flex flex-col gap-0.5 text-muted-foreground">
             {samples.map((sample, index) => (
