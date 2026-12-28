@@ -207,6 +207,14 @@ export type SelectNodeTombstone = Selectable<NodeTombstoneTable>;
 export type CreateNodeTombstone = Insertable<NodeTombstoneTable>;
 export type UpdateNodeTombstone = Updateable<NodeTombstoneTable>;
 
+interface NodeArchiveTable {
+  node_id: ColumnType<string, string, never>;
+  workspace_id: ColumnType<string, string, never>;
+  revision: ColumnType<string, never, string>;
+  archived_at: ColumnType<Date | null, Date | null, Date | null>;
+  archived_by: ColumnType<string, string, string>;
+}
+
 interface NodePathTable {
   ancestor_id: ColumnType<string, string, never>;
   descendant_id: ColumnType<string, string, never>;
@@ -875,6 +883,7 @@ export interface DatabaseSchema {
   node_updates: NodeUpdateTable;
   node_interactions: NodeInteractionTable;
   node_reactions: NodeReactionTable;
+  node_archives: NodeArchiveTable;
   node_paths: NodePathTable;
   node_tombstones: NodeTombstoneTable;
   collaborations: CollaborationTable;

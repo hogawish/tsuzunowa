@@ -3,8 +3,11 @@ import type { FileAheadInput } from '@colanode/core';
 export type FileAheadFetchMutationInput = {
   type: 'file.ahead.fetch';
   userId: string;
-  /** `parent`: every file this node holds. `id`: this file. */
-  by: FileAheadInput['by'];
+  /**
+   * `parent`: every file this node holds. `id`: this file.
+   * `node`: this node, of any type, where something is archived.
+   */
+  by: Exclude<FileAheadInput['by'], 'children'>;
   id: string;
 };
 

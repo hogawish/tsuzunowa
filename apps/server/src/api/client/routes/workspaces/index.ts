@@ -16,6 +16,7 @@ import { groupRoutes } from './groups';
 import { inviteeSearchRoute } from './invitee-search';
 import { mutationsRoutes } from './mutations';
 import { nodeAheadRoute } from './node-ahead';
+import { nodeArchiveRoutes } from './node-archives';
 import { nodeCatchUpRoute } from './node-catch-up';
 import { nodeStatesRoute } from './node-states';
 import { notionEnrichmentRoutes } from './notion-enrichment';
@@ -98,6 +99,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       });
       subInstance.register(notionRepairRoutes, { prefix: '/notion-repairs' });
       subInstance.register(spaceMoveRoutes, { prefix: '/space-moves' });
+      subInstance.register(nodeArchiveRoutes, { prefix: '/node-archives' });
       subInstance.register(notionPageRoutes, { prefix: '/notion-pages' });
       subInstance.register(userRoutes, { prefix: '/users' });
       subInstance.register(mutationsRoutes, { prefix: '/mutations' });

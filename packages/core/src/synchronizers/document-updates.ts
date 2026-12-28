@@ -3,6 +3,8 @@ import { UpdateMergeMetadata } from '@colanode/core/types/crdt';
 export type SyncDocumentUpdatesInput = {
   type: 'document.updates';
   rootId: string;
+  /** Set by devices that read `node.archives`. Leaves out what is archived. */
+  archives?: true;
 };
 
 export type SyncOpenDocumentUpdatesInput = {

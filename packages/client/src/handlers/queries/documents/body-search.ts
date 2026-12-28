@@ -17,7 +17,12 @@ export class BodySearchQueryHandler
       const workspace = this.getWorkspace(input.userId);
       const response = await workspace.account.client
         .post(`v1/workspaces/${workspace.workspaceId}/bodies/search`, {
-          json: { q: input.query, cursor: input.cursor, databases: true },
+          json: {
+            q: input.query,
+            cursor: input.cursor,
+            databases: true,
+            ...(input.archived && { archived: true }),
+          },
           timeout: 10000,
           retry: 0,
         })

@@ -9,6 +9,7 @@ import {
 import { encodeState, mergeUpdates } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { SelectDocumentUpdate } from '@colanode/server/data/schema';
+import { isInsideArchive } from '@colanode/server/lib/archive-filter';
 import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
 import { createLogger } from '@colanode/server/lib/logger';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
@@ -119,6 +120,10 @@ export class DocumentUpdateSynchronizer<
         .orderBy('revision', 'asc');
       if (documentId) {
         query = query.where('document_id', '=', documentId);
+      } else if ('archives' in this.input && this.input.archives) {
+        query = query.where((eb) =>
+          eb.not(isInsideArchive(sql.ref('document_updates.document_id')))
+        );
       }
       if (!documentId || this.cursor !== '0')
         return await query.limit(100).execute();
