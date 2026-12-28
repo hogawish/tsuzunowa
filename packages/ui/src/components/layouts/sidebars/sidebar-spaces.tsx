@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
 import { LocalSpaceNode } from '@colanode/client/types';
-import { extractNodeRole } from '@colanode/core';
+import { extractNodeRole, getIdType, IdType } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { BodySearchDialog } from '@colanode/ui/components/documents/body-search-dialog';
 import { SourceSearchDialog } from '@colanode/ui/components/documents/source-search-dialog';
@@ -21,10 +21,13 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@colanode/ui/components/ui/popover';
+import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 import { useQuery } from '@colanode/ui/hooks/use-query';
+import { useArrivingRoots } from '@colanode/ui/hooks/use-roots-syncing';
+import { useServerConnection } from '@colanode/ui/hooks/use-server-connection';
 import {
   buildSpaceViewLink,
   matchesAdvancedSpaceFilter,
@@ -251,6 +254,12 @@ const WorkspaceSpaces = () => {
     .filter((space) =>
       extractNodeRole(space, workspace.userId, workspace.groupRoles)
     );
+  const arriving = useArrivingRoots(workspace.userId);
+  const offline = useServerConnection() === 'disconnected';
+  const shownIds = new Set(spaces.map((space) => space.id));
+  const awaitsSpaces = [...arriving].some(
+    (id) => getIdType(id) === IdType.Space && !shownIds.has(id)
+  );
   const memberIds = new Set(
     spaces.flatMap((space) => Object.keys(space.collaborators))
   );
@@ -523,6 +532,7 @@ const WorkspaceSpaces = () => {
           <SpaceSidebarItem
             space={space}
             key={space.id}
+            arriving={!offline && arriving.has(space.id)}
             pinned={pinned.has(space.id)}
             onTogglePin={() => setPins(toggle(pins, space.id))}
             hidden={hiddenIds.has(space.id)}
@@ -530,6 +540,17 @@ const WorkspaceSpaces = () => {
             onOpenReference={() => recordSpaceVisit(workspace.userId, space.id)}
           />
         ))}
+        {awaitsSpaces && (
+          <SyncIndicator
+            kind={offline ? 'offline' : 'loading'}
+            message={
+              offline
+                ? 'Spaces will load once you are connected.'
+                : 'Loading Spaces…'
+            }
+            className="shrink px-2 py-1"
+          />
+        )}
         {!spaceListQuery.isLoading &&
           visibleSpaces.length === 0 &&
           (searchTerm || filterCount > 0) && (

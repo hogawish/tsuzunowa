@@ -24,6 +24,7 @@ import { NodeInteractionService } from '@colanode/client/services/workspaces/nod
 import { NodeReactionService } from '@colanode/client/services/workspaces/node-reaction-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import { RadarService } from '@colanode/client/services/workspaces/radar-service';
+import { RootAheadService } from '@colanode/client/services/workspaces/root-ahead-service';
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import { UserService } from '@colanode/client/services/workspaces/user-service';
 import { Workspace } from '@colanode/client/types/workspaces';
@@ -47,6 +48,7 @@ export class WorkspaceService {
   public readonly synchronizer: SyncService;
   public readonly databaseAhead: DatabaseAheadService;
   public readonly nodeAhead: NodeAheadService;
+  public readonly rootAhead: RootAheadService;
   public readonly fileAhead: FileAheadService;
   public readonly radar: RadarService;
   public readonly nodeCounters: NodeCountersService;
@@ -86,6 +88,7 @@ export class WorkspaceService {
     this.synchronizer = new SyncService(this);
     this.databaseAhead = new DatabaseAheadService(this);
     this.nodeAhead = new NodeAheadService(this);
+    this.rootAhead = new RootAheadService(this);
     this.fileAhead = new FileAheadService(this);
     this.radar = new RadarService(this);
     this.nodeCounters = new NodeCountersService(this);
