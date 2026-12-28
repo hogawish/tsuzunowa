@@ -95,6 +95,14 @@ it('gives up on a download that never starts', async () => {
   ).toBeEnabled();
 });
 
+it('only offers to update a folder where the browser can', async () => {
+  await pass(100);
+  expect(
+    screen.getByRole('button', { name: 'Update a folder' })
+  ).toBeDisabled();
+  expect(screen.getByText(/needs Chrome or Edge/)).toBeInTheDocument();
+});
+
 it('prepares one on the server and downloads it when it is there', async () => {
   await pass(100);
   const startedAt = '2027-01-01T00:00:00.000Z';

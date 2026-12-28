@@ -1,3 +1,5 @@
+import type { SiteListProblem } from '@colanode/core/lib/static-site-list';
+
 export type StaticSiteProblem = {
   pageId: string;
   page: string;
@@ -26,6 +28,16 @@ export type StaticSiteSummary = {
   peopleHidden: boolean;
 };
 
+/** What an update changes in an earlier export. */
+export type StaticSiteUpdate = {
+  added: number;
+  changed: number;
+  /** Attachments that only have another name. */
+  renamed: number;
+  removed: number;
+  unchanged: number;
+};
+
 /** How far the export of a page as a static site has come. */
 export type StaticSiteProgress = {
   state: 'waiting' | 'reading' | 'writing' | 'done' | 'failed';
@@ -39,6 +51,8 @@ export type StaticSiteProgress = {
   problems: StaticSiteProblem[];
   problemCount: number;
   summary?: StaticSiteSummary;
+  /** With the list of an earlier export: what is new, or why all is sent. */
+  update?: StaticSiteUpdate | { reason: SiteListProblem };
   /** Why it failed, for the person who asked for it. */
   error?: string;
   /** The archive, while the server keeps it to be downloaded later. */
