@@ -429,6 +429,22 @@ export type PlanSummary = {
   /** Columns the exported rows could not type, built from Notion's schema. */
   fieldsTypedFromApi: ({ path: string } & TypedFromApi)[];
   /**
+   * Columns Notion has that the export's tables do not, by database. Their
+   * values are not imported. Left out when there were none.
+   */
+  columnsNotExported?: {
+    path: string;
+    name: string;
+    type: string;
+    /** Rows whose own page shows the column. */
+    rows?: number;
+  }[];
+  /**
+   * Databases whose columns in Notion are not known here, so a column their
+   * export left out is only found where the page of a row shows it.
+   */
+  databasesWithoutSchema?: number;
+  /**
    * Rows a relation cell names that its column was not made to point at.
    * None of this is written into the records, so the report that stays with
    * the run is the only place it is kept, for whoever is running the import.
@@ -511,7 +527,12 @@ function viewFor(
   database: Pick<Item, 'id' | 'widths' | 'records'>,
   fields: string[],
   /** The column holding the last day of a date column's ranges, by its ID. */
-  rangeEnds: ReadonlyMap<string, string>
+  rangeEnds: ReadonlyMap<string, string>,
+  /**
+   * Columns of text kept for the cells another column could not hold. They
+   * are there so that nothing is lost, and shown when somebody asks for them.
+   */
+  kept: ReadonlySet<string>
 ): DatabaseViewAttributes {
   let index: string | null = null;
   const entries = fields.flatMap((id, column) => {
@@ -521,7 +542,12 @@ function viewFor(
       index = generateFractionalIndex(index, null);
       return [
         shown,
-        { id: shown, index, display: true, ...(width ? { width } : {}) },
+        {
+          id: shown,
+          index,
+          display: !kept.has(shown),
+          ...(width ? { width } : {}),
+        },
       ] as const;
     });
   });
@@ -659,6 +685,15 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
       code: 'zip-field-kept-as-text',
       source: { path },
       setting: name,
+    })),
+    ...(plan.columnsNotExported ?? []).map(({ path, name, type, rows }) => ({
+      code: 'zip-column-not-exported',
+      ...(rows && { count: rows }),
+      source: { path },
+      setting: name,
+      reason: 'Notion calls this column ' + type,
+      message:
+        'The table in the export does not have this column, so its values are not imported.',
     })),
     ...plan.fieldsTypedFromApi.map(({ path, name, type, unreadableRows }) => ({
       code: unreadableRows ? 'zip-field-typed-partly' : 'zip-field-typed',
@@ -2153,6 +2188,18 @@ async function planWithDocument(
       )
     );
   }
+  // The title is always the first column, whatever the export calls it.
+  const notExported = columnTypes.flatMap(({ source, columns }) =>
+    columns.flatMap(({ name, sourceIndex, apiTypes, sourceTypes }) => {
+      const type = apiTypes?.[0]?.type ?? sourceTypes[0]?.type;
+      if (sourceIndex !== undefined || !type || type === 'title') return [];
+      const shown = sourceTypes.reduce((sum, { rows }) => sum + rows, 0);
+      return [{ path: source.path, name, type, ...(shown && { rows: shown }) }];
+    })
+  );
+  if (notExported.length) totals.columnsNotExported = notExported;
+  const unknown = columnTypes.filter(({ notionApi }) => !notionApi).length;
+  if (unknown) totals.databasesWithoutSchema = unknown;
   // The pages of rows may have supplied a column their table left out.
   totals.sourceVersions = totals.sourceVersions?.map((version) => {
     const { unusedColumns, ...rest } = version;
@@ -2361,6 +2408,11 @@ async function planWithDocument(
           isRangeEnd ? [[columns[column - 1]!.field.id, field.id] as const] : []
         )
       );
+      const kept = new Set(
+        columns.flatMap(({ field, keepsTextFor }) =>
+          keepsTextFor ? [field.id] : []
+        )
+      );
       const fields = [
         'name',
         ...columns.flatMap(({ field, isRangeEnd }) =>
@@ -2391,7 +2443,7 @@ async function planWithDocument(
         return { ...sorted, sorts: savedSorts(sorts) };
       };
       const view = sortedBy(
-        viewFor(item, fields, rangeEnds),
+        viewFor(item, fields, rangeEnds, kept),
         embeds.databaseSorts.get(item.path)
       );
       add(generateId(IdType.DatabaseView), item.path + '#table-view', view);
@@ -2403,7 +2455,7 @@ async function planWithDocument(
         if (embed) {
           viewIndex = generateFractionalIndex(viewIndex, null);
           add(embed.id, path, {
-            ...sortedBy(viewFor(item, fields, rangeEnds), embed.sorts),
+            ...sortedBy(viewFor(item, fields, rangeEnds, kept), embed.sorts),
             index: viewIndex,
             name: embed.name,
             inline: true,
@@ -2422,7 +2474,8 @@ async function planWithDocument(
         const savedView = viewFor(
           { id: item.id, records: recordIds, widths: projected.widths },
           visibleFields,
-          rangeEnds
+          rangeEnds,
+          kept
         );
         for (const fieldId of [...fields, ...rangeEnds.values()]) {
           if (!savedView.fields![fieldId])

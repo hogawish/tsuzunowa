@@ -338,7 +338,7 @@ it('changes the column, its views and every row, and changes them back', async (
     rows: ['12', '1234 yen', null, '7.0'],
     views: [
       {
-        fields: { FIELD: { id: 'FIELD', width: 90 } },
+        fields: { FIELD: { id: 'FIELD', width: 90, display: false } },
         sorts: { s: { id: 's', fieldId: 'FIELD', direction: 'asc' } },
       } as never,
     ],
@@ -369,7 +369,9 @@ it('changes the column, its views and every row, and changes them back', async (
   const field = await t.currentField();
   expect(field).toMatchObject({ type: 'number', name: 'Price', index: 'a0' });
   const view = await t.read<DatabaseViewAttributes>(t.viewIds[0]!);
-  expect(view.fields).toEqual({ [field.id]: { id: field.id, width: 90 } });
+  expect(view.fields).toEqual({
+    [field.id]: { id: field.id, width: 90, display: false },
+  });
   expect(view.sorts!.s!.fieldId).toBe(field.id);
   // Nobody edited the rows, so none of them says so.
   expect(await rows()).toEqual(edited);
