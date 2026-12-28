@@ -202,6 +202,12 @@ export class WebFileSystem implements FileSystem {
     return files;
   }
 
+  public async size(path: string): Promise<number> {
+    const { parent, name } = await this.getFileLocation(path);
+    const fileHandle = await parent.getFileHandle(name);
+    return (await fileHandle.getFile()).size;
+  }
+
   public async readFile(path: string): Promise<Uint8Array> {
     const { parent, name } = await this.getFileLocation(path);
     const fileHandle = await parent.getFileHandle(name);

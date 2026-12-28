@@ -92,6 +92,10 @@ export class MockFileSystem implements FileSystem {
     return files;
   }
 
+  async size(path: string): Promise<number> {
+    return (await this.readFile(path)).length;
+  }
+
   async readFile(path: string): Promise<Uint8Array> {
     const data = this.files.get(path);
     if (!data) {

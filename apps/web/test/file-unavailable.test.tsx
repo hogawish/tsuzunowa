@@ -117,8 +117,11 @@ const setup = async () => {
       accountId: 'account',
       database,
       account: { client: { get } },
+      files: { getFileUrl: async () => null },
     }),
     getAccount: () => ({ server: { isAvailable: true } }),
+    meta: { type: 'web' },
+    storage: { getLimits: async () => ({ files: { keep: true } }) },
     fs: {
       writeStream: async () => new WritableStream(),
       url: async () => null,

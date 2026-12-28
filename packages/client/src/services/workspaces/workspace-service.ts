@@ -16,6 +16,7 @@ import { DatabaseAheadService } from '@colanode/client/services/workspaces/datab
 import { DocumentService } from '@colanode/client/services/workspaces/document-service';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
 import { MutationService } from '@colanode/client/services/workspaces/mutation-service';
+import { NodeAheadService } from '@colanode/client/services/workspaces/node-ahead-service';
 import { NodeCountersService } from '@colanode/client/services/workspaces/node-counters-service';
 import { NodeDuplicateService } from '@colanode/client/services/workspaces/node-duplicate-service';
 import { NodeInteractionService } from '@colanode/client/services/workspaces/node-interaction-service';
@@ -44,6 +45,7 @@ export class WorkspaceService {
   public readonly collaborations: CollaborationService;
   public readonly synchronizer: SyncService;
   public readonly databaseAhead: DatabaseAheadService;
+  public readonly nodeAhead: NodeAheadService;
   public readonly radar: RadarService;
   public readonly nodeCounters: NodeCountersService;
   public readonly readOnDemand: boolean;
@@ -65,7 +67,10 @@ export class WorkspaceService {
       path: account.app.path.workspaceDatabase(this.workspace.userId),
       readonly: false,
     });
-    this.browseCache = new BrowseCache(this.database);
+    this.browseCache = new BrowseCache(
+      this.database,
+      async () => (await account.app.storage.getLimits(this)).text
+    );
 
     this.nodes = new NodeService(this);
     this.nodeDuplicates = new NodeDuplicateService(this);
@@ -78,6 +83,7 @@ export class WorkspaceService {
     this.collaborations = new CollaborationService(this);
     this.synchronizer = new SyncService(this);
     this.databaseAhead = new DatabaseAheadService(this);
+    this.nodeAhead = new NodeAheadService(this);
     this.radar = new RadarService(this);
     this.nodeCounters = new NodeCountersService(this);
 

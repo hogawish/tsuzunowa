@@ -59,6 +59,7 @@ export * from './types/notion-page-transfer';
 export * from './types/notion-sync';
 export * from './types/node-catch-up';
 export * from './types/database-ahead';
+export * from './types/node-ahead';
 export * from './lib/agent-input';
 export * from './lib/column-widths';
 export * from './lib/agent-blocks';
