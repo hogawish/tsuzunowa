@@ -44,16 +44,21 @@ const dosTime = (date: Date): [time: number, day: number] => [
     date.getUTCDate(),
 ];
 
-/** The same text in parts of about the length that is packed at once. */
+/** The same text in parts no longer than what is packed at once. */
 function* gather(pieces: Iterable<string>): Generator<Buffer> {
+  const cut = function* (text: string) {
+    const bytes = Buffer.from(text, 'utf8');
+    for (let start = 0; start < bytes.length; start += TEXT_AT_ONCE)
+      yield bytes.subarray(start, start + TEXT_AT_ONCE);
+  };
   let text = '';
   for (const piece of pieces) {
     text += piece;
     if (text.length < TEXT_AT_ONCE) continue;
-    yield Buffer.from(text, 'utf8');
+    yield* cut(text);
     text = '';
   }
-  if (text) yield Buffer.from(text, 'utf8');
+  yield* cut(text);
 }
 
 /** The bytes as they are, in the blocks that deflate has for such data. */
