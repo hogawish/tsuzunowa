@@ -84,6 +84,11 @@ deleted, closed or hidden since then would stay in the folder. Instead:
 - **With an Agent key:** run the program that
   [the server hands out](agent-api-keys.md#updating-an-earlier-export).
 
+Both also fill an empty folder. With many thousands of pages and rows it is much
+faster to export everything as a ZIP the first time, unpack that into an empty
+folder, and update this folder from then on. Every file is written twice here, so
+that nothing is lost when the computer stops.
+
 Afterwards the folder has the same files as a new export, byte for byte.
 Whatever the export would not contain now is deleted: deleted pages and rows,
 those that a view hides by now, those that may not be read any more, and
