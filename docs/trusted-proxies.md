@@ -18,7 +18,11 @@ it learns that address from the `X-Forwarded-For` header the proxy adds.
   Keep the ranges as narrow as possible.
 - The proxy must add the visitor's address to `X-Forwarded-For`. When
   `trustedProxies` is set, `CF-Connecting-IP` is not read.
-- `[]` means that no proxy is in front of the server.
+- `"trustedProxies": "direct"` means that no proxy is in front of the server.
+  `[]` means the same.
+
+[Restricting the server to some IP addresses](ip-restriction.md) needs this
+setting.
 
 With the gateway in `hosting/docker/release.yaml`, the address is always the same:
 see [the visitor's address](gateway.md#the-visitors-address).

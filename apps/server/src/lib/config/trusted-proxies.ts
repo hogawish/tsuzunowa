@@ -20,13 +20,16 @@ const isAddressOrRange = (value: string): boolean => {
 
 /**
  * The reverse proxies whose forwarded client address is accepted, as IP
- * addresses or CIDR ranges. An empty list accepts none. When the setting is
+ * addresses or CIDR ranges. "direct" and an empty list accept none. When the setting is
  * left out, forwarded addresses are accepted from any peer.
  */
 export const trustedProxiesConfigSchema = z
-  .array(
-    z.string().transform(resolveConfigReference).refine(isAddressOrRange, {
-      error: 'Must be an IP address or a CIDR range such as 192.0.2.0/24.',
-    })
-  )
+  .union([
+    z.literal('direct').transform((): string[] => []),
+    z.array(
+      z.string().transform(resolveConfigReference).refine(isAddressOrRange, {
+        error: 'Must be an IP address or a CIDR range such as 192.0.2.0/24.',
+      })
+    ),
+  ])
   .optional();

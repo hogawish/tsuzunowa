@@ -4,6 +4,7 @@ import ms from 'ms';
 import { SelectServer } from '@colanode/client/databases';
 import { FeatureKey, isFeatureSupported } from '@colanode/client/lib';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { AddressRefusedError, refusalOptions } from '@colanode/client/lib/ky';
 import { isServerOutdated } from '@colanode/client/lib/servers';
 import { AppService } from '@colanode/client/services/app-service';
 import {
@@ -110,7 +111,14 @@ export class ServerService {
 
   public async sync(): Promise<boolean> {
     const request = ++this.syncRequest;
-    const config = await ServerService.fetchServerConfig(this.configUrl);
+    let refused: ServerState['refused'] = null;
+    const config = await ServerService.fetchServerConfig(this.configUrl).catch(
+      (error: unknown) => {
+        if (!(error instanceof AddressRefusedError)) throw error;
+        refused = { address: error.address };
+        return null;
+      }
+    );
     if (config) {
       // A pre-save poll can finish after the operator's refresh.
       const late = request < this.lastSyncResponse;
@@ -168,16 +176,28 @@ export class ServerService {
         .executeTakeFirst();
     }
 
-    const existingState = this.state;
-    const newState: ServerState = {
-      isAvailable: config !== null,
-      lastCheckedAt: new Date(),
-      lastCheckedSuccessfullyAt: config !== null ? new Date() : null,
-      count: existingState ? existingState.count + 1 : 1,
-    };
+    this.updateState(config !== null, refused);
+    return config !== null;
+  }
 
-    const wasAvailable = existingState?.isAvailable ?? false;
-    const isAvailable = newState.isAvailable;
+  /** Another request learned that the server is not used from here. */
+  public markRefused(address: string | null): void {
+    if (this.state.refused?.address === address) return;
+    this.updateState(false, { address });
+  }
+
+  private updateState(
+    isAvailable: boolean,
+    refused: ServerState['refused']
+  ): void {
+    const wasAvailable = this.state.isAvailable;
+    this.state = {
+      isAvailable,
+      lastCheckedAt: new Date(),
+      lastCheckedSuccessfullyAt: isAvailable ? new Date() : null,
+      count: this.state.count + 1,
+      refused,
+    };
     if (wasAvailable !== isAvailable) {
       eventBus.publish({
         type: 'server.availability.changed',
@@ -185,15 +205,10 @@ export class ServerService {
         isAvailable,
       });
     }
-
-    this.state = newState;
-
     eventBus.publish({
       type: 'server.updated',
       server: this.server,
     });
-
-    return isAvailable;
   }
 
   public confirmNodeStatesAtStartup(): Promise<boolean> {
@@ -202,23 +217,30 @@ export class ServerService {
     this.startupNodeStatesCheck ??= ServerService.fetchServerConfig(
       this.configUrl,
       { cache: 'no-store', retry: 0, timeout: ms('2 seconds') }
-    ).then((config) => {
-      this.attributes.nodeStates = config?.nodeStates;
-      if (config) this.attributes.filesOnOpen = config.filesOnOpen;
-      if (config) this.attributes.archives = config.archives;
-      return config?.nodeStates === true;
-    });
+    )
+      .catch(() => null)
+      .then((config) => {
+        this.attributes.nodeStates = config?.nodeStates;
+        if (config) this.attributes.filesOnOpen = config.filesOnOpen;
+        if (config) this.attributes.archives = config.archives;
+        return config?.nodeStates === true;
+      });
     return this.startupNodeStatesCheck;
   }
 
+  /** Null when the server is unreachable. Throws when it refuses this address. */
   public static async fetchServerConfig(
     configUrl: URL | string,
     options?: Options & { cache?: 'no-store' }
   ) {
     try {
-      const response = await ky.get(configUrl, options).json<ServerConfig>();
+      const response = await ky
+        .create(refusalOptions())
+        .get(configUrl, options)
+        .json<ServerConfig>();
       return response;
     } catch (error) {
+      if (error instanceof AddressRefusedError) throw error;
       debug(
         `Server with config URL ${configUrl.toString()} is unavailable. ${error}`
       );

@@ -25,7 +25,8 @@ export const socketOpenHandler: FastifyPluginCallbackZod = (
       try {
         const added = await socketService.addConnection(
           request.params.socketId,
-          connection
+          connection,
+          request.client.ip
         );
         if (!added) connection.close(1008, 'Socket setup rejected or expired');
       } catch (error) {

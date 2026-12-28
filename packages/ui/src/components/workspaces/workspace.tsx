@@ -6,6 +6,7 @@ import { ReauthenticateAccount } from '@colanode/ui/components/auth/reauthentica
 import { ArchivesProvider } from '@colanode/ui/components/nodes/archives-provider';
 import { ServerNotice } from '@colanode/ui/components/servers/server-notice';
 import { ServerProvider } from '@colanode/ui/components/servers/server-provider';
+import { ServerRefusal } from '@colanode/ui/components/servers/server-refusal';
 import {
   SyncStatus,
   SyncStatusBar,
@@ -84,6 +85,7 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
           email={account.email}
           server={account.server}
         />
+        <ServerRefusal domain={account.server} sticky />
         <ServerNotice domain={account.server} sticky />
       </div>
     );
@@ -152,6 +154,7 @@ const SignedInWorkspace = ({
               <div className="min-h-0 flex-1">
                 <WorkspaceLayout />
               </div>
+              <ServerRefusal domain={server} />
               <ServerNotice domain={server} />
             </div>
           </ArchivesProvider>
