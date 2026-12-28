@@ -1,7 +1,11 @@
 import { once } from 'node:events';
 import type { Writable } from 'node:stream';
 
-import type { StaticSiteProgress, StaticSiteSummary } from '@colanode/core';
+import type {
+  SiteList,
+  StaticSiteProgress,
+  StaticSiteSummary,
+} from '@colanode/core';
 import { redis } from '@colanode/server/data/redis';
 import { createLogger } from '@colanode/server/lib/logger';
 import type { SiteReader } from '@colanode/server/lib/static-site/access';
@@ -43,6 +47,8 @@ export type SiteRequest = SiteOwner & {
   id: string;
   rootId: string;
   options: SiteOptions;
+  /** The list of an earlier export, as it was handed in. */
+  previous?: unknown;
 };
 
 /** What the person who asked is told as it is. */
@@ -222,7 +228,8 @@ export const startRun = (request: SiteRequest, gone?: AbortSignal) => {
     write: async (
       site: Site,
       output: Writable,
-      onChunk?: (chunk: Uint8Array) => void
+      onChunk?: (chunk: Uint8Array) => void,
+      previous?: SiteList | null
     ) => {
       isWriting = true;
       lastMove = Date.now();
@@ -240,13 +247,18 @@ export const startRun = (request: SiteRequest, gone?: AbortSignal) => {
         }
         lastMove = Date.now();
       });
-      await writeSite(site, zip, {
+      return writeSite(site, zip, {
+        previous,
         openFile: readStoredFile,
         signal,
         onProgress: (change) => void report({ ...change, state: 'writing' }),
       });
     },
-    finish: (site: Site, archive?: StaticSiteProgress['archive']) => {
+    finish: (
+      site: Site,
+      archive?: StaticSiteProgress['archive'],
+      update?: StaticSiteProgress['update']
+    ) => {
       const problems = listProblems(site);
       return report(
         {
@@ -255,6 +267,7 @@ export const startRun = (request: SiteRequest, gone?: AbortSignal) => {
           problemCount: problems.length,
           summary: summarize(site),
           ...(archive && { archive }),
+          ...(update && { update }),
         },
         true
       );

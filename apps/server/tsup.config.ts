@@ -23,6 +23,7 @@ export default defineConfig({
   entry: {
     index: 'src/index.ts',
     'account-suspensions': 'src/commands/account-suspensions.ts',
+    'static-site-folder': 'src/commands/static-site-folder.ts',
   },
   format: ['esm'],
   // Each entry is one complete file. The version check reads dist/index.js.
