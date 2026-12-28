@@ -424,10 +424,13 @@ export const sendWorkspaceInvitationEmail = async (
     return;
   }
 
+  // The email may have been queued before the person was suspended.
   const user = await database
     .selectFrom('users')
-    .where('id', '=', userId)
-    .selectAll()
+    .innerJoin('accounts', 'accounts.id', 'users.account_id')
+    .where('users.id', '=', userId)
+    .where('accounts.status', '!=', AccountStatus.Suspended)
+    .selectAll('users')
     .executeTakeFirst();
 
   if (!user) {

@@ -12,6 +12,7 @@ import {
   type SpaceAttributes,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
+import { isRaisedWhileSuspended } from '@colanode/server/lib/account-suspension';
 import {
   agentContext,
   agentId,
@@ -523,6 +524,7 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
                 return null;
             }
           }
+          if (await isRaisedWhileSuspended(tx, target, role)) return null;
           const cleared =
             role !== 'none' &&
             (target.status !== UserStatus.Active || target.role === 'none')

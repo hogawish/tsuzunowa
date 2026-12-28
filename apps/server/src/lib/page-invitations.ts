@@ -51,7 +51,9 @@ export const inviteToPage = async (input: {
     const member = await findInviteeMembership(trx, input.workspaceId, email);
     if (
       member &&
-      (member.status !== UserStatus.Active || member.role === 'none')
+      (member.status !== UserStatus.Active ||
+        member.role === 'none' ||
+        member.account_status === AccountStatus.Suspended)
     )
       return null;
     if (member?.account_status === AccountStatus.Active) {
