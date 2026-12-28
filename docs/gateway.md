@@ -8,6 +8,10 @@ server, PostgreSQL and Valkey have no ports on the host.
 Without any settings it answers on `http://localhost:4000`, for this computer
 only. In **Add a server**, enter `http://localhost:4000/config`.
 
+If browsers already use this server at another address, follow
+[the steps for changing it](container-images.md#change-the-servers-address), so
+that no edits are lost.
+
 ## Choose a certificate
 
 Put the settings in an `.env` file next to `release.yaml`, or pass a file with
@@ -122,6 +126,9 @@ docker compose -p <project> -f release.yaml -f external-proxy.yaml up -d --wait
 | ---------------------------------- | ---------------- |
 | `/config`, `/client/*`, `/agent/*` | `127.0.0.1:3000` |
 | Everything else                    | `127.0.0.1:4000` |
+
+These are the ports without any settings. To change from the gateway to this
+arrangement, see [going back](container-images.md#go-back-to-the-two-addresses).
 
 The proxy must pass WebSocket upgrades, allow large request bodies, and replace
 any `X-Forwarded-For` header sent by the visitor. `TSUZUNOWA_BIND_ADDRESS`,
