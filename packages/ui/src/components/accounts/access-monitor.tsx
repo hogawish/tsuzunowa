@@ -57,6 +57,7 @@ const kindLabels: Record<AccessChangeKind, string> = {
   space_creation: 'Space creation',
   verification_mode: 'Account verification',
   server_operator: 'Server operator',
+  ip_restriction: 'IP restriction',
   location: 'Page location',
 };
 
@@ -474,6 +475,9 @@ const stateText = (state: AccessState | null): string => {
     );
   }
   if (state.allowSpaceCreation) parts.push('may create spaces');
+  if (typeof state.ipRestriction === 'boolean')
+    parts.push(state.ipRestriction ? 'on' : 'off');
+  if (state.ranges === 'changed') parts.push('other addresses');
   if (state.claimed === false) parts.push('not claimed yet');
   if (Array.isArray(state.spaceIds))
     parts.push(

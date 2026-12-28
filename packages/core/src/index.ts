@@ -53,6 +53,7 @@ export * from './types/page-export';
 export * from './types/static-site';
 export * from './types/page-share-scope';
 export * from './types/access-monitor';
+export * from './types/ip-restriction';
 export * from './types/space-admins';
 export * from './types/notion-migration';
 export * from './types/notion-page-transfer';

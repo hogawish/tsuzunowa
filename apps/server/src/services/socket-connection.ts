@@ -17,8 +17,13 @@ import {
   getDocumentSyncAccess,
   getRootSyncAccess,
 } from '@colanode/server/lib/groups';
+import { normalizeAddress } from '@colanode/server/lib/ip-restriction/addresses';
 import { createLogger } from '@colanode/server/lib/logger';
-import { safeSyncInputType, SyncDropReason, SyncLog } from '@colanode/server/lib/sync-log';
+import {
+  safeSyncInputType,
+  SyncDropReason,
+  SyncLog,
+} from '@colanode/server/lib/sync-log';
 import {
   recordTraffic,
   usageEnabled,
@@ -114,7 +119,12 @@ export class SocketConnection {
       let message: Message;
       try {
         message = JSON.parse(data.toString()) as Message;
-        if (!message || typeof message !== 'object' || Array.isArray(message) || typeof message.type !== 'string') {
+        if (
+          !message ||
+          typeof message !== 'object' ||
+          Array.isArray(message) ||
+          typeof message.type !== 'string'
+        ) {
           this.syncLog.dropped('invalid-input');
           return;
         }
@@ -145,6 +155,10 @@ export class SocketConnection {
 
   public getDeviceId() {
     return this.context.deviceId;
+  }
+
+  public getAddress() {
+    return normalizeAddress(this.context.client.ip);
   }
 
   public getAccountId() {
@@ -209,9 +223,18 @@ export class SocketConnection {
       {
         socketId: this.context.id,
         deviceId: this.context.deviceId,
-        messageType: ['synchronizer.input', 'synchronizer.cancel', 'workspace.watch'].includes(message.type) ? message.type : 'invalid',
+        messageType: [
+          'synchronizer.input',
+          'synchronizer.cancel',
+          'workspace.watch',
+        ].includes(message.type)
+          ? message.type
+          : 'invalid',
         inputType:
-          message.type === 'synchronizer.input' && message.input && typeof message.input === 'object' && 'type' in message.input
+          message.type === 'synchronizer.input' &&
+          message.input &&
+          typeof message.input === 'object' &&
+          'type' in message.input
             ? safeSyncInputType(message.input.type)
             : undefined,
       },
@@ -220,7 +243,12 @@ export class SocketConnection {
 
     try {
       if (message.type === 'synchronizer.input') {
-        if (!message.input || typeof message.input !== 'object' || Array.isArray(message.input) || typeof message.input.type !== 'string') {
+        if (
+          !message.input ||
+          typeof message.input !== 'object' ||
+          Array.isArray(message.input) ||
+          typeof message.input.type !== 'string'
+        ) {
           this.syncLog.dropped('invalid-input');
           return;
         }

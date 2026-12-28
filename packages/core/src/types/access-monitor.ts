@@ -26,6 +26,7 @@ export const accessChangeKinds = [
   'workspace_creation',
   'space_creation',
   'verification_mode',
+  'ip_restriction',
   'server_operator',
   'location',
 ] as const;

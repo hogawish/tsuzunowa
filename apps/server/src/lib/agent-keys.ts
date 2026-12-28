@@ -22,6 +22,7 @@ import { isArchived } from '@colanode/server/lib/archive-filter';
 import { setTransactionActor } from '@colanode/server/lib/change-actor';
 import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import { mapNode } from '@colanode/server/lib/nodes';
+import { currentKeyUse } from '@colanode/server/lib/request-address';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 export const agentId = z.string().regex(/^[a-z0-9]{28}$/);
@@ -413,7 +414,7 @@ export async function withAgentKey<T>(
     );
     await tx
       .updateTable('agent_keys')
-      .set({ last_used_at: new Date() })
+      .set(currentKeyUse())
       .where('id', '=', key.id)
       .execute();
     return result;
