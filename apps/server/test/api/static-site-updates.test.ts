@@ -10,6 +10,8 @@ import {
   updateWithKey,
 } from '@colanode/server/commands/static-site-folder';
 import { database } from '@colanode/server/data/database';
+import { updateNode } from '@colanode/server/lib/nodes';
+import { calculateSpace } from '@colanode/server/lib/record-results';
 import { storage } from '@colanode/server/lib/storage';
 
 import { buildTestApp } from '../helpers/app';
@@ -180,6 +182,169 @@ it('takes out rows that a view hides by now, with their attachments', async () =
   });
   expect(await update()).toMatchObject({ removed: 1 });
   expect(await folderText()).not.toContain('Shown row');
+  await expectSame();
+});
+
+it('takes along new results of rollups, though no row was changed', async () => {
+  // The rows behind the results are not in the export themselves.
+  const taskPage = await site.add(IdType.Page, {
+    type: 'page',
+    parentId: site.space,
+    name: 'Tasks elsewhere',
+  });
+  const tasks = await site.add(IdType.Database, {
+    type: 'database',
+    parentId: taskPage,
+    name: 'Hidden tasks',
+    fields: {
+      hours: { id: 'hours', type: 'number', name: 'Hours', index: 'a0' },
+    },
+  });
+  const addRow = (databaseId: string, name: string, fields: object) =>
+    site.add(IdType.Record, {
+      type: 'record',
+      parentId: databaseId,
+      databaseId,
+      name,
+      fields,
+    });
+  const hours = (value: number) => ({ hours: { type: 'number', value } });
+  const task = await addRow(tasks, 'Task', hours(4321));
+  const projects = await site.add(IdType.Database, {
+    type: 'database',
+    parentId: site.page,
+    name: 'Projects',
+    fields: {
+      tasks: {
+        id: 'tasks',
+        type: 'relation',
+        name: 'Tasks',
+        index: 'a0',
+        databaseId: tasks,
+      },
+      sum: {
+        id: 'sum',
+        type: 'rollup',
+        name: 'Hours in all',
+        index: 'a1',
+        relationFieldId: 'tasks',
+        targetFieldId: 'hours',
+        aggregation: 'sum',
+      },
+    },
+  });
+  await site.add(IdType.DatabaseView, {
+    type: 'database_view',
+    parentId: projects,
+    name: 'Large ones',
+    index: 'a0',
+    layout: 'table',
+    fields: { sum: { id: 'sum', display: true } },
+    filters: {
+      f: {
+        id: 'f',
+        type: 'field',
+        fieldId: 'sum',
+        operator: 'is_greater_than',
+        value: 10,
+      },
+    },
+  });
+  const related = (...value: string[]) => ({
+    tasks: { type: 'string_array', value },
+  });
+  await addRow(projects, 'Project with hours', related(task));
+  const steady = await addRow(tasks, 'Steady task', hours(77));
+  await addRow(projects, 'Steady project', related(steady));
+  await calculateSpace(site.space);
+  await update();
+  expect(await folderText()).toContain('4321');
+
+  const setHours = async (value: number) =>
+    expect(
+      await updateNode({
+        ...site.owner,
+        nodeId: task,
+        updater: (attributes) => {
+          if (attributes.type === 'record')
+            attributes.fields.hours = { type: 'number', value };
+          return attributes;
+        },
+      })
+    ).toBe(true);
+  /** The page with the table, and that of the one row with another result. */
+  const twoPages = { added: 0, changed: 2, removed: 0 };
+
+  // Until it is calculated anew, the old number must not stay either.
+  await setHours(8765);
+  expect(await update()).toMatchObject(twoPages);
+  expect(await folderText()).toContain('Calculating');
+  expect(await folderText()).not.toContain('4321');
+  await expectSame();
+
+  // Only the saved result changes here.
+  await calculateSpace(site.space);
+  expect(await update()).toMatchObject(twoPages);
+  expect(await folderText()).toContain('8765');
+  expect(await folderText()).not.toContain('Calculating');
+  await expectSame();
+  expect(await update()).toMatchObject({ changed: 0 });
+
+  // The view shows the row no longer.
+  await setHours(1);
+  await calculateSpace(site.space);
+  expect(await update()).toMatchObject({ added: 0, removed: 1 });
+  expect(await folderText()).toContain('Steady project');
+  expect(await folderText()).not.toContain('Project with hours');
+  await expectSame();
+
+  // The rows behind the results are closed to the key.
+  for (const id of [taskPage, tasks, task, steady]) {
+    if (id === taskPage) await change(id, { parentId: site.otherSpace });
+    await database
+      .updateTable('nodes')
+      .set({ root_id: site.otherSpace })
+      .where('id', '=', id)
+      .execute();
+  }
+  await update();
+  expect(await folderText()).not.toContain('77</');
+  await expectSame();
+});
+
+it('follows folders in folders', async () => {
+  const folder = (parentId: string, name: string) =>
+    site.add(IdType.Folder, { type: 'folder', parentId, name });
+  const outer = await folder(site.space, 'Outer folder');
+  const inner = await folder(outer, 'Inner folder');
+  const deep = await folder(inner, 'Deep folder');
+  const beside = await folder(outer, 'Folder beside');
+  await change(site.page, { parentId: deep });
+  await change(site.kept, { parentId: inner });
+  site = { ...site, page: outer };
+  await update();
+  const text = await folderText();
+  for (const name of ['Deep folder', 'Handbook', 'Shown row', 'kept.txt'])
+    expect(text).toContain(name);
+  await expectSame();
+
+  // With everything below it, which keeps its files.
+  await change(deep, { parentId: beside });
+  expect(await update()).toMatchObject({ added: 0, removed: 0 });
+  await expectSame();
+  await change(inner, { name: 'Renamed folder' });
+  expect(await update()).toMatchObject({ added: 0, removed: 0 });
+  expect(await folderText()).not.toContain('Inner folder');
+  await expectSame();
+
+  // Out of the exported folder, and into it again.
+  await change(beside, { parentId: site.space });
+  expect((await update()).removed).toBeGreaterThan(3);
+  for (const name of ['Folder beside', 'Handbook', 'Shown row'])
+    expect(await folderText()).not.toContain(name);
+  await expectSame();
+  await change(beside, { parentId: inner });
+  expect((await update()).added).toBeGreaterThan(3);
   await expectSame();
 });
 
