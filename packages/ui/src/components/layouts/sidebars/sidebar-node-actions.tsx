@@ -111,7 +111,9 @@ export const SidebarNodeActions = ({
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
-            className="group/sidebar-node relative min-w-0 py-px"
+            // The handle shows on the row pointed at, and not on the rows
+            // around it or inside it.
+            className="sidebar-node relative min-w-0 py-px hover:[&:not(:has(.sidebar-node:hover))>button]:opacity-100"
             {...handlers}
             onDragStart={(event) => {
               // The row is a link, which browsers let people drag. The views
@@ -129,7 +131,7 @@ export const SidebarNodeActions = ({
                 type="button"
                 title="Drag to move; right-click for actions"
                 aria-label={`Move ${name || 'item'}`}
-                className="absolute right-1 top-0.5 rounded bg-sidebar p-1 opacity-0 group-hover/sidebar-node:opacity-100 focus:opacity-100"
+                className="absolute right-1 top-0.5 rounded bg-sidebar p-1 opacity-0 focus:opacity-100"
                 draggable={!busy}
                 onDragStart={(event) => {
                   startSidebarDrag(event, node);
