@@ -389,3 +389,37 @@ it('writes the original of a value its column could not convert', async () => {
   expect(csv).toMatch(/1234/);
   expect(csv).not.toContain('1,234');
 });
+
+it('writes what a rollup shows to this reader, and leaves the cell empty without a result', async () => {
+  const db = item('db', 'database');
+  const seen = item('seen', 'record');
+  const closed = item('closed', 'record');
+  db.fields = {
+    total: { id: 'total', type: 'rollup', name: 'Total', index: 'a0' },
+  };
+  db.children = [seen, closed];
+  const settings = {
+    aggregation: 'sum',
+    relationFieldId: 'tasks',
+    targetFieldId: 'hours',
+  } as const;
+  const late = { ...closed, id: 'late', name: 'Late' };
+  db.children.push(late);
+  late.rollups = { total: { status: 'calculating', ...settings } };
+  seen.rollups = { total: { status: 'ready', value: 74.5, ...settings } };
+  closed.rollups = {};
+  const items = new Map(
+    [db, seen, closed, late].map((node) => [node.id, node])
+  );
+  const { bytes } = await buildNotionTreeZip('db', {
+    sourceUrl: url,
+    read: async (id) => items.get(id)!,
+    resolveImage: vi.fn(),
+  });
+  const files = unzipSync(bytes);
+  const csv = Object.entries(files).find(([name]) => name.endsWith('.csv'))!;
+  const [, first, second, third] = strFromU8(csv[1]).split('\n');
+  expect(first).toContain('74.5');
+  expect(second).toContain(`"同名","","",`);
+  expect(third).toContain('Calculating');
+});

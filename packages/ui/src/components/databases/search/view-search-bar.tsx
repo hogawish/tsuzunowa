@@ -1,5 +1,6 @@
 import { Fragment } from 'react';
 
+import { ViewCalculating } from '@colanode/ui/components/databases/search/view-calculating';
 import { ViewChosenRows } from '@colanode/ui/components/databases/search/view-chosen-rows';
 import { ViewFilters } from '@colanode/ui/components/databases/search/view-filters';
 import { ViewPersonalChanges } from '@colanode/ui/components/databases/search/view-personal-changes';
@@ -7,7 +8,14 @@ import { ViewSorts } from '@colanode/ui/components/databases/search/view-sorts';
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 
-export const ViewSearchBar = () => {
+export const ViewSearchBar = () => (
+  <>
+    <ViewSearchTools />
+    <ViewCalculating />
+  </>
+);
+
+const ViewSearchTools = () => {
   const view = useDatabaseView();
 
   // Rows left out by a selection look like missing data, so the selection is

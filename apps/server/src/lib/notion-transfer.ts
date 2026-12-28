@@ -2,6 +2,7 @@ import {
   getBlockIndent,
   getToggleHeadingLevel,
   readFieldCell,
+  readRollupAnswer,
   type Block,
   type BlockLeaf,
   type PageExportSnapshot,
@@ -467,8 +468,10 @@ export const transferToNotion = async (options: {
         const properties: Json = { Name: { title: richText(record.name) } };
         for (const field of fields) {
           const value =
-            readFieldCell(record.values ?? {}, field).original ??
-            record.values?.[field.id]?.value;
+            field.type === 'rollup'
+              ? readRollupAnswer(record.rollups?.[field.id])
+              : (readFieldCell(record.values ?? {}, field).original ??
+                record.values?.[field.id]?.value);
           const label = (value: unknown) =>
             (field.type === 'select' || field.type === 'multi_select') &&
             typeof value === 'string'

@@ -21,7 +21,7 @@ export type SynchronizerStatus = 'idle' | 'waiting' | 'processing' | 'blocked';
 
 const debug = createDebugger('desktop:synchronizer');
 const MAX_CONSECUTIVE_FAILURES = 5;
-const MAX_APPLY_BATCH = 16;
+const DEFAULT_APPLY_BATCH = 16;
 
 export class Synchronizer<TInput extends SynchronizerInput> {
   private id: string;
@@ -58,6 +58,10 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       this.cursorKey === this.requestedCursorKey()
     );
   }
+  /** The first read was begun before this start, and never came to its end. */
+  public continueFirstRead(): void {
+    if (!this.drained) this.initialRead = true;
+  }
   // Told when this stream starts or stops having something left to read.
   public onCaughtUpChange: ((caughtUp: boolean) => void) | undefined;
   // Given a whole batch before it is applied, so a processor that needs to
@@ -65,6 +69,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   public onBatch:
     | ((items: SynchronizerMap[TInput['type']]['data'][]) => Promise<void>)
     | undefined;
+  public applyBatchSize = DEFAULT_APPLY_BATCH;
   // Returns the number of consecutive items committed, or zero to use
   // the ordinary per-item processor.
   public onApplyBatch:
@@ -199,7 +204,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
           const batch = [item];
           for (const next of message.items.slice(
             index + 1,
-            index + MAX_APPLY_BATCH
+            index + this.applyBatchSize
           )) {
             try {
               if (

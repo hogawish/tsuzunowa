@@ -83,6 +83,11 @@ export const deleteNodeRelations = async (
     .execute();
 
   await database
+    .deleteFrom('record_results')
+    .where('record_id', '=', nodeId)
+    .execute();
+
+  await database
     .deleteFrom('document_states')
     .where('id', '=', nodeId)
     .execute();

@@ -694,3 +694,85 @@ it('refuses to make more options than a select can show', async () => {
   });
   expect((await t.currentField()).type).toBe('text');
 });
+
+it('keeps a rollup in step with the type of the column it reads', async () => {
+  const { calculateSpace } =
+    await import('@colanode/server/lib/record-results');
+  const t = await setUp({ rows: ['12', '1,234 yen', '7'] });
+  await t.change('number', t.field.id);
+  await runJobs();
+  const target = await t.currentField();
+  const link = generateId(IdType.Field),
+    sum = generateId(IdType.Field);
+  const projects = await t.add(IdType.Database, t.spaceId, {
+    type: 'database',
+    name: 'Projects',
+    parentId: t.spaceId,
+    fields: {
+      [link]: {
+        id: link,
+        type: 'relation',
+        name: 'Rows',
+        index: 'a0',
+        databaseId: t.databaseId,
+      },
+      [sum]: {
+        id: sum,
+        type: 'rollup',
+        name: 'Total',
+        index: 'a1',
+        relationFieldId: link,
+        targetFieldId: target.id,
+        aggregation: 'sum',
+      },
+    },
+  });
+  const project = await t.add(IdType.Record, t.spaceId, {
+    type: 'record',
+    name: 'P',
+    parentId: projects,
+    databaseId: projects,
+    fields: { [link]: { type: 'string_array', value: t.recordIds } },
+  });
+  const total = async () => {
+    expect(await calculateSpace(t.spaceId)).toBe(true);
+    const row = await database
+      .selectFrom('record_results')
+      .selectAll()
+      .where('record_id', '=', project)
+      .executeTakeFirst();
+    return (row?.data as Record<string, [string, number]> | undefined)?.[
+      sum
+    ]?.[1];
+  };
+  const reads = async () =>
+    (
+      (await t.read<DatabaseAttributes>(projects)).fields[sum] as {
+        targetFieldId: string;
+      }
+    ).targetFieldId;
+  expect(await total()).toBe(19);
+
+  const { body } = await t.post<FieldChangePreview>('field-changes/preview', {
+    databaseId: t.databaseId,
+    fieldId: target.id,
+    type: 'text',
+  });
+  expect(body.rollups).toEqual(['Total']);
+  await t.change('text', target.id);
+  await runJobs();
+  expect(await reads()).toBe(t.field.id);
+  expect(await total()).toBeUndefined();
+
+  await t.change('number', t.field.id);
+  await runJobs();
+  expect(await reads()).toBe(target.id);
+  expect(await total()).toBe(19);
+  // The relation column itself is no convertible one.
+  const refused = await t.post('field-changes/start', {
+    databaseId: projects,
+    fieldId: sum,
+    type: 'number',
+  });
+  expect(refused.status).toBe(409);
+});

@@ -53,7 +53,7 @@ const Review = ({
         : null,
     reference:
       node.type !== 'page'
-        ? 'Only a page can have a reference, not a database.'
+        ? `Only a page can have a reference, not a ${node.type}.`
         : app.type !== 'web'
           ? 'References are only available in the web app.'
           : !isManaged(space?.id)

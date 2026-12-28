@@ -39,6 +39,7 @@ import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useCurrentRows } from '@colanode/ui/hooks/use-current-rows';
 import { useRankedRecords } from '@colanode/ui/hooks/use-ranked-records';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
+import { findRollups, getRollupDatabaseIds } from '@colanode/ui/lib/rollups';
 
 type BooleanExpression = ReturnType<typeof eq>;
 type RecordRef = Ref<LocalRecordNode>;
@@ -129,7 +130,11 @@ export const useRecordsQuery = (
     hasNext: boolean;
   } | null>(null);
   const ranked = hasOptionSort(sorts, fieldsById);
-  const workerRanked = enabled && (ranked || !!keyword) && !database.shared;
+  // The rows in memory do not hold rollups, and only a few of the rows are in
+  // memory. The local database works them out for every row.
+  const rollups = findRollups(database.fields, filters, sorts);
+  const workerRanked =
+    enabled && (ranked || !!keyword || rollups.length > 0) && !database.shared;
   const rankedInput = useMemo((): RankedRecordsQueryInput | undefined => {
     if (!workerRanked) return undefined;
     let predicate: BooleanExpression = eq(1, 1);
@@ -179,7 +184,8 @@ export const useRecordsQuery = (
   const rankedResult = useRankedRecords(
     rankedInput,
     queryKey + ':' + shown,
-    (rows) => workspace.collections.nodes.utils.hold?.(rows)
+    (rows) => workspace.collections.nodes.utils.hold?.(rows),
+    getRollupDatabaseIds(rollups, database.fields)
   );
   const liveResult = useLiveQuery(
     (q) => {
@@ -489,6 +495,7 @@ const buildFieldFilterExpression = (
     case 'multi_select':
       return buildArrayFieldFilterExpression(filter, record, field.id);
     case 'number':
+    case 'rollup':
       return buildNumberFilterExpression(filter, record, field.id);
     case 'phone':
       return buildStringFilterExpression(

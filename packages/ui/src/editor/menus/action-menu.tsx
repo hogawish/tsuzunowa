@@ -24,9 +24,12 @@ import {
 } from '@colanode/ui/editor/menus/remove-block-item';
 import { useCopyBlockLink } from '@colanode/ui/hooks/use-copy-block-link';
 import {
+  containerEdge,
   findBlockBeside,
   FIRST_LINE_HOLDERS,
+  handleFrame,
   type HandleTarget,
+  isContainer,
   isInBlockHandleCorridor,
 } from '@colanode/ui/lib/block-handle';
 import { nestedBlockEnd, nodeIndent } from '@colanode/ui/lib/block-indent';
@@ -47,8 +50,9 @@ const TEXT_FIELDS = 'input, textarea, [contenteditable="true"]';
 
 // Blocks that are handled as one unit (the handle never goes inside them).
 const ATOMIC_UNITS = ['table', 'blockquote'];
-// The space around the blocks of a column layout.
-const COLUMN_SPACE = '[data-column-grid], [data-type="column"]';
+// The space around the blocks of a column layout or a container.
+const LAYOUT_SPACE =
+  '[data-column-grid], [data-type="column"], [data-type="container"]';
 
 /**
  * Pick the block the handle belongs to: the innermost block under the mouse
@@ -75,9 +79,10 @@ const findHandleTarget = (
 
   // Inside a table or a quote: the whole table / quote is the unit.
   for (let depth = 1; depth <= $pos.depth; depth++) {
-    if (ATOMIC_UNITS.includes($pos.node(depth).type.name)) {
+    const node = $pos.node(depth);
+    if (ATOMIC_UNITS.includes(node.type.name) && !isContainer(node)) {
       return {
-        node: $pos.node(depth),
+        node,
         pos: $pos.before(depth),
         depth,
       };
@@ -91,6 +96,8 @@ const findHandleTarget = (
     if (!node.isBlock) {
       continue;
     }
+    // Between the blocks of a container: the closest one is looked up instead.
+    if (isContainer(node)) return null;
 
     if (
       node.isTextblock &&
@@ -193,7 +200,7 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
       const inSpace =
         !inside ||
         target === editorDom ||
-        (target instanceof Element && target.matches(COLUMN_SPACE));
+        (target instanceof Element && target.matches(LAYOUT_SPACE));
       if (inSpace) {
         const found = beside();
         if (found) return found;
@@ -215,16 +222,25 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
         return;
       }
       const current = hovered.current;
-      if (
-        current.show &&
-        current.domNode?.isConnected &&
-        isInBlockHandleCorridor(
-          { x: event.clientX, y: event.clientY },
-          current.domNode.getBoundingClientRect(),
-          refs.floating.current?.getBoundingClientRect()
+      if (current.show && current.domNode?.isConnected) {
+        const { left, top, height } = current.domNode.getBoundingClientRect();
+        if (
+          isInBlockHandleCorridor(
+            { x: event.clientX, y: event.clientY },
+            {
+              left,
+              top,
+              // The handle of a container must not hold on beside its blocks.
+              height:
+                current.pmNode && isContainer(current.pmNode)
+                  ? containerEdge(view.current, current.pos!)
+                  : height,
+            },
+            refs.floating.current?.getBoundingClientRect()
+          )
         )
-      )
-        return;
+          return;
+      }
       // The handle would cover the boundary between two columns.
       if (columnsKey.getState(view.current.state)?.edge) {
         hide();
@@ -245,14 +261,22 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
       // Top-level blocks keep the handle at the editor's left edge, and blocks
       // of a column right beside them, so that it hardly covers the column on
       // the left. Nested blocks (list items, children of a toggle, ...) leave
-      // room for their marker.
-      const x = nodeIndent(target.node)
-        ? nodeRect.x - 34
-        : target.depth <= 1
-          ? editorDom.getBoundingClientRect().x - 10
-          : parent.type.name === EditorNodeTypes.Column
-            ? nodeRect.x - 10
-            : nodeRect.x - 34;
+      // room for their marker. Around a container it stays outside the border.
+      const frame = handleFrame(view.current, target.pos);
+      const x = frame
+        ? frame.left - 10
+        : nodeIndent(target.node)
+          ? nodeRect.x - 34
+          : target.depth <= 1
+            ? editorDom.getBoundingClientRect().x - 10
+            : parent.type.name === EditorNodeTypes.Column
+              ? nodeRect.x - 10
+              : nodeRect.x - 34;
+      // The handle of a container is level with the strip above its first block,
+      // and so above the handle of that block instead of in the same place.
+      const edge = isContainer(target.node)
+        ? Math.min(containerEdge(view.current, target.pos), 32)
+        : null;
 
       updateMenuState({
         show: true,
@@ -263,7 +287,7 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
           x,
           y: nodeRect.y,
           width: 0,
-          height: Math.min(nodeRect.height, 32),
+          height: edge ?? Math.min(nodeRect.height, 32),
         }),
       });
     };

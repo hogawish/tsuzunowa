@@ -7,7 +7,7 @@
 import {
   readCheckboxText,
   readGroupedNumberText,
-  readSlashedDateText,
+  readDateText,
 } from '@colanode/core/lib/cell-text';
 import { generateId, IdType } from '@colanode/core/lib/id';
 import { generateFractionalIndex } from '@colanode/core/lib/nodes';
@@ -186,7 +186,7 @@ const convertValue = (
     }
     case 'date': {
       if (from.type === 'date') return converted(value);
-      const date = readSlashedDateText(trimmed, zone);
+      const date = readDateText(trimmed, zone);
       return date ? converted({ type: 'string', value: date }) : unconverted;
     }
     case 'boolean': {

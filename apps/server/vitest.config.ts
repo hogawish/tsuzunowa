@@ -18,9 +18,9 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    // Turbo runs Web tests alongside this suite on the same CI runner. Several
-    // server fixtures boot a PostgreSQL WASM engine; serial file execution
-    // avoids competing boots starving the existing five-second tests.
+    // Turbo runs other packages' tests alongside this suite on the CI runner.
+    // Several server fixtures boot a PostgreSQL WASM engine; serial file
+    // execution avoids competing boots starving the existing five-second tests.
     // Keep every assertion and timeout unchanged, including source lookup.
     maxWorkers: process.env.CI ? 1 : undefined,
     globalSetup: ['./test/global-setup.ts'],

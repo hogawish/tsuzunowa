@@ -7,6 +7,7 @@ import {
   apiErrorOutputSchema,
   spaceCreationInputSchema,
   spaceCreationOutputSchema,
+  workspaceRoleTexts,
 } from '@colanode/core';
 import {
   readSpaceCreation,
@@ -89,7 +90,7 @@ export const spaceCreationRoutes: FastifyPluginCallbackZod = (
           case 'not-collaborator':
             return reply.code(400).send({
               code: ApiErrorCode.BadRequest,
-              message: 'Only people with the Collaborator role can be chosen.',
+              message: `Only people with the ${workspaceRoleTexts.collaborator.name} role can be chosen.`,
             });
           case 'suspended':
             return reply.code(400).send({

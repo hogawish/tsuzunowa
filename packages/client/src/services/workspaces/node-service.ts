@@ -1037,11 +1037,7 @@ export class NodeService {
           after: String(revisions.get(id) ?? '0'),
         }));
 
-        const { updates } = await this.workspace.account.client
-          .post(`v1/workspaces/${this.workspace.workspaceId}/node-catch-up`, {
-            json: { nodes },
-          })
-          .json<NodeCatchUpOutput>();
+        const updates = await this.requestNodeCatchUp(nodes);
 
         for (const update of updates) {
           await this.syncServerNodeUpdate({
@@ -1059,6 +1055,99 @@ export class NodeService {
     } catch (error) {
       debug(`Could not catch up nodes: ${error}`);
     }
+  }
+
+  /**
+   * Brings the named nodes here to where they stand on the server, also ones
+   * this device does not hold. Unlike a page that is caught up on the way,
+   * the caller learns of a failure, and may take a node back at any time.
+   *
+   * `onWriting` is given each piece of writing as it starts, so that whoever
+   * removes a node can wait for it and not have the node return afterwards.
+   */
+  public async readNodesNow(
+    ids: string[],
+    canContinue: (id: string) => boolean,
+    onWriting: (writing: Promise<void>) => void
+  ): Promise<void> {
+    const write = async (task: () => Promise<void>) => {
+      const writing = task();
+      onWriting(writing);
+      await writing;
+    };
+    const readHeld = (ids: string[]) =>
+      this.workspace.database
+        .selectFrom('nodes')
+        .select([
+          'id',
+          sql<string>`cast(server_revision as text)`.as('revision'),
+        ])
+        .where('id', 'in', ids)
+        .execute();
+
+    const held = new Set((await readHeld(ids)).map((node) => node.id));
+    const missing = ids.filter((id) => !held.has(id));
+    const created = new Set<string>();
+    if (missing.length > 0) {
+      const nodes = await this.fetchServerNodes(missing);
+      await write(async () => {
+        for (const node of nodes) {
+          const { nodeId } = node;
+          if (!canContinue(nodeId)) continue;
+          try {
+            const isCreated = await this.tryCreateServerNode(
+              node,
+              () => canContinue(nodeId),
+              canContinue
+            );
+            if (isCreated) created.add(nodeId);
+          } catch (error) {
+            // The stream can have brought it first, and it is held then.
+            debug(`Could not create node ${nodeId} now: ${error}`);
+          }
+        }
+      });
+    }
+
+    // The same updates the stream would bring, so nothing written here and
+    // not sent is lost. An answer is limited in size, so ask until it is empty.
+    const rest = ids.filter((id) => !created.has(id));
+    const asked = new Map<string, string>();
+    while (rest.length > 0) {
+      const behind = (await readHeld(rest)).filter(
+        ({ id, revision }) => canContinue(id) && asked.get(id) !== revision
+      );
+      if (behind.length === 0) return;
+      for (const { id, revision } of behind) asked.set(id, revision);
+
+      const updates = await this.requestNodeCatchUp(
+        behind.map(({ id, revision }) => ({ id, after: revision }))
+      );
+      if (updates.length === 0) return;
+      await write(async () => {
+        await this.prepareNodeStates(
+          updates.map(({ nodeId }) => nodeId).filter(canContinue)
+        );
+        for (const update of updates) {
+          if (!canContinue(update.nodeId)) continue;
+          await this.syncServerNodeUpdate({
+            ...update,
+            mergedUpdates: update.mergedUpdates ?? null,
+          });
+        }
+      });
+    }
+  }
+
+  private async requestNodeCatchUp(
+    nodes: NodeCatchUpRequest[]
+  ): Promise<NodeCatchUpUpdate[]> {
+    const { updates } = await this.workspace.account.client
+      .post(`v1/workspaces/${this.workspace.workspaceId}/node-catch-up`, {
+        json: { nodes },
+      })
+      .json<NodeCatchUpOutput>();
+    return updates;
   }
 
   /**
@@ -1285,16 +1374,12 @@ export class NodeService {
         id,
         after: updates.get(id)!.at(-1)?.revision ?? '0',
       }));
-      const output = await this.workspace.account.client
-        .post(`v1/workspaces/${this.workspace.workspaceId}/node-catch-up`, {
-          json: { nodes },
-        })
-        .json<NodeCatchUpOutput>();
-      for (const update of output.updates) {
+      const answer = await this.requestNodeCatchUp(nodes);
+      for (const update of answer) {
         updates.get(update.nodeId)?.push(update);
       }
       // An answer is limited in size, so only an empty one is the end.
-      isComplete = output.updates.length === 0;
+      isComplete = answer.length === 0;
     }
 
     return [...updates.values()].flatMap((all): ServerNodeCreation[] => {

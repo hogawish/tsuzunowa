@@ -166,11 +166,29 @@ export type RelationFieldAttributes = z.infer<
   typeof relationFieldAttributesSchema
 >;
 
+export const rollupAggregations = [
+  'count',
+  'sum',
+  'average',
+  'min',
+  'max',
+] as const;
+
+export type RollupAggregation = (typeof rollupAggregations)[number];
+
+// The settings are plain optional properties. A client that does not know them
+// still reads the field, and keeps them when it changes something else.
 export const rollupFieldAttributesSchema = z.object({
   id: z.string(),
   type: z.literal('rollup'),
   name: z.string(),
   index: z.string(),
+  /** The relation field of the same database that says which rows to read. */
+  relationFieldId: z.string().optional().nullable(),
+  /** The number field of the related rows. Counting rows needs none. */
+  targetFieldId: z.string().optional().nullable(),
+  // Not an enum: one added later must not make this client reject the field.
+  aggregation: z.string().optional().nullable(),
 });
 
 export type RollupFieldAttributes = z.infer<typeof rollupFieldAttributesSchema>;

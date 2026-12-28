@@ -195,6 +195,7 @@ for (const storageId of ['files', 'bucket'])
       });
       original.writes.length = 0;
       const stop = original.startStorageTransfers();
+      await vi.waitUntil(() => original.writes.length, { timeout: 50_000 });
       await original.settled();
       expect(original.writes).toEqual([
         expect.stringMatching(/ put .*started/),

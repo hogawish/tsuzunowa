@@ -19,6 +19,8 @@ export const isRecordFieldEmpty = (
     case 'created_at':
     case 'created_by':
     case 'updated_at':
+    case 'rollup':
+      // The row does not hold a rollup. Its cell shows what there is to show.
       return false;
     case 'updated_by':
       return !record.updatedBy;

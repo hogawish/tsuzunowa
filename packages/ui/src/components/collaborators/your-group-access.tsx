@@ -1,3 +1,4 @@
+import { shareRoleNames } from '@colanode/core';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useLiveQuery } from '@colanode/ui/hooks/use-live-query';
 
@@ -31,7 +32,7 @@ export const YourGroupAccess = ({ nodeIds }: { nodeIds: string[] }) => {
               className="flex items-center justify-between gap-2"
             >
               <span>{grant.name}</span>
-              <span>{grant.role === 'editor' ? 'Can edit' : 'Can view'}</span>
+              <span>{shareRoleNames[grant.role]}</span>
             </li>
           ))}
         </ul>

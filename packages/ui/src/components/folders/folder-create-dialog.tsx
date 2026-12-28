@@ -20,12 +20,15 @@ import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface FolderCreateDialogProps {
   spaceId: string;
+  /** Where to make it, if not at the top of the Space. */
+  parentId?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
 export const FolderCreateDialog = ({
   spaceId,
+  parentId = spaceId,
   open,
   onOpenChange,
 }: FolderCreateDialogProps) => {
@@ -41,7 +44,7 @@ export const FolderCreateDialog = ({
         type: 'folder',
         name: values.name,
         avatar: values.avatar,
-        parentId: spaceId,
+        parentId,
         rootId: spaceId,
         createdAt: new Date().toISOString(),
         createdBy: workspace.userId,

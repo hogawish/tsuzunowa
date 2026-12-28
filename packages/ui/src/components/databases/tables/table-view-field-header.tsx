@@ -5,6 +5,7 @@ import {
   ArrowRightLeft,
   EyeOff,
   Filter,
+  Sigma,
   Trash2,
 } from 'lucide-react';
 import { Resizable } from 're-resizable';
@@ -17,6 +18,7 @@ import { FieldDeleteDialog } from '@colanode/ui/components/databases/fields/fiel
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { FieldRenameInput } from '@colanode/ui/components/databases/fields/field-rename-input';
 import { FieldTypeDialog } from '@colanode/ui/components/databases/fields/field-type-dialog';
+import { RollupSettingsDialog } from '@colanode/ui/components/databases/fields/rollup-settings-dialog';
 import {
   Popover,
   PopoverContent,
@@ -45,6 +47,7 @@ export const TableViewFieldHeader = ({
   const [openPopover, setOpenPopover] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [showTypeDialog, setShowTypeDialog] = useState(false);
+  const [showRollupSettings, setShowRollupSettings] = useState(false);
 
   const resize = usePacedMutations<number, LocalNode>({
     onMutate: (value) => {
@@ -246,6 +249,18 @@ export const TableViewFieldHeader = ({
                 <span>Change type</span>
               </div>
             )}
+            {viewField.field.type === 'rollup' && (
+              <div
+                className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent rounded-sm"
+                onClick={() => {
+                  setOpenPopover(false);
+                  setShowRollupSettings(true);
+                }}
+              >
+                <Sigma className="size-4" />
+                <span>Rollup settings</span>
+              </div>
+            )}
             {canChange && (
               <div
                 className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent rounded-sm"
@@ -273,6 +288,12 @@ export const TableViewFieldHeader = ({
         <FieldTypeDialog
           field={viewField.field}
           onClose={() => setShowTypeDialog(false)}
+        />
+      )}
+      {showRollupSettings && viewField.field.type === 'rollup' && (
+        <RollupSettingsDialog
+          field={viewField.field}
+          onOpenChange={setShowRollupSettings}
         />
       )}
       {showDeleteDialog && (

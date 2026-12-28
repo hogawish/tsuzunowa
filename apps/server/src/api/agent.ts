@@ -41,6 +41,10 @@ import {
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
+import {
+  answerRollups,
+  readResults,
+} from '@colanode/server/lib/record-results';
 import { setFileHeaders } from '@colanode/server/lib/storage/file-response';
 import { sendReadFailure } from '@colanode/server/lib/storage/read-failure';
 import {
@@ -158,6 +162,23 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           if (!tree) return null;
           const node = mapNode(tree.at(-1)!);
           if (!visibleTypes.some((type) => type === node.type)) return null;
+          const parentRow = tree.at(-2);
+          const parent = parentRow && mapNode(parentRow);
+          const holder =
+            node.type === 'database'
+              ? node
+              : node.type === 'record' && parent?.type === 'database'
+                ? parent
+                : null;
+          const read =
+            holder &&
+            (await readResults(
+              tx,
+              holder,
+              node.type === 'record' ? [node] : [],
+              async (id) =>
+                (await authorizedAgentTree(tx, workspace, scopes, id)) !== null
+            ));
           return {
             id: node.id,
             type: node.type,
@@ -166,9 +187,13 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             name: 'name' in node ? node.name : null,
             revision: tree.at(-1)!.revision,
             ...(node.type === 'record'
-              ? { databaseId: node.databaseId, fields: node.fields }
+              ? {
+                  databaseId: node.databaseId,
+                  fields: node.fields,
+                  ...(read && { rollups: answerRollups(read, node.id) }),
+                }
               : {}),
-            ...(node.type === 'database' ? { fields: node.fields } : {}),
+            ...(node.type === 'database' ? { fields: read!.fields } : {}),
             ...(node.type === 'file'
               ? {
                   size: node.size,

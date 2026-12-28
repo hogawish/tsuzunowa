@@ -113,6 +113,7 @@ const add = async (
       JSON.stringify({
         type,
         name: id,
+        ...(type === 'database' && { fields: {} }),
         ...(parentId
           ? { parentId }
           : { collaborators: { admin: 'admin', otherAdmin: 'admin' } }),

@@ -2,6 +2,7 @@ import { strToU8, zipSync } from 'fflate';
 
 import {
   readFieldCell,
+  readRollupAnswer,
   type FieldAttributes,
   type PageExportSnapshot,
 } from '@colanode/core';
@@ -39,7 +40,10 @@ const valueText = (
   if (metadataKey) return record.metadata?.[metadataKey] ?? '';
   const { original } = readFieldCell(record.values ?? {}, field);
   if (original !== null) return original;
-  const value = record.values?.[field.id]?.value;
+  const value =
+    field.type === 'rollup'
+      ? readRollupAnswer(record.rollups?.[field.id])
+      : record.values?.[field.id]?.value;
   const single = (entry: string | number | boolean) => {
     if (
       (field.type === 'select' || field.type === 'multi_select') &&

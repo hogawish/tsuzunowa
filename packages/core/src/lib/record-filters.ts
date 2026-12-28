@@ -258,7 +258,8 @@ const fieldTest = (
     case 'email':
     case 'phone':
       return textTest(filter, read);
-    case 'number': {
+    case 'number':
+    case 'rollup': {
       const empty = emptyTest(operator, read);
       if (empty) return empty;
       if (

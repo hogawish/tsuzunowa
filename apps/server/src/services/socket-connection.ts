@@ -37,6 +37,7 @@ import { NodeReactionSynchronizer } from '@colanode/server/synchronizers/node-re
 import { NodeTombstoneSynchronizer } from '@colanode/server/synchronizers/node-tombstones';
 import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
 import { RecordActivitySynchronizer } from '@colanode/server/synchronizers/record-activity';
+import { RecordResultsSynchronizer } from '@colanode/server/synchronizers/record-results';
 import { UserSynchronizer } from '@colanode/server/synchronizers/users';
 import {
   AccountUpdatedEvent,
@@ -602,6 +603,7 @@ export class SocketConnection {
 
     if (
       (message.input.type === 'record.activity' ||
+        message.input.type === 'record.results' ||
         message.input.type === 'document.scoped.updates') &&
       !isRevision(cursor)
     )
@@ -689,6 +691,17 @@ export class SocketConnection {
         return { reason: 'root-not-shared' };
       return built(
         new RecordActivitySynchronizer(
+          message.id,
+          user.user,
+          message.input,
+          cursor
+        )
+      );
+    } else if (message.input.type === 'record.results') {
+      if (!user.rootIds.has(message.input.rootId))
+        return { reason: 'root-not-shared' };
+      return built(
+        new RecordResultsSynchronizer(
           message.id,
           user.user,
           message.input,

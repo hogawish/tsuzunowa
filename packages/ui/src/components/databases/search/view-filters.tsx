@@ -110,6 +110,7 @@ export const ViewFilters = () => {
                 />
               );
             case 'number':
+            case 'rollup':
               return (
                 <ViewNumberFieldFilter
                   key={filter.id}

@@ -2,14 +2,15 @@ import { useState } from 'react';
 import { InView } from 'react-intersection-observer';
 
 import type { User } from '@colanode/client/types';
-import { canSeeEmailAddresses, type WorkspaceRole } from '@colanode/core';
+import {
+  canSeeEmailAddresses,
+  type WorkspaceRole,
+  workspaceRoleTexts,
+} from '@colanode/core';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Input } from '@colanode/ui/components/ui/input';
-import {
-  WorkspaceUserRoleDropdown,
-  workspaceRoles,
-} from '@colanode/ui/components/workspaces/workspace-user-role-dropdown';
+import { WorkspaceUserRoleDropdown } from '@colanode/ui/components/workspaces/workspace-user-role-dropdown';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   listWorkspaceUsers,
@@ -65,9 +66,9 @@ export const WorkspaceUserList = ({
           }}
         >
           <option value="all">All roles</option>
-          {workspaceRoles.map((item) => (
-            <option key={item.value} value={item.value}>
-              {item.name}
+          {Object.entries(workspaceRoleTexts).map(([value, { name }]) => (
+            <option key={value} value={value}>
+              {name}
             </option>
           ))}
         </select>
