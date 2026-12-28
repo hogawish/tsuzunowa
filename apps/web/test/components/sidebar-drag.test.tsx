@@ -56,6 +56,11 @@ vi.mock('@colanode/ui/components/ui/link', () => ({
 vi.mock('@colanode/ui/components/avatars/avatar', () => ({
   Avatar: () => null,
 }));
+vi.mock('@colanode/ui/components/channels/channel-sidebar-item', () => ({
+  ChannelSidebarItem: ({ channel }: { channel: { name: string } }) => (
+    <a className="sidebar-row">{channel.name}</a>
+  ),
+}));
 vi.mock('@colanode/ui/components/nodes/node-delete-dialog', () => ({
   NodeDeleteDialog: () => null,
 }));
@@ -89,7 +94,10 @@ const ready = {
   },
 };
 
-/** Alpha, Beta (with Inner), Tasks and Files in one Space; Gamma in another. */
+/**
+ * Alpha, Beta (with Inner), Tasks, Files (with Plans, which holds Draft) and
+ * Talk in one Space; Gamma in another.
+ */
 const open = ({
   old = 'admin',
   next = 'admin',
@@ -118,6 +126,9 @@ const open = ({
         node('p3', 'page', 'Inner', 'p2'),
         node('p4', 'database', 'Tasks', 'old', 'old', { fields: {} }),
         node('p5', 'folder', 'Files', 'old'),
+        node('p6', 'folder', 'Plans', 'p5'),
+        node('p7', 'page', 'Draft', 'p6'),
+        node('p8', 'channel', 'Talk', 'old'),
         node('q1', 'page', 'Gamma', 'new', 'new'),
       ],
     })
@@ -145,7 +156,9 @@ const open = ({
   window.colanode = { executeMutation: execute } as never;
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ServerContext.Provider value={{ attributes: {} } as never}>
+      <ServerContext.Provider
+        value={{ attributes: { chatEnabled: true } } as never}
+      >
         {['old', 'new'].map((id) => (
           <SpaceSidebarItem key={id} space={nodes.get(id) as never} />
         ))}
@@ -336,6 +349,60 @@ it('opens a page held over it, and puts an item first inside', async () => {
   );
 });
 
+it.each([
+  ['a page', 'Alpha', 'p1', 'old'],
+  ['a database', 'Tasks', 'p4', 'old'],
+  ['a folder', 'Plans', 'p6', 'p5'],
+])('puts %s in a folder', async (_, name, nodeId, originalParentId) => {
+  const { execute } = open();
+  fireEvent.click(await screen.findByRole('button', { name: 'Expand Files' }));
+  const target = name === 'Plans' ? 'Beta' : 'Files';
+  const item = await drag(name);
+  await item.over(target);
+  expect(mark()).toBe('inside');
+  await item.drop(target);
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText(`Move “${name}” to ${target}?`)).toBeVisible();
+  await waitFor(() =>
+    expect(candidates(execute)).toEqual([
+      {
+        nodeId,
+        originalParentId,
+        parentId: target === 'Files' ? 'p5' : 'p2',
+        after: 'last',
+      },
+    ])
+  );
+});
+
+it('lists what a folder holds, however deep it lies', async () => {
+  open();
+  expect(screen.queryByText('Plans')).toBeNull();
+  fireEvent.click(await screen.findByRole('button', { name: 'Expand Files' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Expand Plans' }));
+  expect(await screen.findByText('Draft')).toBeVisible();
+});
+
+it('says who sees only part of it after the move', async () => {
+  open({
+    preview: {
+      ...ready,
+      audience: {
+        ...ready.audience,
+        keep: {
+          ...ready.audience.keep,
+          lessInside: [{ id: 'otto', name: 'Otto', keepsShared: true }],
+        },
+      },
+    },
+  });
+  await (await drag('Alpha')).drop('Files');
+  expect(await screen.findByText('Otto')).toHaveTextContent(
+    'keeps the pages shared with them'
+  );
+  expect(screen.getByText('Will see less of what is inside (1)')).toBeVisible();
+});
+
 it('does not open a page that was only passed over', async () => {
   open();
   const alpha = await drag('Alpha');
@@ -372,14 +439,17 @@ it('offers only a reference to someone who manages just the other Space', async 
   expect(execute).not.toHaveBeenCalled();
 });
 
-it('offers no reference to a database, and says why', async () => {
+it.each([
+  ['Tasks', 'database'],
+  ['Files', 'folder'],
+])('offers no reference to %s, and says why', async (name, type) => {
   open();
-  await (await drag('Tasks')).drop('New');
+  await (await drag(name)).drop('New');
   const dialog = within(await screen.findByRole('dialog'));
   expect(dialog.getByLabelText(/^Move it/)).toBeChecked();
   expect(dialog.getByLabelText(/^Put a reference/)).toBeDisabled();
   expect(
-    dialog.getByText('Only a page can have a reference, not a database.')
+    dialog.getByText(`Only a page can have a reference, not a ${type}.`)
   ).toBeVisible();
 });
 
@@ -418,17 +488,29 @@ it.each<[string, Parameters<typeof open>[0], string, string, number, RegExp]>([
   ],
   ['drags a page into itself', {}, 'Beta', 'Inner', 0.5, /into itself/],
   [
-    'drags a folder elsewhere',
+    'drags a folder into one inside it',
     {},
     'Files',
+    'Plans',
+    0.5,
+    /into itself/,
+  ],
+  [
+    'drags a channel elsewhere',
+    {},
+    'Talk',
     'Gamma',
     0.9,
-    /Only pages and databases/,
+    /Only pages, databases and folders/,
   ],
 ])('says why not when someone %s', async (_, roles, from, to, part, reason) => {
   const { execute } = open(roles);
   if (to === 'Inner')
     fireEvent.click(await screen.findByRole('button', { name: 'Expand Beta' }));
+  if (to === 'Plans')
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Expand Files' })
+    );
   const item = await drag(from);
   await item.over(to, part);
   expect(mark()).toBe('refused');

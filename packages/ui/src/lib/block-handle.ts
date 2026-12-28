@@ -29,6 +29,11 @@ const LAYOUT_ONLY: string[] = [
   EditorNodeTypes.TaskList,
 ];
 
+/** A box around blocks, stored as a quote. Its blocks have their own handles. */
+export const isContainer = (node: ProseMirrorNode) =>
+  node.type.name === EditorNodeTypes.Blockquote &&
+  node.attrs.container === true;
+
 /** Keep the hovered block while crossing the gap to its floating controls. */
 export const isInBlockHandleCorridor = (
   point: Point,
@@ -124,6 +129,42 @@ const childBeside = (
 };
 
 /**
+ * The height of the strip along the top of a container, above its first block.
+ * It stands for the container itself; everything below belongs to the blocks.
+ */
+export const containerEdge = (view: EditorView, pos: number) => {
+  const box = boxOf(view, pos);
+  const first = boxOf(view, pos + 1);
+  return box && first ? Math.max(0, first.top - box.top) : 0;
+};
+
+/**
+ * The container whose left border the handle of the block at `pos` stays
+ * outside of: the outermost one around it, or the block itself. The padding is
+ * too narrow for the handle, which would cover the border or the text. A
+ * column with another one on its left has room of its own.
+ */
+export const handleFrame = (view: EditorView, pos: number) => {
+  const { doc } = view.state;
+  const $pos = doc.resolve(pos);
+  let frame: number | null = null;
+  for (let depth = 1; depth <= $pos.depth; depth++) {
+    const node = $pos.node(depth);
+    const before = $pos.before(depth);
+    if (isContainer(node)) frame ??= before;
+    else if (node.type.name === EditorNodeTypes.Column) {
+      // On a narrow page the columns are below each other instead.
+      const first = boxOf(view, $pos.start(depth - 1));
+      const own = boxOf(view, before);
+      if (first && own && own.left > first.left) frame = null;
+    }
+  }
+  const node = doc.nodeAt(pos);
+  if (node && isContainer(node)) frame ??= pos;
+  return frame === null ? null : boxOf(view, frame);
+};
+
+/**
  * The block next to a point in the margin or between two blocks: the innermost
  * one at that height that has a handle. Null while nothing is laid out.
  */
@@ -141,6 +182,9 @@ export const findBlockBeside = (
     if (FIRST_LINE_HOLDERS.includes(node.type.name)) {
       const line = childBeside(view, node, pos + 1, point);
       if (!line || line.pos === pos + 1) return { node, pos, depth };
+    } else if (isContainer(node)) {
+      const first = boxOf(view, pos + 1);
+      if (!first || point.y < first.top) return { node, pos, depth };
     } else if (!LAYOUT_ONLY.includes(node.type.name)) {
       return { node, pos, depth };
     }

@@ -2,7 +2,7 @@ import { z } from 'zod/v4';
 
 const nodeIdSchema = z.string().regex(/^[a-z0-9]{28}$/);
 
-/** Moving a page or a database, with all it holds, to another parent. */
+/** Moving a page, database or folder, with all it holds, to another parent. */
 export const spaceMoveInputSchema = z.strictObject({
   nodeId: nodeIdSchema,
   originalParentId: nodeIdSchema,
@@ -26,6 +26,15 @@ export type SpaceMoveApplyInput = z.infer<typeof spaceMoveApplySchema>;
 
 const roleSchema = z.enum(['admin', 'editor', 'collaborator', 'viewer']);
 
+const insideSchema = z.array(
+  z.object({
+    id: z.string(),
+    name: z.string(),
+    // Still reads the pages below that are shared with them.
+    keepsShared: z.boolean(),
+  })
+);
+
 const spaceMoveAudienceSchema = z.object({
   gains: z.array(z.object({ id: z.string(), name: z.string() })),
   loses: z.array(
@@ -44,6 +53,9 @@ const spaceMoveAudienceSchema = z.object({
       to: roleSchema,
     })
   ),
+  /** See the item before and after, but not the same part of what it holds. */
+  moreInside: insideSchema.optional(),
+  lessInside: insideSchema.optional(),
 });
 export type SpaceMoveAudience = z.infer<typeof spaceMoveAudienceSchema>;
 

@@ -1,4 +1,6 @@
 import { useState } from 'react';
+
+import { getWorkspaceRoleName, type WorkspaceRole } from '@colanode/core';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Input } from '@colanode/ui/components/ui/input';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
@@ -146,7 +148,8 @@ export const AgentMembershipDelegations = ({
               <option value="">Select a Workspace</option>
               {memberships.map((member) => (
                 <option value={member.workspace_id} key={member.workspace_id}>
-                  {member.workspace_name} · {member.role}
+                  {member.workspace_name} ·{' '}
+                  {getWorkspaceRoleName(member.role as WorkspaceRole)}
                 </option>
               ))}
             </select>

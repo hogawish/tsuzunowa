@@ -60,6 +60,13 @@ export type NodeReactionDeletedEvent = {
   workspaceId: string;
 };
 
+/** New results of calculated fields are saved. */
+export type RecordResultsUpdatedEvent = {
+  type: 'record.results.updated';
+  rootId: string;
+  workspaceId: string;
+};
+
 export type CollaborationCreatedEvent = {
   type: 'collaboration.created';
   collaboratorId: string;
@@ -168,6 +175,7 @@ export type Event =
   | NodeInteractionUpdatedEvent
   | NodeReactionCreatedEvent
   | NodeReactionDeletedEvent
+  | RecordResultsUpdatedEvent
   | UserCreatedEvent
   | UserUpdatedEvent
   | AccountUpdatedEvent

@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 
 import { buildQueryKey } from '@colanode/client/queries';
+import { getWorkspaceRoleName, type WorkspaceRole } from '@colanode/core';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 import { useQuery } from '@colanode/ui/hooks/use-query';
@@ -91,7 +92,8 @@ export const AccountApprovals = ({ accountId }: { accountId: string }) => {
                 <ul className="text-muted-foreground">
                   {account.memberships.map((membership) => (
                     <li key={membership.workspaceId}>
-                      {membership.name} · {membership.role}
+                      {membership.name} ·{' '}
+                      {getWorkspaceRoleName(membership.role as WorkspaceRole)}
                     </li>
                   ))}
                 </ul>

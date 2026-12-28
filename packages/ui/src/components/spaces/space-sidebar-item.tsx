@@ -26,9 +26,12 @@ import {
 } from '@colanode/ui/contexts/sidebar-visibility';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { sortSpaceChildren } from '@colanode/ui/lib/spaces';
+import { cn } from '@colanode/ui/lib/utils';
 
 interface SpaceSidebarItemProps {
   space: LocalSpaceNode;
+  /** What the space holds is still being read for the first time. */
+  arriving?: boolean;
   pinned?: boolean;
   onTogglePin?: () => void;
   hidden?: boolean;
@@ -38,6 +41,7 @@ interface SpaceSidebarItemProps {
 
 export const SpaceSidebarItem = ({
   space,
+  arriving,
   pinned,
   onTogglePin,
   hidden,
@@ -92,9 +96,17 @@ export const SpaceSidebarItem = ({
                   id={space.id}
                   avatar={space.avatar}
                   name={space.name}
-                  className="size-4 group-hover/space-row:hidden group-data-[state=closed]/sidebar-space:hidden shrink-0"
+                  className={cn(
+                    'size-4 shrink-0',
+                    open ? 'group-hover/space-row:hidden' : 'hidden'
+                  )}
                 />
-                <ChevronRight className="hidden size-4 transition-transform duration-200 group-hover/space-row:block group-data-[state=closed]/sidebar-space:block group-data-[state=open]/sidebar-space:rotate-90 cursor-pointer rounded hover:bg-sidebar-accent/50" />
+                <ChevronRight
+                  className={cn(
+                    'size-4 cursor-pointer rounded transition-transform duration-200 hover:bg-sidebar-accent/50',
+                    open && 'hidden rotate-90 group-hover/space-row:block'
+                  )}
+                />
                 <span className="truncate">{space.name}</span>
                 {pinned && (
                   <Pin aria-label="Pinned" className="size-3 shrink-0" />
@@ -107,11 +119,10 @@ export const SpaceSidebarItem = ({
                 )}
               </button>
             </CollapsibleTrigger>
-            {nodeChildrenGetQuery.isLoading && (
+            {(arriving || (open && nodeChildrenGetQuery.isLoading)) && (
               <SyncIndicator
                 kind="loading"
                 message="Loading space contents…"
-                className="group-data-[state=closed]/sidebar-space:hidden"
                 compact
               />
             )}

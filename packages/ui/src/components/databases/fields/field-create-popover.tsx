@@ -13,9 +13,14 @@ import {
   generateFractionalIndex,
   generateId,
   IdType,
+  rollupFieldAttributesSchema,
 } from '@colanode/core';
 import { DatabaseSelect } from '@colanode/ui/components/databases/database-select';
 import { FieldTypeSelect } from '@colanode/ui/components/databases/fields/field-type-select';
+import {
+  isRollupComplete,
+  RollupSettings,
+} from '@colanode/ui/components/databases/fields/rollup-settings';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Field,
@@ -50,17 +55,24 @@ const formSchema = z.object({
     z.literal('select'),
     z.literal('text'),
     z.literal('relation'),
+    z.literal('rollup'),
     z.literal('updated_at'),
     z.literal('updated_by'),
     z.literal('url'),
   ]),
   relationDatabaseId: z.string().optional().nullable(),
+  rollup: rollupFieldAttributesSchema.pick({
+    relationFieldId: true,
+    targetFieldId: true,
+    aggregation: true,
+  }),
 });
 
 const defaultValues: FieldCreateFormValues = {
   name: '',
   type: 'text',
   relationDatabaseId: null,
+  rollup: { relationFieldId: null, targetFieldId: null, aggregation: 'count' },
 };
 
 type FieldCreateFormValues = z.infer<typeof formSchema>;
@@ -91,6 +103,9 @@ export const FieldCreatePopover = ({
   });
 
   const type = useStore(form.store, (state) => state.values.type);
+  const rollup = useStore(form.store, (state) => state.values.rollup);
+  const isComplete =
+    type !== 'rollup' || isRollupComplete(rollup, database.fields);
 
   const handleCancelClick = () => {
     setOpen(false);
@@ -145,6 +160,10 @@ export const FieldCreatePopover = ({
           newField.databaseId = values.relationDatabaseId;
         }
 
+        if (newField.type === 'rollup') {
+          Object.assign(newField, values.rollup);
+        }
+
         draft.fields[fieldId] = newField;
       };
       // The callers use the new field at once, so it has to be there.
@@ -176,7 +195,10 @@ export const FieldCreatePopover = ({
   return (
     <Popover open={open} onOpenChange={setOpen} modal={true}>
       <PopoverTrigger asChild>{button}</PopoverTrigger>
-      <PopoverContent className="mr-5 w-lg" side="bottom">
+      <PopoverContent
+        className="mr-5 max-h-(--radix-popover-content-available-height) w-lg overflow-y-auto"
+        side="bottom"
+      >
         <form
           className="flex flex-col gap-2"
           onSubmit={(e) => {
@@ -241,6 +263,17 @@ export const FieldCreatePopover = ({
                   )}
                 />
               )}
+              {type === 'rollup' && (
+                <form.Field
+                  name="rollup"
+                  children={(field) => (
+                    <RollupSettings
+                      value={field.state.value}
+                      onChange={(value) => field.handleChange(value)}
+                    />
+                  )}
+                />
+              )}
             </FieldGroup>
           </div>
           <div className="mt-2 flex flex-col-reverse sm:flex-row sm:justify-end sm:space-x-2">
@@ -252,7 +285,7 @@ export const FieldCreatePopover = ({
             >
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={isPending}>
+            <Button type="submit" size="sm" disabled={isPending || !isComplete}>
               {isPending && <Spinner className="mr-1" />}
               Create
             </Button>

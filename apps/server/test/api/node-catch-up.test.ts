@@ -380,3 +380,38 @@ it('leaves an oversized update and all later updates to the regular stream', asy
     nodeCatchUpByteLimit
   );
 });
+
+it('hands a space itself only to those in it, and from the moment they are', async () => {
+  const f = await fixture();
+  const asked = [{ id: f.space, after: '0' }];
+  const setRole = (role: 'viewer' | null) =>
+    updateNode({
+      nodeId: f.space,
+      userId: f.owner.id,
+      workspaceId: f.workspace.id,
+      updater: (attributes) => {
+        if (attributes.type !== 'space') return null;
+        const collaborators = { ...attributes.collaborators };
+        if (role) collaborators[f.member.id] = role;
+        else delete collaborators[f.member.id];
+        return { ...attributes, collaborators };
+      },
+    });
+
+  // Neither its name nor that there is one.
+  const refused = await f.catchUpResponse(asked);
+  expect(refused.json()).toEqual({ updates: [] });
+
+  expect(await setRole('viewer')).toBe(true);
+  const { revision } = await database
+    .selectFrom('nodes')
+    .select('revision')
+    .where('id', '=', f.space)
+    .executeTakeFirstOrThrow();
+  const given = await f.catchUp(asked);
+  expect(given.map((update) => update.nodeId)).toEqual([f.space, f.space]);
+  expect(given.at(-1)!.revision).toBe(revision.toString());
+
+  expect(await setRole(null)).toBe(true);
+  expect(await f.catchUp(asked)).toEqual([]);
+});

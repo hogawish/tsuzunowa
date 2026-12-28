@@ -8,6 +8,7 @@ import { createLogger } from '@colanode/server/lib/logger';
 import { warnAboutUnreadableFiles } from '@colanode/server/lib/storage/stored-files';
 import { emailService } from '@colanode/server/services/email-service';
 import { jobService } from '@colanode/server/services/job-service';
+import { resultService } from '@colanode/server/services/result-service';
 
 dotenv.config({
   quiet: true,
@@ -24,6 +25,7 @@ const init = async () => {
   await jobService.initWorker();
 
   await eventBus.init();
+  resultService.start();
   await emailService.init();
 };
 

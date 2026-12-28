@@ -1,8 +1,12 @@
-import { eq, useLiveQuery } from '@tanstack/react-db';
+import { eq, inArray, useLiveQuery } from '@tanstack/react-db';
 import { ChevronRight } from 'lucide-react';
 import { useMemo } from 'react';
 
-import { LocalNode, LocalPageNode } from '@colanode/client/types';
+import {
+  LocalFolderNode,
+  LocalNode,
+  LocalPageNode,
+} from '@colanode/client/types';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { SidebarChildList } from '@colanode/ui/components/layouts/sidebars/sidebar-child-list';
 import { useDragHold } from '@colanode/ui/components/layouts/sidebars/sidebar-drag';
@@ -21,15 +25,16 @@ import {
 import { ActivePageSyncIndicator } from '@colanode/ui/contexts/active-page-sync';
 import { useSidebarVisibility } from '@colanode/ui/contexts/sidebar-visibility';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { sortSpaceChildren } from '@colanode/ui/lib/spaces';
+import { folderItemTypes, sortSpaceChildren } from '@colanode/ui/lib/spaces';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface PageSidebarItemProps {
-  page: LocalPageNode;
+  /** A folder has a row like that of a page. */
+  page: LocalPageNode | LocalFolderNode;
 }
 
 const isPageChild = (node: LocalNode) =>
-  node.type === 'page' || node.type === 'database' || node.type === 'folder';
+  folderItemTypes.some((type) => type === node.type);
 
 export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
   const workspace = useWorkspace();
@@ -39,13 +44,22 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
   const { currentId } = useActiveNodePath();
   const space = useSidebarSpace(page.rootId);
 
+  // A folder can hold thousands of files, which have no row here.
+  const isFolder = page.type === 'folder';
   const childrenQuery = useLiveQuery(
-    (q) =>
-      q
+    (q) => {
+      const children = q
         .from({ nodes: workspace.collections.nodes })
-        .where(({ nodes }) => eq(nodes.parentId, page.id))
-        .orderBy(({ nodes }) => nodes.id, 'asc'),
-    [workspace.userId, page.id]
+        .where(({ nodes }) => eq(nodes.parentId, page.id));
+      return (
+        isFolder
+          ? children.where(({ nodes }) =>
+              inArray(nodes.type, [...folderItemTypes])
+            )
+          : children
+      ).orderBy(({ nodes }) => nodes.id, 'asc');
+    },
+    [workspace.userId, page.id, isFolder]
   );
 
   const hasChildren = childrenQuery.data.some(
@@ -68,11 +82,7 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
   }, [open, childrenQuery.data, space, visibility]);
 
   return (
-    <Collapsible
-      open={open}
-      onOpenChange={setOpen}
-      className="group/page-item w-full"
-    >
+    <Collapsible open={open} onOpenChange={setOpen} className="w-full">
       <Link
         from="/workspace/$userId"
         to="$nodeId"
@@ -88,6 +98,8 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
                 'sidebar-current bg-sidebar-accent text-sidebar-accent-foreground font-medium'
             )}
           >
+            {/* Styled from this row's own state. Rows lie inside one another,
+                and a group-data-[state] class also follows the rows above. */}
             {childrenQuery.isLoading || hasChildren ? (
               <CollapsibleTrigger asChild>
                 <button
@@ -97,15 +109,24 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
                     e.stopPropagation();
                     setOpen(!open);
                   }}
-                  className="flex items-center cursor-pointer rounded-sm hover:bg-sidebar-border"
+                  // Easier to hit than the arrow alone. Beside it, the page opens.
+                  className="-m-1 flex cursor-pointer items-center rounded-sm p-1 hover:bg-sidebar-border"
                 >
                   <Avatar
                     id={page.id}
                     avatar={page.avatar}
                     name={page.name}
-                    className="group-hover/page-row:hidden group-data-[state=closed]/page-item:hidden size-4 shrink-0"
+                    className={cn(
+                      'size-4 shrink-0',
+                      open ? 'group-hover/page-row:hidden' : 'hidden'
+                    )}
                   />
-                  <ChevronRight className="hidden transition-transform group-hover/page-row:block group-data-[state=closed]/page-item:block group-data-[state=open]/page-item:rotate-90 size-4 shrink-0" />
+                  <ChevronRight
+                    className={cn(
+                      'size-4 shrink-0 transition-transform',
+                      open && 'hidden rotate-90 group-hover/page-row:block'
+                    )}
+                  />
                 </button>
               </CollapsibleTrigger>
             ) : (
@@ -126,7 +147,9 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
                 compact
               />
             )}
-            {isActive && <ActivePageSyncIndicator pageId={page.id} />}
+            {isActive && !isFolder && (
+              <ActivePageSyncIndicator pageId={page.id} />
+            )}
           </div>
         )}
       </Link>

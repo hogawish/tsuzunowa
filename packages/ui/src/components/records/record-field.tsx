@@ -1,10 +1,11 @@
-import { Trash2 } from 'lucide-react';
+import { Sigma, Trash2 } from 'lucide-react';
 import { Fragment, useState } from 'react';
 
 import { FieldAttributes } from '@colanode/core';
 import { FieldDeleteDialog } from '@colanode/ui/components/databases/fields/field-delete-dialog';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { FieldRenameInput } from '@colanode/ui/components/databases/fields/field-rename-input';
+import { RollupSettingsDialog } from '@colanode/ui/components/databases/fields/rollup-settings-dialog';
 import {
   Popover,
   PopoverContent,
@@ -20,6 +21,7 @@ interface RecordFieldProps {
 export const RecordField = ({ field }: RecordFieldProps) => {
   const database = useDatabase();
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  const [showRollupSettings, setShowRollupSettings] = useState(false);
 
   return (
     <Fragment>
@@ -33,6 +35,17 @@ export const RecordField = ({ field }: RecordFieldProps) => {
         <PopoverContent className="ml-1 flex w-72 flex-col gap-1 p-2 text-sm">
           <FieldRenameInput field={field} />
           <Separator />
+          {field.type === 'rollup' && (
+            <div
+              className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent"
+              onClick={() => {
+                setShowRollupSettings(true);
+              }}
+            >
+              <Sigma className="size-4" />
+              <span>Rollup settings</span>
+            </div>
+          )}
           {database.canEdit && !database.isLocked && (
             <div
               className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent"
@@ -46,6 +59,12 @@ export const RecordField = ({ field }: RecordFieldProps) => {
           )}
         </PopoverContent>
       </Popover>
+      {showRollupSettings && field.type === 'rollup' && (
+        <RollupSettingsDialog
+          field={field}
+          onOpenChange={setShowRollupSettings}
+        />
+      )}
       {showDeleteDialog && (
         <FieldDeleteDialog
           id={field.id}

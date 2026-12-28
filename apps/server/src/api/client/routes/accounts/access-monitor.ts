@@ -9,6 +9,10 @@ import {
   type AccessReason,
   accessChangeKinds,
   ApiErrorCode,
+  getItemRoleName,
+  getRecordedRoleName,
+  getSpaceRoleName,
+  getWorkspaceRoleName,
   hasWorkspaceRole,
   WorkspaceStatus,
 } from '@colanode/core';
@@ -43,18 +47,18 @@ const itemLabel = (item: AccessItem | null) =>
     : (item.name ??
       (item.hidden ? '(name hidden)' : item.deleted ? '(deleted)' : ''));
 
-const reasonLabel = (reason: AccessReason) => {
+const reasonLabel = (reason: AccessReason, itemType: string) => {
   switch (reason.via) {
     case 'direct':
-      return `Added directly (${reason.role})`;
+      return `Added directly (${getItemRoleName(itemType, reason.role)})`;
     case 'group':
-      return `Group ${reason.groupName} (${reason.role})`;
+      return `Group ${reason.groupName} (${getSpaceRoleName(reason.role)})`;
     case 'share':
       return [
         `Page share ${reason.page.name ?? reason.page.id}`,
         reason.groupName && `to group ${reason.groupName}`,
         reason.includesFolders && 'including pages in folders',
-        `(${reason.role})`,
+        `(${getSpaceRoleName(reason.role)})`,
       ]
         .filter(Boolean)
         .join(' ');
@@ -63,6 +67,12 @@ const reasonLabel = (reason: AccessReason) => {
   }
 };
 
+const reasonLabels = (reasons: AccessReason[], itemType: string) =>
+  reasons.map((reason) => reasonLabel(reason, itemType)).join('; ');
+
+// The role columns hold the values that the API and CSV imports use. The names
+// people see in the app are added at the end, so that a file can be read, and
+// whatever already picks columns by position or value keeps working.
 const accessRows = (reports: AccessPersonReport[]) =>
   reports.flatMap(({ person, items }) =>
     items.map(({ item, role, reasons }) => [
@@ -73,7 +83,9 @@ const accessRows = (reports: AccessPersonReport[]) =>
       item.id,
       itemLabel(item),
       role,
-      reasons.map(reasonLabel).join('; '),
+      reasonLabels(reasons, item.type),
+      getWorkspaceRoleName(person.role),
+      getItemRoleName(item.type, role),
     ])
   );
 const accessHeader = [
@@ -85,6 +97,8 @@ const accessHeader = [
   'Item name',
   'Access',
   'Reasons',
+  'Workspace role (name)',
+  'Access (name)',
 ];
 
 /**
@@ -286,6 +300,8 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
         entry.after && JSON.stringify(entry.after),
         // Files get passed on. The reason itself stays in the app.
         entry.reason && 'Given',
+        getRecordedRoleName(entry, entry.before),
+        getRecordedRoleName(entry, entry.after),
       ]);
       if (page.nextBefore)
         rows.push([`Only the latest ${exportLimit} changes are included.`]);
@@ -314,6 +330,8 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
             'Before',
             'After',
             'Reason',
+            'Role before (name)',
+            'Role after (name)',
           ],
           rows
         )
@@ -356,7 +374,8 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
             grant.item.id,
             itemLabel(grant.item),
             grant.role,
-            grant.reasons.map(reasonLabel).join('; '),
+            reasonLabels(grant.reasons, grant.item.type),
+            getItemRoleName(grant.item.type, grant.role),
           ])
         ),
         ...report.admins.map((admin) => [
@@ -368,6 +387,9 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
           '',
           admin.role,
           `Last active: ${admin.lastActiveAt ?? 'no signed-in device'}${admin.unused ? ` (not in ${report.unusedDays} days)` : ''}`,
+          admin.role === 'operator'
+            ? 'Server operator'
+            : getWorkspaceRoleName(admin.role),
         ]),
         ...report.keys.map((key) => [
           key.type === 'agent_key' ? 'Agent key' : 'Management key',
@@ -388,6 +410,7 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
           itemLabel(share.page),
           share.role,
           share.includesFolders ? 'Including pages in folders' : '',
+          getSpaceRoleName(share.role),
         ]),
         ...report.spacesWithFewAdmins.map(({ space, admin }) => [
           admin
@@ -400,6 +423,7 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
           itemLabel(space),
           admin && 'admin',
           '',
+          admin && getSpaceRoleName('admin'),
         ]),
         ...report.recentStrong.map((entry) => [
           'Recently given strong access',
@@ -410,6 +434,7 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
           itemLabel(entry.target),
           String(entry.after?.role ?? entry.kind),
           `${entry.occurredAt} by ${entry.actor.name ?? entry.actor.type}`,
+          getRecordedRoleName(entry, entry.after),
         ]),
       ];
       return sendCsv(
@@ -426,6 +451,7 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
             'Item name',
             'Access',
             'Details',
+            'Access (name)',
           ],
           rows
         )

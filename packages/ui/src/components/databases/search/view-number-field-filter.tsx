@@ -3,6 +3,7 @@ import { ChevronDown, Trash2 } from 'lucide-react';
 import {
   NumberFieldAttributes,
   DatabaseViewFieldFilterAttributes,
+  RollupFieldAttributes,
 } from '@colanode/core';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { Button } from '@colanode/ui/components/ui/button';
@@ -23,7 +24,7 @@ import { useViewFilter } from '@colanode/ui/hooks/use-view-filter';
 import { numberFieldFilterOperators } from '@colanode/ui/lib/databases';
 
 interface ViewNumberFieldFilterProps {
-  field: NumberFieldAttributes;
+  field: NumberFieldAttributes | RollupFieldAttributes;
   filter: DatabaseViewFieldFilterAttributes;
 }
 

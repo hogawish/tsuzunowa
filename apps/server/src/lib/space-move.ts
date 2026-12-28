@@ -31,7 +31,10 @@ import {
   rebuildPaths,
 } from '@colanode/server/lib/notion-repair-parent';
 import { getPageAncestors } from '@colanode/server/lib/page-shares';
-import { readMoveAudience } from '@colanode/server/lib/space-move-audience';
+import {
+  readMoveAudience,
+  sortMoveContents,
+} from '@colanode/server/lib/space-move-audience';
 import type { AccountContext } from '@colanode/server/types/api';
 import type { Event } from '@colanode/server/types/events';
 
@@ -73,7 +76,11 @@ const planMove = async (ctx: RepairContext, candidate: SpaceMoveInput) => {
   const source = await readRepairNode(ctx, candidate.nodeId);
   const target = await readRepairNode(ctx, candidate.parentId);
   const attributes = source.row.attributes;
-  if (attributes.type !== 'page' && attributes.type !== 'database')
+  if (
+    attributes.type !== 'page' &&
+    attributes.type !== 'database' &&
+    attributes.type !== 'folder'
+  )
     throw repairUnavailable();
 
   const blocked = (reason: string) => ({ status: 'blocked' as const, reason });
@@ -101,7 +108,11 @@ const planMove = async (ctx: RepairContext, candidate: SpaceMoveInput) => {
   if (
     !['space', 'page', 'folder'].includes(target.node.type) &&
     // The body of a row can show an item only from its own Space.
-    !(isSameSpace && target.node.type === 'record')
+    !(
+      isSameSpace &&
+      target.node.type === 'record' &&
+      attributes.type !== 'folder'
+    )
   )
     return blocked('unsupported-parent');
   if (source.row.parent_id !== candidate.originalParentId)
@@ -131,7 +142,7 @@ const planMove = async (ctx: RepairContext, candidate: SpaceMoveInput) => {
   const ancestorIds = [...source.tree, ...target.tree].map((row) => row.id);
   const rows = trx
     .selectFrom('nodes')
-    .select(['id', 'root_id'])
+    .select(['id', 'root_id', 'parent_id', 'type'])
     .where('workspace_id', '=', user.workspaceId)
     .where('id', '=', anyOf([...new Set([...ids, ...ancestorIds])]))
     .orderBy('id');
@@ -163,16 +174,17 @@ const planMove = async (ctx: RepairContext, candidate: SpaceMoveInput) => {
     .orderBy('email')
     .execute();
   // Whoever accepts one of these will see the item as well, so it counts
-  // although it names nobody the audience could show.
+  // although it names nobody the audience could show. An invitation to a page
+  // does not reach past a folder, so it brings nobody into a moved one.
   const left = new Set(getPageAncestors(source.nodes));
+  const joined =
+    attributes.type === 'folder'
+      ? []
+      : getPageAncestors(target.nodes).filter((id) => !left.has(id));
   const { invitedAbove } = await trx
     .selectFrom('page_invitations')
     .select((eb) => eb.fn.count('email').distinct().as('invitedAbove'))
-    .where(
-      'page_id',
-      '=',
-      anyOf(getPageAncestors(target.nodes).filter((id) => !left.has(id)))
-    )
+    .where('page_id', '=', anyOf(joined))
     .executeTakeFirstOrThrow();
   const index =
     candidate.after === undefined
@@ -194,6 +206,10 @@ const planMove = async (ctx: RepairContext, candidate: SpaceMoveInput) => {
       ...people.map((row) => row.page_id),
       ...groups.map((row) => row.target_id),
     ],
+    contents: sortMoveContents(
+      all.filter((row) => moved.has(row.id)),
+      source.row.id
+    ),
   });
 
   return {

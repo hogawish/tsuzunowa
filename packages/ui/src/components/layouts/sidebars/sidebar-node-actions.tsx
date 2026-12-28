@@ -90,8 +90,10 @@ export const SidebarNodeActions = ({
       return null;
     const part = (event.clientY - row.top) / row.height;
     const holds =
-      node.type === 'page' &&
-      (dragged.type === 'page' || dragged.type === 'database');
+      (node.type === 'page' || node.type === 'folder') &&
+      (dragged.type === 'page' ||
+        dragged.type === 'database' ||
+        dragged.type === 'folder');
     if (holds && part >= 0.25 && part <= 0.75)
       return { at: 'inside', parentId: node.id, after: 'last' };
     if (part < 0.5) {
@@ -113,7 +115,9 @@ export const SidebarNodeActions = ({
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
-            className="group/sidebar-node relative min-w-0 py-px"
+            // The handle shows on the row pointed at, and not on the rows
+            // around it or inside it.
+            className="sidebar-node relative min-w-0 py-px hover:[&:not(:has(.sidebar-node:hover))>button]:opacity-100"
             {...handlers}
             onDragStart={(event) => {
               // The row is a link, which browsers let people drag. The views
@@ -131,7 +135,7 @@ export const SidebarNodeActions = ({
                 type="button"
                 title="Drag to move; right-click for actions"
                 aria-label={`Move ${name || 'item'}`}
-                className="absolute right-1 top-0.5 rounded bg-sidebar p-1 opacity-0 group-hover/sidebar-node:opacity-100 focus:opacity-100"
+                className="absolute right-1 top-0.5 rounded bg-sidebar p-1 opacity-0 focus:opacity-100"
                 draggable={!busy}
                 onDragStart={(event) => {
                   startSidebarDrag(event, node);
@@ -164,16 +168,17 @@ export const SidebarNodeActions = ({
             <ArrowDown className="size-4" />
             Move down
           </ContextMenuItem>
-          {(node.type === 'page' || node.type === 'database') &&
-            !node.publicationId && (
-              <ContextMenuItem
-                disabled={!canReorder || busy}
-                onSelect={() => setMove(true)}
-              >
-                <FolderInput className="size-4" />
-                <NodeMoveLabel canMove={canReorder} />
-              </ContextMenuItem>
-            )}
+          {(node.type === 'folder' ||
+            ((node.type === 'page' || node.type === 'database') &&
+              !node.publicationId)) && (
+            <ContextMenuItem
+              disabled={!canReorder || busy}
+              onSelect={() => setMove(true)}
+            >
+              <FolderInput className="size-4" />
+              <NodeMoveLabel canMove={canReorder} />
+            </ContextMenuItem>
+          )}
           {visibility && (
             <>
               <ContextMenuSeparator />
@@ -223,9 +228,12 @@ export const SidebarNodeActions = ({
       {archive && (
         <NodeArchiveDialog node={node} onClose={() => setArchive(false)} />
       )}
-      {move && (node.type === 'page' || node.type === 'database') && (
-        <NodeMoveDialog node={node} onClose={() => setMove(false)} />
-      )}
+      {move &&
+        (node.type === 'page' ||
+          node.type === 'database' ||
+          node.type === 'folder') && (
+          <NodeMoveDialog node={node} onClose={() => setMove(false)} />
+        )}
       {node.type === 'page' && role && (
         <PageUpdateDialog
           page={node}

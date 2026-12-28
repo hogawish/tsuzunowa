@@ -639,3 +639,44 @@ it('exports CSV that a spreadsheet will not run', async () => {
   expect(response.body).toContain(`"'=HYPERLINK(""https://example.com"")"`);
   expect(response.body).toContain('Shared page');
 });
+
+it('keeps role values in CSV files and adds the names shown in the app', async () => {
+  const f = await setup();
+  await share(f, f.collaborator.userId);
+  const lines = async (file: string) =>
+    (
+      await request(f.owner.headers, 'GET', `${f.base}/access/export/${file}`)
+    ).body.split('\r\n');
+
+  const access = await lines('access');
+  expect(access[0]).toContain(
+    'Workspace role,Item type,Item ID,Item name,Access,Reasons,Workspace role (name),Access (name)'
+  );
+  const row = (email: string) => access.find((line) => line.includes(email));
+  expect(row(f.owner.account.email)).toContain(`,owner,space,${f.space},`);
+  expect(row(f.owner.account.email)).toMatch(
+    /,admin,Added directly \(Space admin\),Owner,Space admin$/
+  );
+  expect(row(f.collaborator.account.email)).toMatch(
+    /,collaborator,page,.*,viewer,Page share Shared page \(Viewer\),Member,Viewer$/
+  );
+
+  const history = await lines('history?kind=workspace_role');
+  expect(history[0]).toMatch(
+    /,Reason,Role before \(name\),Role after \(name\)$/
+  );
+  const joined = history.find((line) =>
+    line.includes(f.collaborator.account.email)
+  );
+  expect(joined).toContain('""role"": ""collaborator""'.replace(': ', ':'));
+  expect(joined).toMatch(/,,Member$/);
+
+  const attention = await lines('attention');
+  expect(attention[0]).toMatch(/,Access,Details,Access \(name\)$/);
+  expect(
+    attention.find((line) => line.startsWith('Administrator,The admin'))
+  ).toMatch(/,admin,Last active: .*,Admin$/);
+  expect(
+    attention.find((line) => line.startsWith('Space with one active admin'))
+  ).toMatch(/,admin,,Space admin$/);
+});

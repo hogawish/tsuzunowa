@@ -651,6 +651,7 @@ export const getFieldFilterOperators = (
     case 'multi_select':
       return multiSelectFieldFilterOperators;
     case 'number':
+    case 'rollup':
       return numberFieldFilterOperators;
     case 'phone':
       return phoneFieldFilterOperators;
@@ -1239,6 +1240,7 @@ export const isSortableField = (field: FieldAttributes) => {
     field.type === 'created_at' ||
     field.type === 'email' ||
     field.type === 'phone' ||
+    field.type === 'rollup' ||
     field.type === 'multi_select' ||
     field.type === 'select' ||
     field.type === 'url'

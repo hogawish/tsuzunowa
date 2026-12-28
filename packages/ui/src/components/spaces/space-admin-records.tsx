@@ -1,21 +1,17 @@
-import type { SpaceAdminRecord } from '@colanode/core';
+import {
+  getSpaceRoleName,
+  type NodeRole,
+  type SpaceAdminRecord,
+} from '@colanode/core';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useQuery } from '@colanode/ui/hooks/use-query';
 
-const roleLabels: Record<string, string> = {
-  admin: 'administrator',
-  editor: 'editor',
-  collaborator: 'collaborator',
-  viewer: 'viewer',
-};
-const roleLabel = (role: string) => roleLabels[role] ?? role;
-
 const describe = ({ person, changedBy, after, reason }: SpaceAdminRecord) => {
-  if (reason !== null) return `${person} became an administrator`;
+  if (reason !== null) return `${person} became a Space admin`;
   const by =
     changedBy && changedBy !== person ? `, changed by ${changedBy}` : '';
   return after
-    ? `${person} is now ${roleLabel(after)}${by}`
+    ? `${person} is now ${getSpaceRoleName(after as NodeRole)}${by}`
     : `${person} no longer has direct access${by}`;
 };
 
@@ -32,18 +28,15 @@ export const SpaceAdminRecords = ({ spaceId }: { spaceId: string }) => {
   if (query.isError)
     return (
       <p role="alert" className="text-sm text-destructive">
-        Could not load which workspace owners became administrators here.
+        Could not load which workspace owners became Space admins here.
       </p>
     );
   if (!query.data?.length) return null;
   return (
-    <section
-      className="space-y-3"
-      aria-label="Owners who became administrators"
-    >
-      <h4 className="text-sm font-medium">Owners who became administrators</h4>
+    <section className="space-y-3" aria-label="Owners who became Space admins">
+      <h4 className="text-sm font-medium">Owners who became Space admins</h4>
       <p className="text-xs text-muted-foreground">
-        A workspace owner can make themselves an administrator of this space by
+        A workspace owner can make themselves a Space admin of this space by
         giving a reason.
       </p>
       <ul className="space-y-3">

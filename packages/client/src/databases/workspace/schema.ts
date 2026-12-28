@@ -150,6 +150,18 @@ interface RecordActivityTable {
   updated_by: string;
 }
 
+interface RecordResultTable {
+  record_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, string>;
+  data: ColumnType<string, string, string>;
+}
+
+interface ResultProgressTable {
+  root_id: ColumnType<string, string, never>;
+  node_revision: ColumnType<string, string, string>;
+  tombstone_revision: ColumnType<string, string, string>;
+}
+
 interface DocumentTable {
   last_opened_at: ColumnType<
     string | null,
@@ -315,6 +327,8 @@ export interface WorkspaceDatabaseSchema {
   node_counters: NodeCounterTable;
   documents: DocumentTable;
   record_activity: RecordActivityTable;
+  record_results: RecordResultTable;
+  result_progress: ResultProgressTable;
   document_states: DocumentStateTable;
   document_updates: DocumentUpdateTable;
   collaborations: CollaborationTable;
