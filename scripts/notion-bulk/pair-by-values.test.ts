@@ -345,7 +345,7 @@ test('Notion tells a template from a row, and a row the CSV left out', () => {
   );
   assert.deepEqual(
     [...alone.loose.values()].map(({ reason }) => reason),
-    ['template']
+    ['likely-template']
   );
 });
 

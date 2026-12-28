@@ -149,7 +149,18 @@ type Item = NotionImportRow & {
    * made to hold others, which then says in `text` what they are.
    */
   standIn?: { notionId?: string; text?: string };
+  metadata?: Record<string, string>;
   ambiguousPropertyTypes?: Map<string, Set<string>>;
+};
+
+/** A template of a database, for a later move into real templates. */
+export type ImportedTemplate = {
+  path: string;
+  id: string;
+  notionId: string;
+  databasePath: string;
+  databaseId: string;
+  notionDatabaseId: string;
 };
 
 export type LooseRowPage = {
@@ -163,7 +174,9 @@ const looseRowMessages: Record<LooseRowReason, string> = {
   'no-values':
     'The export gives this page no values, and no row is left that it could be.',
   template:
-    'This page is no row of its database, but most likely one of its templates.',
+    'This page is a template of its database: Notion does not list it as a row, and every row has its page.',
+  'likely-template':
+    'This page is most likely a template of its database, but it may be a row.',
   'several-rows':
     'Rows with different values fit this page, and the export does not say which is its own.',
   'several-pages':
@@ -286,6 +299,9 @@ function describeColumns(
 export const NOTION_ID = 'notion.id';
 export const NOTION_URL = 'notion.url';
 export const IMPORT_RESERVATION = 'import.reservation';
+/** On a template: its database in Notion, and that database once imported. */
+export const NOTION_TEMPLATE_OF = 'notion.template.database';
+export const TEMPLATE_OF = 'import.template.database';
 
 /**
  * The Notion page an archive path was made from. A database's rows arrive
@@ -469,6 +485,7 @@ export type PlanSummary = {
   unclaimedRowPages: number;
   /** Row pages that became pages of their own, and why. */
   looseRowPages?: LooseRowPage[];
+  templates?: ImportedTemplate[];
   /** Rows, in all databases, that no page of the export was joined to. */
   rowsWithoutPage?: number;
   /** Rows Notion lists that the CSV left out, made from their pages. */
@@ -1917,13 +1934,33 @@ async function planWithDocument(
   // database. It is kept on a page of its own beside the database instead,
   // which says what the pages on it are.
   const looseRowPages: LooseRowPage[] = [];
+  const templates: ImportedTemplate[] = [];
+  // The end of the path keeps the ID of the database from being read as the
+  // one these pages were made from.
+  const madePage = (
+    path: string,
+    name: string,
+    parent: string,
+    text: string
+  ) => {
+    if (!items.has(path))
+      items.set(path, {
+        id: generateId(IdType.Page),
+        path,
+        name,
+        kind: 'page',
+        parent,
+        standIn: { text },
+      });
+    return path;
+  };
   for (const item of [...items.values()]) {
     if (!item.row || item.kind !== 'page') continue;
     const { table, reason: why } = withoutRow.get(item) ?? {
       reason: 'no-row' as const,
     };
     const reason =
-      withoutValues.has(item) && (why === 'template' || why === 'no-row')
+      withoutValues.has(item) && (why === 'likely-template' || why === 'no-row')
         ? 'no-values'
         : why;
     const database = table?.database;
@@ -1934,26 +1971,44 @@ async function planWithDocument(
     });
     const beside = database?.parent ? items.get(database.parent) : undefined;
     if (!database || !beside || inside(beside, item)) continue;
-    const template = reason === 'template';
-    const path =
-      (template ? '#row-templates/' : '#pages-without-row/') + database.path;
-    if (!items.has(path))
-      items.set(path, {
-        id: generateId(IdType.Page),
-        path,
-        name:
-          database.name +
-          (template ? ' のテンプレート' : ' の行と結び付かなかったページ'),
-        kind: 'page',
-        parent: beside.path,
-        standIn: {
-          text: template
-            ? 'このページは移行時に作られたものです。下にあるのはデータベースの行ではなく、行を作るときのテンプレートと思われるページです。'
-            : 'このページは移行時に作られたものです。下にあるのはデータベースの行の本文ですが、どの行のものかを書き出しから決められませんでした。',
-        },
-      });
-    item.parent = path;
+    if (reason !== 'template') {
+      item.parent = madePage(
+        '#pages-without-row/' + database.path + '#',
+        database.name + ' の行と結び付かなかったページ',
+        beside.path,
+        'このページは移行時に作られたものです。下にあるのは、データベースの行の本文かテンプレートと思われるページです。どの行のものかを書き出しから決められませんでした。'
+      );
+      continue;
+    }
+    // One page for all databases of the same parent. A page of that name in
+    // the export is another one, and is left alone.
+    item.parent = madePage(
+      '#templates/' + database.path + '#',
+      database.name,
+      madePage(
+        '#templates-of/' + beside.path + '#',
+        'templates',
+        beside.path,
+        'このページは移行時に作られたものです。このページと同じ階層にあるデータベースのテンプレートを、データベースごとに置いています。'
+      ),
+      'このページは移行時に作られたものです。下にあるのは、同じ名前のデータベースのテンプレートです。'
+    );
+    const id = notionId(stem(item.path))!;
+    const notionDatabaseId = notionParents!.get(id)!.parent!;
+    item.metadata = {
+      [NOTION_TEMPLATE_OF]: notionDatabaseId,
+      [TEMPLATE_OF]: database.id,
+    };
+    templates.push({
+      path: item.path,
+      id: item.id,
+      notionId: id,
+      databasePath: database.path,
+      databaseId: database.id,
+      notionDatabaseId,
+    });
   }
+  if (templates.length) totals.templates = templates;
   totals.looseRowPages = looseRowPages.sort((a, b) =>
     a.path.localeCompare(b.path)
   );
@@ -2398,7 +2453,13 @@ async function planWithDocument(
               databaseId: parentId,
               fields: buildNotionRecordFields(columns, item),
             }
-          : { type: 'page', name: item.name, ...avatar, parentId };
+          : {
+              type: 'page',
+              name: item.name,
+              ...avatar,
+              parentId,
+              ...(item.metadata && { metadata: item.metadata }),
+            };
       // A row without a page of its own comes from the file of its database.
       const source =
         item.kind === 'record' && parent && !item.html

@@ -170,8 +170,10 @@ function rowTitles(cell: string) {
 
 /** Why a page that lists the values of a row was joined to none. */
 export type LooseRowReason =
-  /** Notion does not list it among the rows, or every row has its page. */
+  /** Notion does not list it among the rows, and every row has its page. */
   | 'template'
+  /** One of the two is so, and the other is not known or not so. */
+  | 'likely-template'
   | 'no-values'
   /** Rows with different values fit it. */
   | 'several-rows'
@@ -365,7 +367,6 @@ export function pairRowsByValues<T extends RowPage>(
       if (!agreed && unlisted) fits.delete(kind);
     if (unlistedPages.has(page)) {
       for (const [kind, { shown }] of fits) if (!shown) fits.delete(kind);
-      leave(page, 'template');
       if (fits.size) later.push({ page, known: false, fits });
     } else if (fits.size) waiting.push({ page, known: known.has(page), fits });
     else unfit.push(page);
@@ -422,7 +423,21 @@ export function pairRowsByValues<T extends RowPage>(
     return fits.size;
   });
   while (settle());
-  for (const page of unlistedPages) if (paired.has(page)) loose.delete(page);
+  const everyRowHasPage = (page: T) => {
+    const places = placesOf.get(page)!;
+    return (
+      places.length > 0 &&
+      places.every((table) =>
+        indexOf(table).kinds.every(({ free }) => !free)
+      ) &&
+      // A CSV of one column leaves out the rows without a title.
+      (title(page.name) !== 'Untitled' ||
+        places.every(({ rows }) => (rows[0]?.values.length ?? 0) > 1))
+    );
+  };
+  for (const page of unlistedPages)
+    if (!paired.has(page))
+      leave(page, everyRowHasPage(page) ? 'template' : 'likely-template');
   for (const page of unfit) {
     const places = placesOf.get(page)!;
     const full = places.every((table) =>
@@ -436,11 +451,7 @@ export function pairRowsByValues<T extends RowPage>(
       paired.set(page, claim);
       continue;
     }
-    // A CSV of one column leaves out the rows without a title.
-    const lost =
-      title(page.name) === 'Untitled' &&
-      places.some(({ rows }) => (rows[0]?.values.length ?? 0) < 2);
-    leave(page, full && !lost ? 'template' : 'no-row');
+    leave(page, everyRowHasPage(page) ? 'likely-template' : 'no-row');
   }
   return { paired, loose, added };
 }

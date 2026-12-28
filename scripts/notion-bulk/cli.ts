@@ -901,6 +901,7 @@ async function main() {
           ),
           rowsWithoutPage: plan.rowsWithoutPage ?? null,
         },
+        ...(plan.templates && { templates: plan.templates }),
         differences: [
           ...splitExportDifferences(source.splitExports ?? []),
           ...(source.legacySeparated

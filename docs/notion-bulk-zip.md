@@ -1048,21 +1048,33 @@ because it makes no difference which of them a page is joined to. Where rows
 with different values fit, none is chosen.
 
 A page that finds no row stays a page. It is kept on a page made beside its
-database, not among the other pages there: one page for the likely templates
-of the database, one for the pages whose row could not be told. The report
+database, not among the other pages there.
+
+- A template of the database goes under `templates`, on a page with the name
+  of the database. The databases of one parent share one `templates` page,
+  and a page of that name in the export is not touched. Text, attachments and
+  subpages stay, and the values the template presets are a table above its
+  text. Its metadata names its database in Notion
+  (`notion.template.database`) and here (`import.template.database`), and
+  `templates` in the report lists them.
+- Any other page goes on a page for those whose row could not be told.
+
+A page counts as a template only if the `rows` file has the rows of its
+database and does not list it, and every row has its page. The report
 lists each as `row-page-kept-as-page` with the reason, and `rowPages` gives
 the totals, also when they are zero: `keptAsPages`, and `rowsWithoutPage` for
 the rows no page was joined to. Check both before `apply`. `verify` compares
 the server with the plan, so it cannot find a page that the plan misplaced.
 
-| Reason          | Meaning                                                                    |
-| --------------- | -------------------------------------------------------------------------- |
-| `template`      | Notion does not list the page as a row, or every row already has its page. |
-| `no-values`     | The export gives the page no values, and no row is left that it could be.  |
-| `several-rows`  | Rows with different values fit the page.                                   |
-| `several-pages` | More pages fit a row than there are rows like it.                          |
-| `no-row`        | No row has the title and values of the page.                               |
-| `no-table`      | The export has no table for the page.                                      |
+| Reason            | Meaning                                                                     |
+| ----------------- | --------------------------------------------------------------------------- |
+| `template`        | Notion does not list the page as a row, and every row already has its page. |
+| `likely-template` | Only one of the two is so, or the rows Notion has are not known.            |
+| `no-values`       | The export gives the page no values, and no row is left that it could be.   |
+| `several-rows`    | Rows with different values fit the page.                                    |
+| `several-pages`   | More pages fit a row than there are rows like it.                           |
+| `no-row`          | No row has the title and values of the page.                                |
+| `no-table`        | The export has no table for the page.                                       |
 
 A row that Notion lists and the CSV leaves out is made from its page.
 `addedFromPages` counts these. A body can be

@@ -952,6 +952,112 @@ test('names the rows whose page is not in the export, by database', async () => 
   );
 });
 
+test('puts the templates of a database under one templates page', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const home = rowFile('Home', id('9'));
+  const tasks = csvFile('Home/Tasks', id('a'));
+  const parts = csvFile('Home/Parts', id('b'));
+  const open = csvFile('Home/Open', id('c'));
+  // A page the export has under the same name.
+  const own = 'Home/' + rowFile('templates', id('8'));
+  const row = (title: string) =>
+    propertyRows([['text', 'State', 'New']]).replace(
+      '>Row<',
+      '>' + title + '<'
+    ) + page('<p>text of ' + title + '</p>');
+  const at = (database: string, name: string, digit: string) =>
+    `Home/${database}/${rowFile(name, id(digit))}`;
+  const forms = [at('Tasks', 'Task form', '1'), at('Parts', 'Part form', '2')];
+  const sub = `Home/Tasks/Task form/${rowFile('Steps', id('7'))}`;
+  const unsure = at('Open', 'Open form', '3');
+  const rows = { a: '4', b: '5', c: '6' };
+  await planZipRows(
+    {
+      [home]: page('<p>home</p>'),
+      [own]: page('<p>own</p>'),
+      [tasks]: 'Name,State\nOne,New',
+      [parts]: 'Name,State\nOne,New',
+      // No page of the export is the second row, so the form might be.
+      [open]: 'Name,State\nOne,New\nTwo,New',
+      [forms[0]!]: row('Task form'),
+      [sub]: page('<p>steps</p>'),
+      [forms[1]!]: row('Part form'),
+      [unsure]: row('Open form'),
+      [at('Tasks', 'One', '4')]: row('One'),
+      [at('Parts', 'One', '5')]: row('One'),
+      [at('Open', 'One', '6')]: row('One'),
+    },
+    (summary, fetch, body) => {
+      const tops = forms.map((path) => {
+        const form = fetch(path)!;
+        const digit = path === forms[0] ? 'a' : 'b';
+        const database = fetch(path === forms[0] ? tasks : parts)!;
+        assert.equal(attributes(form).type, 'page');
+        assert.match(body(form), /text of/);
+        // The values it presets are kept as a table.
+        assert.match(body(form), /State/);
+        const { metadata } = attributes(form);
+        assert.equal(metadata?.['notion.template.database'], id(digit));
+        assert.equal(metadata?.['import.template.database'], database.id);
+        assert(
+          summary.templates!.some(
+            (template) =>
+              template.id === form.id &&
+              template.databaseId === database.id &&
+              template.notionDatabaseId === id(digit)
+          )
+        );
+        const named = fetch(
+          '#templates/' + (path === forms[0] ? tasks : parts) + '#'
+        )!;
+        assert.equal(form.parent_id, named.id);
+        assert.equal(attributes(named).metadata, undefined);
+        return named.parent_id;
+      });
+      const top = fetch('#templates-of/' + home + '#')!;
+      assert.deepEqual(tops, [top.id, top.id]);
+      assert.equal(top.parent_id, fetch(home)!.id);
+      assert.notEqual(top.id, fetch(own)!.id);
+      assert.equal(fetch(sub)!.parent_id, fetch(forms[0]!)!.id);
+      assert.equal(summary.templates!.length, 2);
+      assert.equal(
+        fetch(unsure)!.parent_id,
+        fetch('#pages-without-row/' + open + '#')!.id
+      );
+      assert.deepEqual(
+        summary.looseRowPages!.map(({ reason }) => reason).sort(),
+        ['likely-template', 'template', 'template']
+      );
+    },
+    false,
+    new Map(
+      [
+        ['1', 'a'],
+        ['4', 'a'],
+        ['2', 'b'],
+        ['5', 'b'],
+        ['3', 'c'],
+        ['6', 'c'],
+      ].map(([child, parent]) => [
+        id(child!),
+        { parent: id(parent!), kind: 'database' as const },
+      ])
+    ),
+    false,
+    {
+      format: 1,
+      fetchedAt: '2026-01-01T00:00:00.000Z',
+      missing: [],
+      databases: Object.fromEntries(
+        Object.entries(rows).map(([database, child]) => [
+          id(database),
+          { fields: {}, rows: [{ id: id(child), title: 'One', values: {} }] },
+        ])
+      ),
+    }
+  );
+});
+
 test('a link to the page of a row does not make it a page of its own', async () => {
   const tasks = csvFile('Tasks', 'a'.repeat(32));
   const body = 'Tasks/' + rowFile('Row', 'b'.repeat(32));
@@ -1019,10 +1125,12 @@ test('keeps pages without a row on a page beside their database', async () => {
         },
       ]);
       assert.equal(summary.rowsWithoutPage, 2);
-      const holder = fetch('#pages-without-row/' + tasks)!;
+      const holder = fetch('#pages-without-row/' + tasks + '#')!;
       assert.equal(holder.parent_id, fetch(home)!.id);
       assert.equal(attributes(holder).type, 'page');
       assert.match(body(holder), /どの行のものか/);
+      // It is not the database, so it does not carry its ID.
+      assert.equal(attributes(holder).metadata, undefined);
       for (const [name, digit] of [
         ['Twin', '1'],
         ['Unknown', '4'],
@@ -1883,7 +1991,7 @@ test('restores ID-less folders, CSV bodies and children linked from records', as
       assert.equal(fetch(child)!.parent_id, fetch(row)!.id);
       assert.equal(fetch(plain)!.parent_id, fetch(top)!.id);
       assert.equal(fetch(linked)!.parent_id, fetch(top)!.id);
-      const beside = fetch('#pages-without-row/' + db)!;
+      const beside = fetch('#pages-without-row/' + db + '#')!;
       assert.equal(fetch(loose)!.parent_id, beside.id);
       assert.equal(beside.parent_id, fetch(top)!.id);
       assert.equal(summary.looseRowPages![0]!.path, loose);
@@ -2154,7 +2262,7 @@ test('prefers a closer ID-less folder and stops at a database in mixed exports',
       assert.equal(fetch(child)!.parent_id, fetch(inner)!.id);
       assert.equal(
         fetch(loose)!.parent_id,
-        fetch('#pages-without-row/' + db)!.id
+        fetch('#pages-without-row/' + db + '#')!.id
       );
       assert.equal(fetch(matched)!.parent_id, fetch(db)!.id);
       assert.equal(fetch(db)!.parent_id, fetch(prefix + '.html')!.id);
