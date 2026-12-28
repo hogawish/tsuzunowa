@@ -16,6 +16,9 @@ export default defineConfig({
     // Limit concurrent jsdom workers on CI so CPU contention does not starve
     // the large-branch tests. CI splits the files over two runners instead.
     maxWorkers: process.env.CI ? 1 : undefined,
+    // Finding elements by role reads the style of every element, which jsdom
+    // does slowly. On a busy runner that alone can pass five seconds.
+    testTimeout: 20_000,
     setupFiles: ['./test/setup-dom.ts'],
   },
   resolve: {

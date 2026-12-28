@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import type {
   PageShareMutationInput,
   GroupManageMutationInput,
+  InviteeSearchMutationInput,
 } from '@colanode/client/mutations';
 import { PageShareDialog } from '@colanode/ui/components/pages/page-share-dialog';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
@@ -20,7 +21,15 @@ const fixture = (mode = 'normal') => {
   let person: boolean | undefined;
   let group: boolean | undefined;
   const mutate = vi.fn(
-    async (input: PageShareMutationInput | GroupManageMutationInput) => {
+    async (
+      input:
+        | PageShareMutationInput
+        | GroupManageMutationInput
+        | InviteeSearchMutationInput
+    ) => {
+      // The field looks people up after a pause in typing.
+      if (input.type === 'invitee.search')
+        return { success: true, output: { people: [] } };
       if (mode === 'refresh-failure' && input.action === 'list' && person)
         return { success: false, error: { message: 'Disconnected' } };
       if (input.action === 'list')

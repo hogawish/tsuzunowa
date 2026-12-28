@@ -48,6 +48,9 @@ const answer = (...names: string[]) => ({
 
 const open = <T>(file: string) => {
   const sqlite = new DatabaseSync(file);
+  // Each migration would otherwise wait for the disk, which takes seconds when
+  // the disk is busy. Nothing here checks what a power cut leaves.
+  sqlite.exec('PRAGMA synchronous = OFF');
   return new Kysely<T>({
     dialect: new SqliteDialect({
       database: {
