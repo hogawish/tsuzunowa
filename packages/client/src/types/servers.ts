@@ -37,6 +37,8 @@ export type ServerState = {
   lastCheckedAt: Date;
   lastCheckedSuccessfullyAt: Date | null;
   count: number;
+  /** The server is not used from here. `address` is what it sees. */
+  refused?: { address: string | null } | null;
 };
 
 export type Server = {

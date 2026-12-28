@@ -33,7 +33,7 @@ vi.mock('tus-js-client', async (original) => ({
 }));
 
 const now = '2026-01-02T03:04:05.000Z';
-const refusal = (code: string, retryAfter?: string) =>
+const refusal = (code: string, retryAfter?: string, status = 429) =>
   new DetailedError(
     'refused',
     undefined,
@@ -43,7 +43,7 @@ const refusal = (code: string, retryAfter?: string) =>
       getURL: () => '',
     } as never,
     {
-      getStatus: () => 429,
+      getStatus: () => status,
       getHeader: () => retryAfter,
       getBody: () => JSON.stringify({ code, message: 'Wait.' }),
       getUnderlyingObject: () => null,
@@ -118,13 +118,14 @@ it('waits for room on the server without using up its tries', async () => {
     accountId: 'account',
     database,
   };
+  const sync = vi.fn(async () => false);
   const handler = new FileUploadJobHandler({
     meta: { type: 'web', platform: 'test' },
     fs: { readStream: async () => new Blob(['photo']) },
     getWorkspace: () => workspace,
     getAccount: () => ({
       token: 'token',
-      server: { isAvailable: true, httpBaseUrl: 'https://example.com' },
+      server: { isAvailable: true, httpBaseUrl: 'https://example.com', sync },
     }),
   } as unknown as AppService);
   const run = () =>
@@ -145,6 +146,17 @@ it('waits for room on the server without using up its tries', async () => {
     retries: 9,
     error_code: null,
   });
+
+  // An address the server does not accept says nothing about the file.
+  expect(sync).not.toHaveBeenCalled();
+  answer.error = refusal('ip_not_allowed', undefined, 403);
+  expect(await run()).toEqual({ type: 'retry', delay: 5000 });
+  expect(await read()).toMatchObject({
+    status: UploadStatus.Pending,
+    retries: 9,
+    error_code: null,
+  });
+  expect(sync).toHaveBeenCalledOnce();
 
   answer.error = null;
   expect(await run()).toEqual({ type: 'success' });

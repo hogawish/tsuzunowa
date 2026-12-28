@@ -12,6 +12,7 @@ import {
   JobConcurrencyConfig,
 } from '@colanode/client/jobs';
 import { eventBus, mapNode, mapUpload } from '@colanode/client/lib';
+import { readAddressRefusal } from '@colanode/client/lib/ky';
 import { isNodeSynced } from '@colanode/client/lib/nodes';
 import { readRetryAfter } from '@colanode/client/lib/retry-after';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
@@ -80,6 +81,13 @@ const waitForRoom = (error: unknown): number | undefined => {
   );
   return Math.max(after ?? 0, ms('1 minute'));
 };
+
+const isRefusedHere = (error: unknown): boolean =>
+  error instanceof DetailedError &&
+  !!readAddressRefusal(
+    error.originalResponse?.getStatus(),
+    error.originalResponse?.getBody() ?? ''
+  );
 
 const UPLOAD_RETRIES_LIMIT = 10;
 
@@ -194,7 +202,8 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
             [ApiHeader.ClientVersion]: build.version,
           },
           onError: function (error) {
-            if (waitForRoom(error) !== undefined) return reject(error);
+            if (waitForRoom(error) !== undefined || isRefusedHere(error))
+              return reject(error);
             updateUpload({
               status: UploadStatus.Failed,
               completed_at: new Date().toISOString(),
@@ -255,7 +264,9 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
         return { type: 'cancel' };
       }
 
-      const wait = waitForRoom(error);
+      const refused = isRefusedHere(error);
+      if (refused) void account.server.sync().catch(() => {});
+      const wait = refused ? ms('5 seconds') : waitForRoom(error);
       if (wait !== undefined) {
         // Nothing went wrong, so it does not count as a try.
         await this.updateUpload(workspace, upload.file_id, {

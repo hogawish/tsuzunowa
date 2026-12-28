@@ -28,7 +28,10 @@ It does not cover:
 
 In Docker, visitors who reach a published port through `localhost`, or through
 IPv6 on an IPv4 network, can all appear as the gateway of the container network.
-Such an address cannot be added to the list.
+The server refuses such an address in the list when it is on that network
+itself. It cannot recognize the gateway of a network that only the proxy is on.
+The screen therefore warns about every private address. Continue with one only
+if people reach the server over a local network or a VPN.
 
 ## Turning it on
 

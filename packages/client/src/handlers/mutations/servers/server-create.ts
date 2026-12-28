@@ -1,3 +1,4 @@
+import { AddressRefusedError } from '@colanode/client/lib/ky';
 import { MutationHandler } from '@colanode/client/lib/types';
 import { MutationError, MutationErrorCode } from '@colanode/client/mutations';
 import {
@@ -6,9 +7,7 @@ import {
 } from '@colanode/client/mutations/servers/server-create';
 import { AppService } from '@colanode/client/services/app-service';
 
-export class ServerCreateMutationHandler
-  implements MutationHandler<ServerCreateMutationInput>
-{
+export class ServerCreateMutationHandler implements MutationHandler<ServerCreateMutationInput> {
   private readonly app: AppService;
 
   constructor(app: AppService) {
@@ -20,7 +19,14 @@ export class ServerCreateMutationHandler
   ): Promise<ServerCreateMutationOutput> {
     const url = buildUrl(input.url);
 
-    const server = await this.app.createServer(url);
+    const server = await this.app.createServer(url).catch((error) => {
+      if (error instanceof AddressRefusedError)
+        throw new MutationError(
+          MutationErrorCode.ServerInitFailed,
+          error.message
+        );
+      throw error;
+    });
     if (server === null) {
       throw new MutationError(
         MutationErrorCode.ServerInitFailed,

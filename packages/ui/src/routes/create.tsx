@@ -4,6 +4,7 @@ import { createRoute, redirect } from '@tanstack/react-router';
 import { collections } from '@colanode/ui/collections';
 import { buildMetadataKey } from '@colanode/ui/collections/metadata';
 import { ServerNotice } from '@colanode/ui/components/servers/server-notice';
+import { ServerRefusal } from '@colanode/ui/components/servers/server-refusal';
 import { WorkspaceCreate } from '@colanode/ui/components/workspaces/workspace-create';
 import { WorkspaceCreateTab } from '@colanode/ui/components/workspaces/workspace-create-tab';
 import { rootRoute } from '@colanode/ui/routes/root';
@@ -24,6 +25,7 @@ const Component = () => {
       <div className="flex-1">
         <WorkspaceCreate accountId={accountId} />
       </div>
+      <ServerRefusal domain={account?.server} sticky />
       <ServerNotice domain={account?.server} sticky />
     </div>
   );
