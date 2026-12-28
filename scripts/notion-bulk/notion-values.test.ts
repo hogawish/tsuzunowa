@@ -505,3 +505,59 @@ test('a formula is held back only for the relations it reads', () => {
   // Nothing says what it reads.
   assert.deepEqual(withheld(undefined), ['Label']);
 });
+
+test('a formula goes on calculating where it gives what Notion gave', async () => {
+  const number = { id: 'num', name: 'Hours', type: 'formula' };
+  const gives = (number: number, complete = true) => ({
+    type: 'formula' as const,
+    formula: { type: 'number', number },
+    complete,
+  });
+  const columns = (expression: string) => [
+    title,
+    { ...number, settings: { expression } },
+    { id: 'memo', name: 'Memo', type: 'rich_text' },
+  ];
+  const rows = (last: ReturnType<typeof gives>) => [
+    { id: id(11), title: 'One', values: { num: gives(5) } },
+    { id: id(12), title: 'Two', values: { num: gives(6) } },
+    { id: id(13), title: 'Three', values: { num: last } },
+  ];
+  const length = 'length(prop("Memo"))';
+  const tasks = `Tasks ${id(TASKS)}.csv`;
+  await plan(
+    [file(TASKS, columns(length), rows(gives(5)))],
+    (summary, node) => {
+      assert.deepEqual(
+        summary.calculations?.map(({ name, problems }) => [name, problems]),
+        [['Hours', undefined]]
+      );
+      const made = field(node(tasks), 'Hours') as { type: string };
+      assert.equal(made.type, 'rollup');
+    }
+  );
+  // One row that differs is enough to leave the column as text.
+  await plan(
+    [file(TASKS, columns(length), rows(gives(4)))],
+    (summary, node) => {
+      assert.equal(
+        summary.calculations?.[0]?.problems?.[0]?.reason,
+        'different'
+      );
+      assert.equal(field(node(tasks), 'Hours')?.type, 'text');
+    }
+  );
+  // A row that Notion did not give whole is counted and not compared.
+  await plan(
+    [file(TASKS, columns(length), rows(gives(4, false)))],
+    (summary) => {
+      const [calculation] = summary.calculations!;
+      assert.deepEqual(
+        calculation && !calculation.problems
+          ? [calculation.rows, calculation.unknown]
+          : calculation,
+        [2, 1]
+      );
+    }
+  );
+});

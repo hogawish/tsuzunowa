@@ -871,6 +871,44 @@ is taken out and listed in `relationsWithheld`. Counts, sums, shares and dates
 always stay. Other text in a row whose relations are all empty cannot be
 checked, so it is left out and listed with the reason `not-checked`.
 
+#### Formulas and rollups that go on calculating
+
+An export has the results of formulas and rollups, not the formulas. With the
+settings from `notion-rows.json` or `values`, the plan turns those it can into columns that
+the app calculates. It then works out every row of the import and compares it
+with the result in the export. **A column is only made when all rows agree.**
+Otherwise the results stay as text, as before.
+
+- Differences in how a value is written do not count: separators, percent signs,
+  the number of decimals a column shows, or the wording of a date.
+- Any other difference does, also in one row. An empty result agrees only with
+  an empty one. A row that someone could not see during the export therefore
+  keeps the column as text.
+- A database without rows, or without the results of the column, has nothing to
+  compare. No column is made. An export of a whole workspace lacks relations,
+  formulas and rollups altogether; `values` supplies them.
+- Results from `values` are not rounded and have to agree exactly. A row that
+  Notion did not give, or whose result was left out, is not compared. `unknown`
+  has the number of those rows.
+- The results of Notion are kept in `<name>(Notionの値)`, a text column that the
+  imported views do not show. **Whoever can open the table can show it**, also
+  where the calculated column asks for access to a related database.
+
+A rollup needs its relation and the related database in the same import, and can
+count rows or give the sum, average, minimum or maximum of a number column. A
+formula cannot use lists, rows of a relation, the current time or a time of day.
+A column that reads one that stayed text stays text too.
+
+`calculations` in the plan report lists every formula and rollup: the new
+column, or the reasons. For a column that differs it has the number of rows and
+up to five examples, with values from the export. The reasons are `syntax`,
+`column` (it reads a column that is not there or cannot be read), `function`,
+`list`, `time`, `type`, `length`, `results` (nothing to compare), `relation`,
+`aggregation` and `different`.
+
+A `notion-rows.json` from before this has no settings. The next harvest reads
+the columns of those databases again, and not their rows.
+
 A time of day is read on the clock the run's `timeZone` names. Notion writes a
 time with no zone after it, so without that setting the machine running the
 import decides, and the plan warns once that it did. A zone written in the cell,

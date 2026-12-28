@@ -8,6 +8,8 @@ import {
   distinguishing,
   comparable,
   harvestRows,
+  rowsFileSchema,
+  type RowsFile,
 } from './notion-rows';
 
 const id = (digit: string) => digit.repeat(32);
@@ -537,6 +539,94 @@ test('a database wanted only for its columns costs one call and no page of rows'
   // Not marked, so a later run that needs this one's rows still reads them.
   assert.equal(read.marked, undefined);
   assert.deepEqual(result.missing, []);
+});
+
+test('a database read before its formulas were kept is asked for its columns again', async () => {
+  const calls: string[] = [];
+  const row = { id: id('d'), title: 'One', values: { Name: 'One' } };
+  const before = (fields: object, database?: string) => ({
+    fields: { Name: { type: 'title' }, ...fields },
+    marked: true,
+    ...(database && { database }),
+    rows: [row],
+  });
+  const kept = { type: 'formula', expression: '1 + 1' };
+  const run = (databases: RowsFile['databases']) =>
+    harvestRows({
+      databases: [id('a'), id('b'), id('c')],
+      token: 'secret',
+      spacingMs: 0,
+      resume: {
+        format: 1,
+        fetchedAt: '2026-01-01T00:00:00.000Z',
+        databases,
+        missing: [],
+      },
+      fetcher: async (url, init) => {
+        calls.push(url);
+        assert.equal(init.method, 'GET');
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({
+            properties: {
+              Name: { id: 'title', type: 'title', title: {} },
+              Twice: {
+                id: 'x%3Ay',
+                type: 'formula',
+                formula: { expression: 'prop("Total") * 2' },
+              },
+              Total: {
+                id: 'zz',
+                type: 'rollup',
+                rollup: {
+                  relation_property_name: 'Tasks',
+                  rollup_property_name: 'Hours',
+                  function: 'sum',
+                },
+              },
+            },
+          }),
+        };
+      },
+    });
+  const result = await run({
+    [id('a')]: before({ Twice: { type: 'formula' } }),
+    [id('b')]: before({ Twice: kept }),
+    // One table of a database that has several, and one nobody asked about.
+    [id('e')]: before({ Total: { type: 'rollup' } }, id('c')),
+    [id('f')]: before({ Twice: { type: 'formula' } }),
+  });
+  assert.deepEqual(calls, [
+    `https://api.notion.com/v1/databases/${dashed(id('a'))}`,
+    `https://api.notion.com/v1/data_sources/${dashed(id('e'))}`,
+  ]);
+  const read = result.databases[id('a')]!;
+  assert.deepEqual(
+    { ...read.fields },
+    {
+      Name: { type: 'title', id: 'title' },
+      Twice: {
+        type: 'formula',
+        expression: 'prop("Total") * 2',
+        id: 'x%3Ay',
+      },
+      Total: {
+        type: 'rollup',
+        rollup: { relation: 'Tasks', target: 'Hours', function: 'sum' },
+        id: 'zz',
+      },
+    }
+  );
+  assert.deepEqual(read.rows, [row]);
+  assert.equal(result.databases[id('e')]!.database, id('c'));
+  assert.deepEqual(result.databases[id('b')]!.fields.Twice, kept);
+  rowsFileSchema.parse(JSON.parse(JSON.stringify(result)));
+
+  calls.length = 0;
+  await run(result.databases);
+  assert.deepEqual(calls, []);
 });
 
 test('a database that cannot be read for its columns is reported, not retried', async () => {

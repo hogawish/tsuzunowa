@@ -93,7 +93,8 @@ export const valuesFileSchema = z.object({
 
 export type NotionValuesFile = z.input<typeof valuesFileSchema>;
 type Value = z.infer<typeof valueSchema>;
-type Table = z.infer<typeof tableSchema> & { readAt: string };
+export type NotionTable = z.infer<typeof tableSchema> & { readAt: string };
+type Table = NotionTable;
 type Column = Table['columns'][number];
 /** The tables that were read, by ID. */
 export type NotionValues = ReadonlyMap<string, Table>;
@@ -139,10 +140,25 @@ export async function readNotionValues(
 /** What Notion says of every column of a table, as the planner takes it. */
 export const valueFields = (table: Table): NotionDatabase['fields'] =>
   Object.fromEntries(
-    table.columns.map(({ name, type, options }) => [
-      name,
-      { type, ...(options && { options }) },
-    ])
+    table.columns.map(({ id, name, type, options, settings }) => {
+      const text = (key: string) => String(settings?.[key] ?? '');
+      return [
+        name,
+        {
+          type,
+          ...(options && { options }),
+          ...(type === 'formula' && { expression: text('expression') }),
+          ...(type === 'rollup' && {
+            rollup: {
+              relation: text('relation_property_name'),
+              target: text('rollup_property_name'),
+              function: text('function'),
+            },
+          }),
+          id,
+        },
+      ];
+    })
   );
 
 /**

@@ -33,6 +33,17 @@ export const rowsFileSchema = z.strictObject({
         z.strictObject({
           type: z.string(),
           options: z.array(z.string()).optional(),
+          // How Notion calculates the column. An export only has the results.
+          expression: z.string().optional(),
+          rollup: z
+            .strictObject({
+              relation: z.string(),
+              target: z.string(),
+              function: z.string(),
+            })
+            .optional(),
+          // By this a formula can name a column. Kept where there is one.
+          id: z.string().optional(),
         })
       ),
       // True once the database was read with marks as well as values. A
@@ -351,9 +362,13 @@ export async function harvestRows({
     const body = described.body as {
       properties?: Record<string, { type?: string; [key: string]: unknown }>;
     };
+    const hasFormula = Object.values(body.properties ?? {}).some(
+      (property) => property?.type === 'formula'
+    );
     for (const [name, property] of Object.entries(body.properties ?? {})) {
       const type = property?.type;
       if (typeof type !== 'string') continue;
+      const settings = property[type] as Record<string, unknown> | undefined;
       const choices = (
         property[type] as { options?: { name?: string }[] } | undefined
       )?.options;
@@ -362,6 +377,18 @@ export async function harvestRows({
         ...(choices && {
           options: choices.map(({ name: option }) => option ?? ''),
         }),
+        ...(type === 'formula' && {
+          expression: String(settings?.expression ?? ''),
+        }),
+        ...(type === 'rollup' && {
+          rollup: {
+            relation: String(settings?.relation_property_name ?? ''),
+            target: String(settings?.rollup_property_name ?? ''),
+            function: String(settings?.function ?? ''),
+          },
+        }),
+        ...(hasFormula &&
+          typeof property.id === 'string' && { id: property.id }),
       };
     }
     return { status, fields };
@@ -494,6 +521,25 @@ export async function harvestRows({
       result.missing = [...unreadable].sort();
     } else result.databases[database] = { fields, rows: [], schemaOnly: true };
     result.fetchedAt = new Date().toISOString();
+    if (save) await save(result);
+  }
+  // Read before formulas and rollups were kept. Their rows stay as they are.
+  const asked = new Set([...databases, ...schemas]);
+  for (const [id, source] of Object.entries(result.databases)) {
+    if (
+      !asked.has(source.database ?? id) ||
+      Object.values(source.fields).every(
+        ({ type, expression, rollup }) =>
+          (type !== 'formula' || expression !== undefined) &&
+          (type !== 'rollup' || rollup !== undefined)
+      )
+    )
+      continue;
+    const { fields } = await (source.database
+      ? describe(`data_sources/${dashed(id)}`, SOURCES_VERSION)
+      : describe(`databases/${dashed(id)}`));
+    if (!fields) continue;
+    result.databases[id] = { ...source, fields: { ...fields } };
     if (save) await save(result);
   }
   return result;
