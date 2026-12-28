@@ -24,7 +24,7 @@ cannot be completed via email verification OTP or password reset; password
 reset for an already registered account preserves its current approval status.
 Google authentication in manual mode requires a verified Google email
 and remains subject to approval. The automatic and email verification modes
-retain their existing activation behavior.
+activate accounts without an operator; see Confirming who registers.
 
 ## Initial operator setup
 
@@ -69,6 +69,22 @@ requires configured email delivery. It does not change SMTP configuration.
 
 Workspace administrators and Agent keys cannot read or change this server
 setting. Account activation paths serialize with the committed setting change.
+
+## Confirming who registers
+
+In the Automatic and Email verification modes, an invited address is handed
+over when the code emailed to it is entered, provided email delivery is
+configured. The invited account does not change before that, so an unfinished
+registration can be started again. The password and name entered when the code
+was requested are the ones that take effect.
+
+Adding Google sign-in to an existing account requires a verified Google email.
+If the account's password has not been confirmed, by an emailed code or by an
+operator's approval, the next Google sign-in removes it and signs its other
+devices out. Its owner continues with Google, or sets a password through
+password reset when email delivery is configured. Codes entered before this
+check was introduced were not recorded, so those passwords count as
+unconfirmed.
 
 ## Acceptance
 

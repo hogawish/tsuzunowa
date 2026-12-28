@@ -4,7 +4,7 @@ import { redis } from '@colanode/server/data/redis';
 import { Otp } from '@colanode/server/types/otps';
 
 const OTP_DIGITS = '0123456789';
-const OTP_LENGTH = 6;
+const OTP_LENGTH = 8;
 
 export const fetchOtp = async <T>(id: string): Promise<Otp<T> | null> => {
   const redisKey = getOtpRedisKey(id);
@@ -31,9 +31,10 @@ export const saveOtp = async <T>(id: string, otp: Otp<T>): Promise<void> => {
   });
 };
 
-export const deleteOtp = async (id: string): Promise<void> => {
+/** Resolves to false when another request already removed the code. */
+export const deleteOtp = async (id: string): Promise<boolean> => {
   const redisKey = getOtpRedisKey(id);
-  await redis.del(redisKey);
+  return (await redis.del(redisKey)) === 1;
 };
 
 export const getOtpRedisKey = (id: string): string => {

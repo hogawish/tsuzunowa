@@ -13,6 +13,7 @@ import {
   type WorkspaceRoleDenial,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { isRaisedWhileSuspended } from '@colanode/server/lib/account-suspension';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import {
@@ -112,6 +113,8 @@ export const userRoleUpdateRoute: FastifyPluginCallbackZod = (
           kind: workspace.kind,
         });
         if (denial) return { denial } as const;
+        if (await isRaisedWhileSuspended(tx, target, input.role))
+          return { denial: 'unavailable' } as const;
 
         // A role change may retain an active member, but must not reactivate a
         // removed membership.
@@ -155,6 +158,12 @@ export const userRoleUpdateRoute: FastifyPluginCallbackZod = (
         return reply.code(403).send({
           code: ApiErrorCode.UserInviteNoAccess,
           message: 'This server disables invitations to personal workspaces.',
+        });
+      }
+      if (result.denial === 'unavailable') {
+        return reply.code(403).send({
+          code: ApiErrorCode.UserUpdateNoAccess,
+          message: 'This person cannot be given this role.',
         });
       }
       if (result.denial) {

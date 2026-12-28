@@ -24,8 +24,14 @@ const logger = createLogger('server:app');
 export const initApp = () => {
   const server = fastify({
     bodyLimit: 10 * 1024 * 1024, // 10MB
-    trustProxy: true,
+    trustProxy: config.trustedProxies ?? true,
   });
+
+  if (!config.trustedProxies) {
+    logger.warn(
+      'trustedProxies is not configured, so the client address reported by any peer is accepted. List the reverse proxies in front of this server to enforce per-address limits.'
+    );
+  }
 
   const stopUsageHistory = startUsageHistory({
     connected: () => socketService.count(),
