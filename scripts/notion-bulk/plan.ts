@@ -30,7 +30,7 @@ import {
 } from './notion-rows';
 import {
   createValueWriter,
-  relatedDatabase,
+  relatedDatabases,
   valueFields,
   type NotionValues,
 } from './notion-values';
@@ -2251,8 +2251,9 @@ async function planWithDocument(
         ? { ...(table && valueFields(table)), ...apiSource?.fields }
         : undefined;
     const related = (table?.columns ?? []).flatMap((column) => {
-      const id = relatedDatabase(column);
-      const target = id && databasesByNotionId.get(id);
+      const target = relatedDatabases(column)
+        .map((id) => databasesByNotionId.get(id))
+        .find((related) => related);
       const field = apiFields?.[column.name];
       return target && field?.type === 'relation'
         ? [[column.name, { ...field, databaseId: target.id }] as const]

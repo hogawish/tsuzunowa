@@ -906,7 +906,8 @@ not supply their values.
 
 `values` in the configuration supplies relations, formulas and rollups that were
 read from Notion separately. It is the absolute path of a folder with one JSON
-file for each database, named by its ID; `notion-values.ts` has the format. A
+file for each database, named by its ID; `notion-values.ts` has the format. It
+can be a list of folders, where a later one replaces what it has again. A
 row is matched by its ID, never by its title, and a column the export does have
 keeps the values of the export. A relation becomes a relation column; a formula
 or a rollup becomes text. A related row that is not in this import is left out,

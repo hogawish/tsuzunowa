@@ -120,15 +120,19 @@ export function notionValues(
   return tables;
 }
 
-export async function readNotionValues(folder: string): Promise<NotionValues> {
+/** A table that is in more than one folder is taken from the last of them. */
+export async function readNotionValues(
+  folders: readonly string[]
+): Promise<NotionValues> {
   const files = [];
-  for (const name of (await readdir(folder)).sort())
-    if (name.endsWith('.json'))
-      files.push(
-        valuesFileSchema.parse(
-          JSON.parse(await readFile(join(folder, name), 'utf8'))
-        )
-      );
+  for (const folder of folders)
+    for (const name of (await readdir(folder)).sort())
+      if (name.endsWith('.json'))
+        files.push(
+          valuesFileSchema.parse(
+            JSON.parse(await readFile(join(folder, name), 'utf8'))
+          )
+        );
   return notionValues(files);
 }
 
@@ -141,13 +145,16 @@ export const valueFields = (table: Table): NotionDatabase['fields'] =>
     ])
   );
 
-/** The database a relation points at, as Notion names it. */
-export const relatedDatabase = ({ type, settings }: Column) => {
-  const related = type === 'relation' && settings?.database_id;
-  return typeof related === 'string'
-    ? related.replaceAll('-', '').toLowerCase()
-    : undefined;
-};
+/**
+ * The IDs an export may have given the database a relation points at. One of
+ * several tables is exported by the ID of the table, not of its database.
+ */
+export const relatedDatabases = ({ type, settings }: Column) =>
+  type === 'relation'
+    ? [settings?.data_source_id, settings?.database_id]
+        .filter((related) => typeof related === 'string')
+        .map((related) => related.replaceAll('-', '').toLowerCase())
+    : [];
 
 /** A row of the plan, by the ID Notion gives it. */
 export type HeldRow = { name: string };

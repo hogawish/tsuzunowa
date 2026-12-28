@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -11,6 +11,7 @@ import { attributes, withCheckpoint, type PlannedNode } from './checkpoint';
 import {
   createValueWriter,
   notionValues,
+  readNotionValues,
   valuesFileSchema,
   type NotionValuesFile,
 } from './notion-values';
@@ -223,6 +224,56 @@ test('a relation with no row in it still points at its database', async () => {
       );
     }
   );
+});
+
+test('one of several tables is found by its own ID', async () => {
+  const settings = {
+    database_id: dashed(77),
+    data_source_id: dashed(CLIENTS),
+  };
+  await plan(
+    [
+      file(
+        TASKS,
+        [title, { ...link, settings }],
+        [{ id: id(11), title: 'One', values: { rel: relation() } }]
+      ),
+    ],
+    (_, node, __, ids) => {
+      assert.equal(
+        field(node(`Tasks ${id(TASKS)}.csv`), 'Client')!.databaseId,
+        ids(`Clients ${id(CLIENTS)}.csv`)
+      );
+    }
+  );
+});
+
+test('a table that was read again replaces the refusal before it', async () => {
+  const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-notion-values-'));
+  try {
+    const save = async (folder: string, content: NotionValuesFile) => {
+      await mkdir(join(temporary, folder), { recursive: true });
+      await writeFile(
+        join(temporary, folder, content.id + '.json'),
+        JSON.stringify(content)
+      );
+    };
+    await save('first', { ...file(TASKS, [], []), status: 404, tables: [] });
+    await save('first', file(CLIENTS, [title], []));
+    await save('second', file(TASKS, [title, formula], []));
+    const values = await readNotionValues(
+      ['first', 'second'].map((folder) => join(temporary, folder))
+    );
+    assert.deepEqual(
+      [...values].map(([key, { columns }]) => [key, columns.length]).sort(),
+      [
+        [id(TASKS), 2],
+        [id(CLIENTS), 1],
+      ]
+    );
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
 });
 
 test('nothing of a row the import does not hold is written, only reported', async () => {

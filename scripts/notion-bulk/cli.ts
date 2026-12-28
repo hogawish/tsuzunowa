@@ -172,7 +172,13 @@ const configSchema = z
     rows: z.string().refine(isAbsolute).optional(),
     // A folder with one file for each database: the relations, formulas and
     // rollups read from Notion for an export that has no columns for them.
-    values: z.string().refine(isAbsolute).optional(),
+    // Several folders are read in order, for tables that were read again.
+    values: z
+      .union([
+        z.string().refine(isAbsolute),
+        z.array(z.string().refine(isAbsolute)).min(1),
+      ])
+      .optional(),
     // A title is weak evidence; the run says whether this archive needs it.
     pairRowsByTitle: z.boolean().default(false),
     // The clock to read a time of day on. Notion writes a time with no zone
@@ -999,7 +1005,7 @@ async function main() {
         ? rowsFileSchema.parse(JSON.parse(await readFile(config.rows, 'utf8')))
         : undefined;
       const values = config.values
-        ? await readNotionValues(config.values)
+        ? await readNotionValues([config.values].flat())
         : undefined;
       assert(archiveSource || archiveSources, 'Missing ZIP fingerprint.');
       let firstPlanMs = 0;
