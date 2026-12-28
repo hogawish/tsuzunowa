@@ -46,6 +46,9 @@ vi.mock('@tanstack/react-db', () => ({
 vi.mock('@colanode/ui/hooks/use-live-query', () => ({
   useLiveQuery: () => ({ data: { content: fixture.content } }),
 }));
+vi.mock('@colanode/ui/hooks/use-files-ahead', () => ({
+  useFilesAhead: () => 'here',
+}));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ userId: 'viewerus', collections: { nodes: {} } }),
 }));

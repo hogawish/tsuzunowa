@@ -7,6 +7,7 @@ import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
 import { NodeContext, NodeContextValue } from '@colanode/ui/contexts/node';
 import { useChatEnabled } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
 import { useNodeAhead } from '@colanode/ui/hooks/use-node-ahead';
 import { useRootsSyncing } from '@colanode/ui/hooks/use-roots-syncing';
 
@@ -52,6 +53,16 @@ type NodeProviderProps = {
   readError?: ReactNode;
 };
 
+/** A node that is not here can still be on its way, or be asked for. */
+const useMissingNode = (userId: string, nodeId: string) => {
+  const syncing = useRootsSyncing(userId);
+  useNodeAhead(userId, nodeId, syncing);
+  const isFile = getIdType(nodeId) === IdType.File;
+  const file = useFilesAhead(userId, 'id', nodeId, isFile);
+  if (isFile && file === 'offline') return 'offline';
+  return syncing || (isFile && file !== 'none') ? 'coming' : 'gone';
+};
+
 // Subscribe only for missing embeds. A resolved permission denial goes
 // straight to the fallback, even while another root is still syncing.
 const MissingEmbed = ({
@@ -64,11 +75,7 @@ const MissingEmbed = ({
   nodeId: string;
   loading: ReactNode;
   fallback: ReactNode;
-}) => {
-  const syncing = useRootsSyncing(userId);
-  useNodeAhead(userId, nodeId, syncing);
-  return syncing ? loading : fallback;
-};
+}) => (useMissingNode(userId, nodeId) === 'coming' ? loading : fallback);
 
 const MissingNodeStatus = ({
   userId,
@@ -78,13 +85,19 @@ const MissingNodeStatus = ({
   nodeId: string;
 }) => {
   const syncing = useRootsSyncing(userId);
-  useNodeAhead(userId, nodeId, syncing);
+  const missing = useMissingNode(userId, nodeId);
   return (
     <div className="p-6">
-      {syncing ? (
+      {missing !== 'gone' ? (
         <SyncIndicator
           kind="loading"
-          message="This content is not on this device. Workspace sync is pending."
+          message={
+            syncing
+              ? 'This content is not on this device. Workspace sync is pending.'
+              : missing === 'offline'
+                ? 'This file is not on this device yet. It will open once you are connected.'
+                : 'Loading file…'
+          }
         />
       ) : (
         <p role="status" className="text-sm text-muted-foreground">

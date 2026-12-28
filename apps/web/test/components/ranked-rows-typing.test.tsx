@@ -187,6 +187,26 @@ describe.each([
     expect(noteOf(saved.get('b'))).toBe('first part ABCDEFGH');
     expect(noteOf(saved.get('c'))).toBe('changed');
   });
+
+  it('keeps what someone else changes in another column of the row', async () => {
+    const { arrive, saved } = await show(searched);
+    const box = boxOf('Shot two', 'note');
+    await type(box, ' ABCD', (typed) => {
+      if (typed === 3)
+        act(() => {
+          const now = row('b', 'Shot two', 'draft', 'first part');
+          now.fields.tel = { type: 'string', value: 'theirs' };
+          arrive('b', now);
+        });
+    });
+    expect(box.value).toBe('first part ABCD');
+    await pause(800);
+    expect(noteOf(saved.get('b'))).toBe('first part ABCD');
+    expect(saved.get('b')).toMatchObject({
+      fields: { tel: { value: 'theirs' } },
+    });
+    expect(boxOf('Shot two', 'tel').value).toBe('theirs');
+  });
 });
 
 const names = () =>

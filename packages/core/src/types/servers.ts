@@ -109,6 +109,8 @@ export const serverConfigSchema = z.object({
   cachedNodeAccess: z.boolean().optional(),
   /** The server can hand back a node's merged state on request. */
   nodeStates: z.boolean().optional(),
+  /** A first sync can leave out files, and hand them over on request. */
+  filesOnOpen: z.boolean().optional(),
 });
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;

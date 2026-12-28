@@ -27,6 +27,8 @@ export type ServerAttributes = {
   chatEnabled?: boolean;
   /** The server can hand back a node's merged state on request. */
   nodeStates?: boolean;
+  /** A first sync can leave out files, and hand them over on request. */
+  filesOnOpen?: boolean;
 };
 
 export type ServerState = {

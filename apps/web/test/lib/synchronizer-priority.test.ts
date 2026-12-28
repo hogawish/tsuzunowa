@@ -8,6 +8,7 @@ import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspac
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { MetadataService } from '@colanode/client/services/metadata-service';
+import { FileAheadService } from '@colanode/client/services/workspaces/file-ahead-service';
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -345,6 +346,95 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
       expect(await initial('pending')).toBe('false')
     );
     expect(await read('member.other')).toBe('false');
+  } finally {
+    service.destroy();
+    await database.destroy();
+  }
+});
+
+it('leaves files out only of spaces that begin here, with a position of their own', async () => {
+  const { database, send, workspace } = build();
+  const migration = await new Migrator({
+    db: database,
+    provider: { getMigrations: async () => workspaceDatabaseMigrations },
+  }).migrateToLatest();
+  expect(migration.error).toBeUndefined();
+  const active = new Set(['fresh', 'begun', 'lost']);
+  const noop = async () => {};
+  const metadata = { get: noop, set: noop, delete: noop };
+  const get = vi.fn(() => ({
+    json: async () => {
+      // Access to one of the spaces ends while the position is asked for.
+      active.delete('lost');
+      return { revision: '70' };
+    },
+  }));
+  Object.assign(workspace.account, {
+    client: { get },
+    server: { server: { attributes: { filesOnOpen: true } } },
+  });
+  Object.assign(workspace.account.app, {
+    metadata,
+    database,
+    meta: { type: 'web' },
+  });
+  Object.assign(workspace, {
+    users: { syncServerUser: noop, lacksContactDetails: async () => false },
+    collaborations: {
+      syncServerCollaboration: noop,
+      getActiveCollaborations: () =>
+        [...active].map((node_id) => ({ node_id })),
+      getCollaboration: (id: string) =>
+        active.has(id) ? { node_id: id } : undefined,
+    },
+    nodes: {
+      syncServerNodeUpdate: noop,
+      syncServerNodeDelete: noop,
+      restoreMissedDeletions: noop,
+    },
+    nodeInteractions: { syncServerNodeInteraction: noop },
+    nodeReactions: { syncServerNodeReaction: noop },
+    documents: { syncServerDocumentUpdate: noop },
+    fileAhead: new FileAheadService(workspace),
+  });
+  const setCursor = (key: string, value: string) =>
+    database
+      .insertInto('cursors')
+      .values({ key, value, created_at: new Date().toISOString() })
+      .execute();
+  await setCursor('begun.node.updates', '42');
+  await setCursor('fresh.files.node.updates', '30');
+  const service = new SyncService(workspace);
+  const start = (rootId: string) =>
+    (
+      service as unknown as {
+        initRootSynchronizers: (rootId: string) => Promise<void>;
+      }
+    ).initRootSynchronizers(rootId);
+  try {
+    // Asked for twice at once, as a start and an event can do.
+    await Promise.all([
+      start('lost'),
+      start('fresh'),
+      start('fresh'),
+      start('begun'),
+    ]);
+    const asked = send.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.input.type === 'node.updates')
+      .map(({ input, cursor }) => ({ input, cursor }));
+    expect(asked).toHaveLength(2);
+    expect(asked).toContainEqual({
+      input: { type: 'node.updates', rootId: 'fresh', filesAfter: '70' },
+      cursor: '30',
+    });
+    expect(asked).toContainEqual({
+      input: { type: 'node.updates', rootId: 'begun' },
+      cursor: '42',
+    });
+    expect(service.leavesOutFiles('fresh')).toBe(true);
+    expect(service.leavesOutFiles('begun')).toBe(false);
+    expect(service.leavesOutAnyFiles()).toBe(true);
   } finally {
     service.destroy();
     await database.destroy();

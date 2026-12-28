@@ -16,6 +16,7 @@ import {
 import { Input } from '@colanode/ui/components/ui/input';
 import { Textarea } from '@colanode/ui/components/ui/textarea';
 import { useIsMobile } from '@colanode/ui/hooks/use-is-mobile';
+import { editedValues } from '@colanode/ui/lib/forms';
 import { cn } from '@colanode/ui/lib/utils';
 
 const formSchema = z.object({
@@ -36,7 +37,8 @@ const defaultValues: SpaceFormValues = {
 
 interface SpaceFormProps {
   values?: SpaceFormValues;
-  onSubmit: (values: SpaceFormValues) => void;
+  /** `edited` has only what was changed in the form. */
+  onSubmit: (values: SpaceFormValues, edited: Partial<SpaceFormValues>) => void;
   onCancel?: () => void;
   submitText: string;
   readOnly?: boolean;
@@ -61,7 +63,10 @@ export const SpaceForm = ({
       onSubmit: formSchema,
     },
     onSubmit: async ({ value }) => {
-      if (!readOnly) onSubmit(value);
+      if (readOnly) return;
+      onSubmit(value, editedValues(form, value));
+      // The settings stay open. From here on they follow the Space again.
+      if (values) form.reset(value);
     },
   });
 

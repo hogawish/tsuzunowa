@@ -7,6 +7,7 @@ import { AvatarPopover } from '@colanode/ui/components/avatars/avatar-popover';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Field, FieldError } from '@colanode/ui/components/ui/field';
 import { Input } from '@colanode/ui/components/ui/input';
+import { editedValues } from '@colanode/ui/lib/forms';
 
 const formSchema = z.object({
   name: z.string().min(3, 'Name must be at least 3 characters long.'),
@@ -20,7 +21,11 @@ interface DatabaseFormProps {
   values: z.infer<typeof formSchema>;
   submitText: string;
   onCancel: () => void;
-  onSubmit: (values: DatabaseFormValues) => void;
+  /** `edited` has only what was changed in the form. */
+  onSubmit: (
+    values: DatabaseFormValues,
+    edited: Partial<DatabaseFormValues>
+  ) => void;
   readOnly?: boolean;
 }
 
@@ -40,7 +45,7 @@ export const DatabaseForm = ({
       onSubmit: formSchema,
     },
     onSubmit: async ({ value }) => {
-      onSubmit(value);
+      onSubmit(value, editedValues(form, value));
     },
   });
 
