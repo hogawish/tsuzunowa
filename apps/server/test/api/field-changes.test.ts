@@ -296,7 +296,7 @@ const setUp = async (options?: {
 
 it('says what a change would do and leaves everything as it was', async () => {
   const t = await setUp({
-    rows: ['12', '1,234', null, '7'],
+    rows: ['12', '1234 yen', null, '7'],
     views: [
       {
         name: 'Cheap',
@@ -324,7 +324,7 @@ it('says what a change would do and leaves everything as it was', async () => {
     empty: 1,
     converted: 2,
     unconverted: 1,
-    samples: [{ name: 'Row 2', text: '1,234' }],
+    samples: [{ name: 'Row 2', text: '1234 yen' }],
     options: { added: 0, total: 0, max: 500 },
     views: [{ id: t.viewIds[0], name: 'Cheap', lost: ['filter'] }],
     rollups: [],
@@ -335,7 +335,7 @@ it('says what a change would do and leaves everything as it was', async () => {
 
 it('changes the column, its views and every row, and changes them back', async () => {
   const t = await setUp({
-    rows: ['12', '1,234', null, '7.0'],
+    rows: ['12', '1234 yen', null, '7.0'],
     views: [
       {
         fields: { FIELD: { id: 'FIELD', width: 90 } },
@@ -365,7 +365,7 @@ it('changes the column, its views and every row, and changes them back', async (
     total: 4,
     unconverted: 1,
   });
-  expect(await t.cells()).toEqual(['12', '(1,234)', null, '7']);
+  expect(await t.cells()).toEqual(['12', '(1234 yen)', null, '7']);
   const field = await t.currentField();
   expect(field).toMatchObject({ type: 'number', name: 'Price', index: 'a0' });
   const view = await t.read<DatabaseViewAttributes>(t.viewIds[0]!);
@@ -376,7 +376,7 @@ it('changes the column, its views and every row, and changes them back', async (
 
   await t.change('text', field.id);
   await runJobs();
-  expect(await t.cells()).toEqual(['12', '1,234', null, '7.0']);
+  expect(await t.cells()).toEqual(['12', '1234 yen', null, '7.0']);
   expect((await t.currentField()).id).toBe(t.field.id);
   expect(await t.read(t.viewIds[0]!)).toEqual(before.view);
   const { fields: _, ...database_ } = before.database as DatabaseAttributes;

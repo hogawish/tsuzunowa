@@ -3,6 +3,7 @@ import { ChevronDown, Trash2 } from 'lucide-react';
 import {
   DateFieldAttributes,
   DatabaseViewFieldFilterAttributes,
+  notConvertedOperator,
 } from '@colanode/core';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { Button } from '@colanode/ui/components/ui/button';
@@ -20,7 +21,10 @@ import {
 } from '@colanode/ui/components/ui/popover';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useViewFilter } from '@colanode/ui/hooks/use-view-filter';
-import { dateFieldFilterOperators } from '@colanode/ui/lib/databases';
+import {
+  dateFieldFilterOperators,
+  withNotConverted,
+} from '@colanode/ui/lib/databases';
 
 interface ViewDateFieldFilterProps {
   field: DateFieldAttributes;
@@ -28,7 +32,11 @@ interface ViewDateFieldFilterProps {
 }
 
 const isOperatorWithoutValue = (operator: string) => {
-  return operator === 'is_empty' || operator === 'is_not_empty';
+  return (
+    operator === 'is_empty' ||
+    operator === 'is_not_empty' ||
+    operator === notConvertedOperator
+  );
 };
 
 export const ViewDateFieldFilter = ({
@@ -41,10 +49,10 @@ export const ViewDateFieldFilter = ({
     filterId: filter.id,
   });
 
+  const operators = withNotConverted(dateFieldFilterOperators, field);
   const operator =
-    dateFieldFilterOperators.find(
-      (operator) => operator.value === filter.operator
-    ) ?? dateFieldFilterOperators[0];
+    operators.find((operator) => operator.value === filter.operator) ??
+    operators[0];
 
   if (!operator) {
     return null;
@@ -90,7 +98,7 @@ export const ViewDateFieldFilter = ({
               </div>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              {dateFieldFilterOperators.map((operator) => (
+              {operators.map((operator) => (
                 <DropdownMenuItem
                   key={operator.value}
                   onSelect={() => {

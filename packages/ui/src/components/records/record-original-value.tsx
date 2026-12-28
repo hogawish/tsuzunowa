@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { CircleAlert, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import {
@@ -13,7 +13,8 @@ import { cn } from '@colanode/ui/lib/utils';
 
 /**
  * A cell with a value from before the type of its column was changed, which
- * the new type cannot hold. The text gives way as soon as someone starts to
+ * the new type cannot hold. A sign and a dashed line, not only the colour, tell
+ * it from a real value or option. The text gives way as soon as someone starts to
  * enter a new value in `children`.
  */
 export const RecordOriginalValue = ({
@@ -33,6 +34,9 @@ export const RecordOriginalValue = ({
   const workspace = useWorkspace();
   const canEdit = record.canEdit && !readOnly;
   const isCheckbox = field.type === 'boolean';
+  const hidden =
+    !isCheckbox && canEdit && 'group-focus-within/original:invisible';
+  const explanation = `Not converted to ${fieldTypeName(field.type)}. This is the original value.`;
 
   const remove = () => {
     workspace.collections.nodes.update(record.id, (draft) => {
@@ -46,19 +50,28 @@ export const RecordOriginalValue = ({
   return (
     <div
       className="group/original relative flex h-full w-full min-w-0 flex-row items-center gap-1"
-      title={`${original}\n\nThis is the original value, from before the column became ${fieldTypeName(field.type)}.`}
+      title={`${original}\n\n${explanation}`}
     >
       {canEdit && (
         <div className={isCheckbox ? 'shrink-0' : 'absolute inset-0'}>
           {children}
         </div>
       )}
+      <CircleAlert
+        role="img"
+        aria-label={explanation}
+        className={cn(
+          'pointer-events-none size-3.5 shrink-0 text-muted-foreground',
+          wrap && 'mt-1.5 self-start',
+          hidden
+        )}
+      />
       <span
         data-original-value
         className={cn(
-          'pointer-events-none min-w-0 flex-1 text-sm leading-6 text-muted-foreground italic',
+          'pointer-events-none min-w-0 flex-1 pr-0.5 text-sm leading-6 text-muted-foreground italic underline decoration-dashed underline-offset-4',
           wrap ? 'break-words whitespace-pre-wrap' : 'truncate',
-          !isCheckbox && canEdit && 'group-focus-within/original:invisible'
+          hidden
         )}
       >
         {original}

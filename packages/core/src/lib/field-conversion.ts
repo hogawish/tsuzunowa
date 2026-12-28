@@ -6,8 +6,8 @@
 // during the change still has somewhere to put what it wrote.
 import {
   readCheckboxText,
-  readDateText,
-  readNumberText,
+  readGroupedNumberText,
+  readSlashedDateText,
 } from '@colanode/core/lib/cell-text';
 import { generateId, IdType } from '@colanode/core/lib/id';
 import { generateFractionalIndex } from '@colanode/core/lib/nodes';
@@ -179,14 +179,14 @@ const convertValue = (
           ? Number(value.value)
           : from.type === 'date'
             ? undefined
-            : readNumberText(trimmed);
+            : readGroupedNumberText(trimmed);
       return number === undefined
         ? unconverted
         : converted({ type: 'number', value: number });
     }
     case 'date': {
       if (from.type === 'date') return converted(value);
-      const date = readDateText(trimmed, zone);
+      const date = readSlashedDateText(trimmed, zone);
       return date ? converted({ type: 'string', value: date }) : unconverted;
     }
     case 'boolean': {
@@ -212,7 +212,7 @@ const convertValue = (
         : (many ? optionNames(from.type, text) : [text])
             .map(optionKey)
             .filter(Boolean);
-      if (!names.length) return empty;
+      if (!names.length) return unconverted;
       if (!many && names.length > 1) return unconverted;
       if (
         !picked &&
@@ -280,13 +280,9 @@ const walk = (values: FieldValues, chain: readonly FieldVersion[]) => {
       own,
       expected.status === 'converted' ? expected.value : undefined
     );
-    // Nothing here and a value that would have converted means that somebody
-    // cleared the cell. A value that does not convert is still to be shown.
-    shown = own
-      ? { field, value: own }
-      : expected.status === 'unconverted'
-        ? before
-        : null;
+    // Emptying a cell takes the earlier values away as well, so one that is
+    // still there without a newer one was not converted, or not yet.
+    shown = own ? { field, value: own } : before;
     return { untouched, shown };
   });
 };
@@ -304,8 +300,7 @@ export type FieldCell = {
 /**
  * Reads a cell, with the original text when its type was changed. A device can
  * see the new column before the converted value of a row has reached it, so an
- * earlier value is shown even if this type could hold it. Emptying a cell takes
- * the earlier values away too, see `clearCell`.
+ * earlier value is shown even if this type could hold it.
  */
 export const readFieldCell = (
   values: FieldValues,
@@ -313,36 +308,49 @@ export const readFieldCell = (
 ): FieldCell => {
   const value = values[field.id];
   const text = isConvertibleField(field) ? fieldValueText(field, value) : null;
-  if (value || !isConvertibleField(field) || !field.previous?.length)
-    return { value, text, original: null };
-  const chain = chainOf(field);
-  let { shown } = walk(values, chain).at(-1)!;
-  const last = shown ? undefined : chain.findLast(({ id }) => values[id]);
-  if (last) {
-    const value = values[last.id]!;
-    const { status } = convertValue(last, value, field, readOptions(field));
-    if (status !== 'empty') shown = { field: last, value };
-  }
+  const original = value ? null : lastEarlier(values, field);
   return {
     value,
     text,
-    original: shown ? fieldValueText(shown.field, shown.value) : null,
+    original: original && fieldValueText(original.field, original.value),
   };
+};
+
+/** The newest value a row has from before the column's last change of type. */
+const lastEarlier = (values: FieldValues, field: FieldAttributes): Shown => {
+  const version = previousOf(field).findLast(({ id }) => values[id]);
+  return version ? { field: version, value: values[version.id]! } : null;
+};
+
+/** Whether a row has an earlier value that this type cannot hold. */
+const holdsOriginal = (values: FieldValues, field: FieldAttributes) => {
+  const earlier = lastEarlier(values, field);
+  return (
+    !!earlier &&
+    isConvertibleField(field) &&
+    convertValue(earlier.field, earlier.value, field, readOptions(field))
+      .status === 'unconverted'
+  );
 };
 
 /** The IDs a column's earlier values are under. */
 export const previousFieldIds = (field: FieldAttributes) =>
   previousOf(field).map(({ id }) => id);
 
-/** Empties a cell, with what it held under earlier types. */
+/**
+ * Empties a cell, with what it held under earlier types. An original that
+ * could not be converted is only uncovered when a value was entered over it,
+ * so that it is never lost by the way. Emptying the cell again removes it.
+ */
 export const clearCell = (
   values: Record<string, FieldValue>,
   id: string,
   field: FieldAttributes | undefined
 ) => {
+  const covered = !!values[id];
   delete values[id];
-  if (field)
-    for (const earlier of previousFieldIds(field)) delete values[earlier];
+  if (!field || (covered && holdsOriginal(values, field))) return;
+  for (const earlier of previousFieldIds(field)) delete values[earlier];
 };
 
 /**
@@ -426,6 +434,7 @@ export const carryLateValues = (
     if (!isConvertibleField(field) || !field.previous?.length) continue;
     if (before[field.id] && !after[field.id]) {
       // Emptied by a version that does not know about the earlier values.
+      if (holdsOriginal(after, field)) continue;
       for (const { id } of field.previous) if (after[id]) changes[id] = null;
       continue;
     }

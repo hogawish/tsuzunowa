@@ -19,7 +19,7 @@ const render = (fields: Record<string, FieldValue>) =>
 it('shows what the column could not convert, as text only', () => {
   const html = render({ price: { type: 'text', value: '<b>5</b>' } });
   expect(html).toEqual({
-    html: '<span class="missing">&lt;b&gt;5&lt;/b&gt;</span>',
+    html: '<span class="original" title="Not converted when the type of this column was changed">&lt;b&gt;5&lt;/b&gt;</span>',
   });
   expect(
     render({

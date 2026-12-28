@@ -29,7 +29,9 @@ import {
   DatabaseViewSortAttributes,
   FieldAttributes,
   SpecialId,
+  isConvertibleField,
   isStringArray,
+  notConvertedOperator,
 } from '@colanode/core';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
@@ -454,6 +456,9 @@ const buildFieldFilterExpression = (
     return null;
   }
 
+  if (filter.operator === notConvertedOperator)
+    return buildNotConvertedExpression(record, field);
+
   switch (field.type) {
     case 'boolean':
       return buildBooleanFilterExpression(filter, record, field.id);
@@ -511,6 +516,27 @@ const buildFieldFilterExpression = (
     default:
       return null;
   }
+};
+
+/** Rows with a value from before the column's type was changed, and no other. */
+const buildNotConvertedExpression = (
+  record: RecordRef,
+  field: FieldAttributes
+) => {
+  const earlier = isConvertibleField(field) ? (field.previous ?? []) : [];
+  const held = combineWithOr(
+    earlier.map(({ id, type }) => {
+      if (type === 'multi_select')
+        return buildArrayIsNotEmpty(
+          getFieldValue<ArrayValueExpression>(record, id)
+        );
+      const value = getFieldValue(record, id);
+      return type === 'number' || type === 'boolean'
+        ? isValuePresent(value)
+        : and(isValuePresent(value), not(eq(value as string, '')));
+    })
+  );
+  return held && and(isValueMissing(getFieldValue(record, field.id)), held);
 };
 
 const buildBooleanFilterExpression = (

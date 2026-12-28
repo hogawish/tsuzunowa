@@ -46,6 +46,9 @@ describe('record bulk field editing', () => {
         type: 'select',
         name: 'Status',
         index: 'a0',
+        options: {
+          a: { id: 'a', name: 'Human note', color: 'red', index: 'a0' },
+        },
         previous: [{ id: 'note', type: 'text' }],
       }
     );

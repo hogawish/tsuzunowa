@@ -14,6 +14,9 @@ import type {
   FieldType,
 } from '@colanode/core/registry/nodes/field';
 
+/** The filter for rows whose original could not be converted. */
+export const notConvertedOperator = 'is_not_converted';
+
 type Column = Pick<ConvertibleField, 'id' | 'type'>;
 export type ViewLoss = 'filter' | 'group' | 'calendar' | 'timeline';
 
@@ -40,6 +43,7 @@ const adaptFilter = (
     filter.operator === 'is_empty' || filter.operator === 'is_not_empty';
   const carried =
     from.type === to.type ||
+    filter.operator === notConvertedOperator ||
     (emptiness
       ? to.type !== 'boolean'
       : (isText(from.type) && isText(to.type)) ||

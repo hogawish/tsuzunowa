@@ -109,3 +109,22 @@ export const readCheckboxText = (value: string) =>
     : /^(false|no)$/i.test(value)
       ? false
       : undefined;
+
+/** The same, for a number written with a comma before every three digits. */
+export const readGroupedNumberText = (value: string) =>
+  readNumberText(
+    /^[+-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/.test(value)
+      ? value.replaceAll(',', '')
+      : value
+  );
+
+/** The same as readDateText, for a day written as 2026/1/5 as well. */
+export const readSlashedDateText = (value: string, zone?: string) => {
+  const day = value.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+  return readDateText(
+    day
+      ? `${day[1]}-${day[2]!.padStart(2, '0')}-${day[3]!.padStart(2, '0')}`
+      : value,
+    zone
+  );
+};

@@ -84,17 +84,24 @@ const convertText = (type: ConvertibleFieldType, values: string[]) => {
 };
 
 describe('what each type reads', () => {
-  it('reads numbers as the import does and keeps the rest', () => {
+  it('reads a number nobody can take for another, and keeps the rest', () => {
     expect(
       convertText('number', [' 12 ', '-1.5', '1e3', '1,234', '100 yen', ' '])
-    ).toEqual(['12', '-1.5', '1000', '(1,234)', '(100 yen)', null]);
+    ).toEqual(['12', '-1.5', '1000', '1234', '(100 yen)', null]);
+    expect(
+      convertText('number', ['-1,234,567.5', '12,34', '1234,567', '0,123'])
+    ).toEqual(['-1234567.5', '(12,34)', '(1234,567)', '(0,123)']);
   });
 
-  it('reads dates as the import does', () => {
+  it('reads a day whose year comes first, and keeps the rest', () => {
     expect(
       convertText('date', [
         '2026-01-05',
         'January 5, 2026',
+        '2026/1/5',
+        '2026/01/05',
+        '1/5/2026',
+        '2026/2/30',
         '2026-02-30',
         '2026-01-05 → 2026-01-07',
         'soon',
@@ -102,6 +109,10 @@ describe('what each type reads', () => {
     ).toEqual([
       '2026-01-05',
       '2026-01-05',
+      '2026-01-05',
+      '2026-01-05',
+      '(1/5/2026)',
+      '(2026/2/30)',
       '(2026-02-30)',
       '(2026-01-05 → 2026-01-07)',
       '(soon)',
@@ -160,7 +171,7 @@ describe('what each type reads', () => {
     expect(convertText('multi_select', ['a, b,a', 'b\u3001c', ','])).toEqual([
       'a, b',
       'b, c',
-      null,
+      '(,)',
     ]);
   });
 
@@ -235,7 +246,7 @@ describe('going back', () => {
     }));
     const { rows: next, field } = change(rows, column('text'), 'number');
     next[0]![field.id] = number(9);
-    delete next[2]![field.id];
+    clearCell(next[2]!, field.id, field);
     next.push({ [field.id]: number(8) } as never);
     const back = change(next, field, 'text');
     expect(back.rows.map((row) => row.old)).toEqual([
@@ -309,6 +320,27 @@ describe('writes that arrive under the old column', () => {
     const emptied = { ...row };
     clearCell(emptied, field.id, field);
     expect(emptied).toEqual({});
+  });
+
+  it('uncovers an original that was written over, and removes it next', () => {
+    const { rows, field } = change(
+      [{ old: text('about 90') }],
+      column('text'),
+      'number'
+    );
+    const row = { ...rows[0]!, [field.id]: number(90) };
+    expect(readFieldCell(row, field)).toMatchObject({
+      text: '90',
+      original: null,
+    });
+    // The server does the same for a version that only takes the 90 away.
+    expect(
+      carryLateValues(row, { old: row.old! }, { [field.id]: field })
+    ).toEqual({});
+    clearCell(row, field.id, field);
+    expect(readFieldCell(row, field).original).toBe('about 90');
+    clearCell(row, field.id, field);
+    expect(row).toEqual({});
   });
 
   it('leaves a newer value under the new type alone', () => {

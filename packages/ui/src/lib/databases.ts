@@ -8,6 +8,8 @@ import {
   generateId,
   IdType,
   isStringArray,
+  notConvertedOperator,
+  previousFieldIds,
   MultiSelectFieldAttributes,
   SelectFieldAttributes,
   DatabaseViewFieldAttributes,
@@ -670,6 +672,15 @@ export const getFieldFilterOperators = (
       return [];
   }
 };
+
+/** Adds the filter that only a column whose type was changed can use. */
+export const withNotConverted = (
+  operators: FieldFilterOperator[],
+  field: FieldAttributes
+): FieldFilterOperator[] =>
+  previousFieldIds(field).length
+    ? [...operators, { label: 'Is Not Converted', value: notConvertedOperator }]
+    : operators;
 
 const filtersByList = (type: FieldType) =>
   getFieldFilterOperators(type).some(({ value }) => value === 'is_in');

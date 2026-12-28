@@ -19,7 +19,10 @@ import {
 } from '@colanode/ui/components/ui/popover';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useViewFilter } from '@colanode/ui/hooks/use-view-filter';
-import { booleanFieldFilterOperators } from '@colanode/ui/lib/databases';
+import {
+  booleanFieldFilterOperators,
+  withNotConverted,
+} from '@colanode/ui/lib/databases';
 
 interface ViewBooleanFieldFilterProps {
   field: BooleanFieldAttributes;
@@ -36,10 +39,10 @@ export const ViewBooleanFieldFilter = ({
     filterId: filter.id,
   });
 
+  const operators = withNotConverted(booleanFieldFilterOperators, field);
   const operator =
-    booleanFieldFilterOperators.find(
-      (operator) => operator.value === filter.operator
-    ) ?? booleanFieldFilterOperators[0];
+    operators.find((operator) => operator.value === filter.operator) ??
+    operators[0];
 
   if (!operator) {
     return null;
@@ -80,7 +83,7 @@ export const ViewBooleanFieldFilter = ({
               </div>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              {booleanFieldFilterOperators.map((operator) => (
+              {operators.map((operator) => (
                 <DropdownMenuItem
                   key={operator.value}
                   onSelect={() => {
