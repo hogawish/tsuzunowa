@@ -10,6 +10,7 @@ import { FileContainer } from '@colanode/ui/components/files/file-container';
 import { FolderContainer } from '@colanode/ui/components/folders/folder-container';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { MessageContainer } from '@colanode/ui/components/messages/message-container';
+import { ArchivedNotice } from '@colanode/ui/components/nodes/archived-notice';
 import { NodeBreadcrumb } from '@colanode/ui/components/nodes/node-breadcrumb';
 import { NodeProvider } from '@colanode/ui/components/nodes/node-provider';
 import { NodeSettings } from '@colanode/ui/components/nodes/node-settings';
@@ -64,6 +65,7 @@ const NodeContent = ({ type, onFullscreen }: NodeContentProps) => {
             !data.node.publicationId &&
             (hasNodeRole(data.role, 'editor') ||
               (data.node.type === 'record' &&
+                !data.archived &&
                 data.node.createdBy === userId)) && (
               <DocumentHistoryDialog key={id} nodeId={id} />
             )}
@@ -84,6 +86,7 @@ const NodeContent = ({ type, onFullscreen }: NodeContentProps) => {
           Published version · read-only
         </p>
       )}
+      {data.archived && <ArchivedNotice data={data} archived={data.archived} />}
       {data.node.type === 'space' && (
         <SpaceContainer space={data.node} role={data.role} />
       )}

@@ -23,6 +23,8 @@ registerRoute(
     url.origin === self.location.origin &&
     request.mode === 'navigate' &&
     !url.pathname.split('/').includes('shared') &&
+    // An export can be many gigabytes and must never end up in the cache.
+    !url.pathname.split('/').includes('static-sites') &&
     !/^\/(?:client|api)(?:\/|$)/.test(url.pathname),
   new NetworkFirst({
     cacheName: 'colanode-pages-v2',

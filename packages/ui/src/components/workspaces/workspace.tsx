@@ -3,6 +3,7 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 import { WorkspaceKind, WorkspaceRole } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { ReauthenticateAccount } from '@colanode/ui/components/auth/reauthenticate-account';
+import { ArchivesProvider } from '@colanode/ui/components/nodes/archives-provider';
 import { ServerNotice } from '@colanode/ui/components/servers/server-notice';
 import { ServerProvider } from '@colanode/ui/components/servers/server-provider';
 import {
@@ -146,12 +147,14 @@ const SignedInWorkspace = ({
       >
         <WorkspaceLocationTracker />
         <PageLinkPreferenceProvider>
-          <div className="flex h-full w-full flex-col">
-            <div className="min-h-0 flex-1">
-              <WorkspaceLayout />
+          <ArchivesProvider userId={userId}>
+            <div className="flex h-full w-full flex-col">
+              <div className="min-h-0 flex-1">
+                <WorkspaceLayout />
+              </div>
+              <ServerNotice domain={server} />
             </div>
-            <ServerNotice domain={server} />
-          </div>
+          </ArchivesProvider>
         </PageLinkPreferenceProvider>
       </WorkspaceContext.Provider>
     </ServerProvider>

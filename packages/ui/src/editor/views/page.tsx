@@ -6,9 +6,12 @@ import { NodeViewWrapper } from '@tiptap/react';
 import { LocalPageNode } from '@colanode/client/types';
 import { PageLinkContent } from '@colanode/ui/components/pages/page-link-content';
 import { Link } from '@colanode/ui/components/ui/link';
+import { useArchives } from '@colanode/ui/contexts/archives';
 import { usePageLinkPreference } from '@colanode/ui/contexts/page-link-preference';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { dragBlockByLink } from '@colanode/ui/editor/drag-block';
+import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
+import { useIsArchived } from '@colanode/ui/hooks/use-is-archived';
 
 export const PageNodeView = ({ node, editor, getPos }: NodeViewProps) => {
   const workspace = useWorkspace();
@@ -28,6 +31,16 @@ export const PageNodeView = ({ node, editor, getPos }: NodeViewProps) => {
         .findOne(),
     [workspace.userId, id]
   );
+
+  const archives = useArchives();
+  useFilesAhead(
+    workspace.userId,
+    'node',
+    id,
+    archives.size > 0 && !pageGetQuery.isLoading && !pageGetQuery.data
+  );
+
+  const isArchived = useIsArchived(pageGetQuery.data?.id);
 
   if (
     pageGetQuery.isLoading ||
@@ -55,7 +68,11 @@ export const PageNodeView = ({ node, editor, getPos }: NodeViewProps) => {
         target={openInNewTab ? '_blank' : undefined}
         rel={openInNewTab ? 'noopener noreferrer' : undefined}
       >
-        <PageLinkContent id={id} name={name} avatar={avatar} />
+        <PageLinkContent
+          id={id}
+          name={isArchived ? `${name} (archived)` : name}
+          avatar={avatar}
+        />
       </Link>
     </NodeViewWrapper>
   );

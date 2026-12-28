@@ -6,6 +6,7 @@ import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { useSidebarSpace } from '@colanode/ui/components/layouts/sidebars/use-sidebar-space';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Link } from '@colanode/ui/components/ui/link';
+import { useArchives } from '@colanode/ui/contexts/archives';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { folderItemTypes, sortSpaceChildren } from '@colanode/ui/lib/spaces';
 
@@ -14,6 +15,7 @@ const ITEMS_PER_PAGE = 100;
 /** The pages, databases and folders right in a folder, in the sidebar's order. */
 export const FolderItems = ({ folder }: { folder: LocalFolderNode }) => {
   const { userId, collections } = useWorkspace();
+  const archives = useArchives();
   const space = useSidebarSpace(folder.rootId);
   const [shown, setShown] = useState(ITEMS_PER_PAGE);
   const query = useLiveQuery(
@@ -25,10 +27,10 @@ export const FolderItems = ({ folder }: { folder: LocalFolderNode }) => {
         .orderBy(({ nodes }) => nodes.id, 'asc'),
     [userId, folder.id]
   );
-  const items = useMemo(
-    () => (space ? sortSpaceChildren(space, query.data) : query.data),
-    [space, query.data]
-  );
+  const items = useMemo(() => {
+    const present = query.data.filter((item) => !archives.has(item.id));
+    return space ? sortSpaceChildren(space, present) : present;
+  }, [space, query.data, archives]);
   if (items.length === 0) return null;
 
   return (

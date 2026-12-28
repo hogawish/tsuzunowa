@@ -2,13 +2,20 @@ import {
   createCollection,
   localOnlyCollectionOptions,
 } from '@tanstack/react-db';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { expect, it, vi } from 'vitest';
 
 import type { LocalFolderNode, LocalNode } from '@colanode/client/types';
 import { FolderAddMenu } from '@colanode/ui/components/folders/folder-add-menu';
 import { FolderItems } from '@colanode/ui/components/folders/folder-items';
+import { ArchivesContext } from '@colanode/ui/contexts/archives';
 
 const fixture = vi.hoisted(() => ({ nodes: null as unknown }));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
@@ -86,6 +93,28 @@ it('shows a hundred at a time', async () => {
   fireEvent.click(screen.getByText('Show more (50)'));
   expect(names()).toHaveLength(250);
   expect(screen.queryByText(/Show more/)).toBeNull();
+});
+
+it('leaves out what is archived until it is restored', async () => {
+  const list = (archived: string[]) => (
+    <ArchivesContext.Provider
+      value={
+        new Map(archived.map((id) => [id, { rootId: 'space', at: '', by: '' }]))
+      }
+    >
+      <FolderItems folder={folder} />
+    </ArchivesContext.Provider>
+  );
+  show([
+    { id: 'a', type: 'page', name: 'Alpha' },
+    { id: 'c', type: 'folder', name: 'Plans' },
+  ]);
+  cleanup();
+  const { rerender } = render(list(['c']));
+  await screen.findByText('Alpha');
+  expect(names()).toEqual(['Alpha']);
+  rerender(list([]));
+  expect(names()).toEqual(['Alpha', 'Plans']);
 });
 
 it('makes new items in the folder, not at the top of the Space', async () => {

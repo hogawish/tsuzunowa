@@ -12,7 +12,9 @@ import {
   type SpaceMoveShares,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { isArchived } from '@colanode/server/lib/archive-filter';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import { renewHistory } from '@colanode/server/lib/node-history';
 import {
   persistRepairAttributes,
   readRepairNode,
@@ -125,6 +127,16 @@ const planMove = async (ctx: RepairContext, candidate: SpaceMoveInput) => {
     throw repairConflict('The hierarchy changed. Review the move again.');
 
   const ids = await readSubtree(ctx, source.row.id);
+  // Devices do not follow what happens in an archive.
+  const { archived } = await trx
+    .selectNoFrom(
+      sql<boolean>`${isArchived(sql`${target.row.id}::varchar`)} or exists (
+        select 1 from node_archives
+        where node_id = ${anyOf(ids)} and archived_at is not null
+      ) or ${isArchived(sql`${source.row.id}::varchar`)}`.as('archived')
+    )
+    .executeTakeFirstOrThrow();
+  if (archived) return blocked('archived');
   // A share or an invitation refers to its page, so locking the pages keeps
   // new ones out until the move is done.
   const ancestorIds = [...source.tree, ...target.tree].map((row) => row.id);
@@ -343,43 +355,7 @@ const writeMoveToSpace = async (
       deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by
   `.execute(trx);
 
-  // New revisions, in the order of the old ones, bring the history to devices
-  // that have already read the next Space to its end.
-  for (const [table, owner, sequence] of [
-    ['node_updates', 'node_id', 'node_updates_revision_sequence'],
-    ['document_updates', 'document_id', 'document_updates_revision_sequence'],
-  ] as const)
-    await sql`
-      UPDATE ${sql.table(table)} AS target
-      SET root_id = ${toId}, revision = renumbered.revision
-      FROM (
-        SELECT id, nextval(${sequence}::regclass) AS revision FROM (
-          SELECT id FROM ${sql.table(table)}
-          WHERE ${sql.ref(owner)} = any(${ids}::varchar[])
-          ORDER BY revision
-        ) AS ordered
-      ) AS renumbered
-      WHERE target.id = renumbered.id
-    `.execute(trx);
-
-  // A writer that read a row before the move finds its revision gone, and
-  // looks up again what the person may do.
-  await sql`
-    UPDATE nodes SET root_id = ${toId}, revision = latest.revision
-    FROM (
-      SELECT node_id, max(revision) AS revision FROM node_updates
-      WHERE node_id = any(${ids}::varchar[]) GROUP BY node_id
-    ) AS latest
-    WHERE nodes.id = latest.node_id AND nodes.id <> ${node.id}
-  `.execute(trx);
-  await sql`
-    UPDATE documents SET revision = latest.revision
-    FROM (
-      SELECT document_id, max(revision) AS revision FROM document_updates
-      WHERE document_id = any(${ids}::varchar[]) GROUP BY document_id
-    ) AS latest
-    WHERE documents.id = latest.document_id
-  `.execute(trx);
+  await renewHistory(trx, ids, toId, node.id);
   await persistRepairAttributes(ctx, { ...node, root_id: toId }, attributes);
 
   for (const [table, owner] of [

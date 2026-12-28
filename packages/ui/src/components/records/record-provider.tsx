@@ -1,6 +1,9 @@
+import { useContext } from 'react';
+
 import { LocalRecordNode } from '@colanode/client/types';
 import { NodeRole, hasNodeRole } from '@colanode/core';
 import { useDatabase } from '@colanode/ui/contexts/database';
+import { NodeContext } from '@colanode/ui/contexts/node';
 import { RecordContext } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
@@ -15,10 +18,12 @@ export const RecordProvider = ({
 }) => {
   const workspace = useWorkspace();
   const database = useDatabase();
+  const archived = !!useContext(NodeContext)?.archived;
 
   const canEdit =
     !database.shared &&
     !record.publicationId &&
+    !archived &&
     (record.createdBy === workspace.userId || hasNodeRole(role, 'editor'));
 
   return (

@@ -65,7 +65,11 @@ vi.mock('@colanode/server/lib/usage/traffic', () => ({
   setHttpTrafficTarget: vi.fn(),
 }));
 vi.mock('@colanode/server/lib/config', () => ({
-  config: { chat: { enabled: false } },
+  config: {
+    chat: { enabled: false },
+    logging: { level: 'silent' },
+    storage: { provider: { type: 'file', directory: 'unused' } },
+  },
 }));
 
 const { pageShareFolderScope: migration } =

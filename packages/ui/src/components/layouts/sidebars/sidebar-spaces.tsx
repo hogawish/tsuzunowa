@@ -22,6 +22,7 @@ import {
   PopoverTrigger,
 } from '@colanode/ui/components/ui/popover';
 import { useApp } from '@colanode/ui/contexts/app';
+import { useArchives } from '@colanode/ui/contexts/archives';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 import { useQuery } from '@colanode/ui/hooks/use-query';
@@ -128,6 +129,8 @@ const WorkspaceSpaces = () => {
   const [viewName, setViewName] = useState('');
   const [viewSort, setViewSort] = useState<SpaceView['sort']>();
   const [showHidden, setShowHidden] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
+  const archives = useArchives();
   const [sort, setSort] = useMetadata<SpaceView['sort']>(
     workspace.userId,
     'space-sort'
@@ -277,8 +280,10 @@ const WorkspaceSpaces = () => {
   const pinned = new Set(pins);
   const hiddenIds = new Set(hidden);
   const hiddenCount = spaces.filter((space) => hiddenIds.has(space.id)).length;
+  const archivedCount = spaces.filter((space) => archives.has(space.id)).length;
   const visibleSpaces = spaces.filter(
     (space) =>
+      (showArchived || !archives.has(space.id)) &&
       (showHidden || !hiddenIds.has(space.id)) &&
       normalizeSpaceName(space.name).includes(searchTerm) &&
       matchesSpaceFilter(members, memberMatch, (id) =>
@@ -447,6 +452,16 @@ const WorkspaceSpaces = () => {
                   onChange={(event) => setShowHidden(event.target.checked)}
                 />
                 Include my hidden Spaces ({hiddenCount})
+              </label>
+            )}
+            {archivedCount > 0 && (
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={showArchived}
+                  onChange={(event) => setShowArchived(event.target.checked)}
+                />
+                Include archived Spaces ({archivedCount})
               </label>
             )}
             <div className="space-y-2 border-t pt-3">

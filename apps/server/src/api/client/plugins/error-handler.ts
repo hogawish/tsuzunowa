@@ -3,6 +3,7 @@ import fp from 'fastify-plugin';
 import { hasZodFastifySchemaValidationErrors } from 'fastify-type-provider-zod';
 
 import { ApiErrorCode } from '@colanode/core';
+import { AgentArchivedError } from '@colanode/server/lib/agent-keys';
 import { createLogger } from '@colanode/server/lib/logger';
 
 const logger = createLogger('api:client:error-handler');
@@ -13,6 +14,9 @@ export const errorHandlerCallback: FastifyPluginCallback = (
   done
 ) => {
   fastify.setErrorHandler(async (error, _, reply) => {
+    if (error instanceof AgentArchivedError)
+      return reply.code(409).send({ message: error.message });
+
     logger.error(error, `Error processing request`);
 
     // TODO: return detailed validation errors

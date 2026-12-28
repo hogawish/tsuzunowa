@@ -111,6 +111,8 @@ export const serverConfigSchema = z.object({
   nodeStates: z.boolean().optional(),
   /** A first sync can leave out files, and hand them over on request. */
   filesOnOpen: z.boolean().optional(),
+  /** What is archived is left out of the sync, and handed over on request. */
+  archives: z.boolean().optional(),
 });
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;

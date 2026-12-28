@@ -47,6 +47,7 @@ import { DatabaseAheadFetchMutationHandler } from './nodes/database-ahead-fetch'
 import { DatabaseOptionsAddMutationHandler } from './nodes/database-options-add';
 import { FileAheadFetchMutationHandler } from './nodes/file-ahead-fetch';
 import { NodeAheadFetchMutationHandler } from './nodes/node-ahead-fetch';
+import { NodeArchiveMutationHandler } from './nodes/node-archive';
 import { NodeCollaboratorCreateMutationHandler } from './nodes/node-collaborator-create';
 import { NodeCollaboratorDeleteMutationHandler } from './nodes/node-collaborator-delete';
 import { NodeCollaboratorUpdateMutationHandler } from './nodes/node-collaborator-update';
@@ -100,6 +101,7 @@ export const buildMutationHandlerMap = (
     'node.duplicate': new NodeDuplicateMutationHandler(app),
     'node.update': new NodeUpdateMutationHandler(app),
     'node.move': new NodeMoveMutationHandler(app),
+    'node.archive': new NodeArchiveMutationHandler(app),
     'content.review': new ContentReviewMutationHandler(app),
     'notion.migration': new NotionMigrationHandler(app),
     'notion.page-transfer': new NotionPageTransferHandler(app),

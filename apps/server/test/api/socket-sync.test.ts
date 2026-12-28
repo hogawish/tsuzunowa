@@ -5,6 +5,7 @@ import { WebSocket } from 'ws';
 
 import type { Message, SynchronizerInputMessage } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { redis } from '@colanode/server/data/redis';
 import { createDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
@@ -98,6 +99,18 @@ it('sends an empty node completion only to a client that requested it', async ()
       },
     ]);
 
+    // A device waits for this one before it removes what is archived.
+    await connection.handleSynchronizerInput({
+      ...input,
+      id: 'archives',
+      cursor: '0',
+      input: { type: 'node.archives', rootId },
+      notifyCaughtUp: true,
+    });
+    expect(emitter.messages.splice(1)).toMatchObject([
+      { id: 'archives', items: [] },
+    ]);
+
     const nodeId = await createPageNode({ ...scope, parentId: rootId, rootId });
     await socket.handleEvent({
       type: 'node.created',
@@ -113,6 +126,7 @@ it('sends an empty node completion only to a client that requested it', async ()
     expect(
       send.mock.calls.map(([, workspaceId, spaceId]) => [workspaceId, spaceId])
     ).toEqual([
+      [workspace.id, rootId],
       [workspace.id, rootId],
       [workspace.id, rootId],
       [workspace.id, rootId],
@@ -137,6 +151,47 @@ it('refuses a socket ticket issued before its device was deleted', async () => {
     await socketService.addConnection(ticket, socket as unknown as WebSocket)
   ).toBe(false);
   expect(socket.close).toHaveBeenCalledExactlyOnceWith(4001);
+});
+
+it('opens one connection per ticket and reads nothing but tickets', async () => {
+  const account = await createAccount();
+  const { device } = await createDevice({ accountId: account.id });
+  const issue = () =>
+    socketService.initSocket({ id: account.id, deviceId: device.id }, client);
+  const tickets = await Promise.all(Array.from({ length: 20 }, issue));
+  expect(new Set(tickets).size).toBe(tickets.length);
+  for (const ticket of tickets) expect(ticket).toMatch(/^[\w-]{43}$/);
+
+  const sockets = Array.from({ length: 8 }, () => new TestSocket());
+  const otherKey = `other:${account.id}`;
+  const context = JSON.stringify({
+    accountId: account.id,
+    deviceId: device.id,
+    client,
+  });
+  await redis.set(otherKey, context, {
+    expiration: { type: 'EX', value: 60 },
+  });
+  try {
+    const opened = await Promise.all(
+      sockets.map((socket) =>
+        socketService.addConnection(tickets[0]!, socket as unknown as WebSocket)
+      )
+    );
+    expect(opened.filter(Boolean)).toHaveLength(1);
+
+    const socket = new TestSocket();
+    sockets.push(socket);
+    expect(
+      await socketService.addConnection(
+        otherKey,
+        socket as unknown as WebSocket
+      )
+    ).toBe(false);
+    expect(await redis.get(otherKey)).toBe(context);
+  } finally {
+    for (const socket of sockets) socket.emit('close');
+  }
 });
 
 it('keeps the replacement connection registered when the previous socket closes late', async () => {

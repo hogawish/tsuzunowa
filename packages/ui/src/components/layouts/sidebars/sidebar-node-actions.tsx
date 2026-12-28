@@ -22,6 +22,7 @@ import {
   useSidebarMove,
 } from '@colanode/ui/components/layouts/sidebars/sidebar-drag';
 import { useSidebarSpace } from '@colanode/ui/components/layouts/sidebars/use-sidebar-space';
+import { NodeArchiveDialog } from '@colanode/ui/components/nodes/node-archive-dialog';
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
 import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
 import { NodeMoveLabel } from '@colanode/ui/components/nodes/node-move-label';
@@ -55,6 +56,7 @@ export const SidebarNodeActions = ({
   const [rename, setRename] = useState(false);
   const [move, setMove] = useState(false);
   const [remove, setRemove] = useState(false);
+  const [archive, setArchive] = useState(false);
   const [busy, setBusy] = useState(false);
   const space = useSidebarSpace(node.rootId);
   const role = space
@@ -188,7 +190,11 @@ export const SidebarNodeActions = ({
               {visibility.canArchive && (
                 <ContextMenuItem
                   disabled={busy}
-                  onSelect={() => void visibility.setArchived(node.id, true)}
+                  onSelect={() =>
+                    visibility.archivesContents(node)
+                      ? setArchive(true)
+                      : void visibility.setArchived(node.id, true)
+                  }
                 >
                   <Archive className="size-4" />
                   Archive in this space
@@ -217,6 +223,9 @@ export const SidebarNodeActions = ({
           )}
         </ContextMenuContent>
       </ContextMenu>
+      {archive && (
+        <NodeArchiveDialog node={node} onClose={() => setArchive(false)} />
+      )}
       {move &&
         (node.type === 'page' ||
           node.type === 'database' ||

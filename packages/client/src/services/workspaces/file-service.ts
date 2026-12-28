@@ -1,7 +1,7 @@
 // Modified in the Tsuzunowa fork.
 import AsyncLock from 'async-lock';
 import { HTTPError } from 'ky';
-import { sql, type Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import ms from 'ms';
 
 import { SelectTempFile } from '@colanode/client/databases/app';
@@ -789,6 +789,19 @@ export class FileService {
         )
       )
     )`;
+  }
+
+  /** Which of these files are only on this device. */
+  public fetchUnsent(
+    fileIds: string[],
+    db: Kysely<WorkspaceDatabaseSchema> = this.workspace.database
+  ): Promise<{ id: string }[]> {
+    return db
+      .selectFrom('local_files')
+      .select('id')
+      .where('id', 'in', fileIds)
+      .where(this.isUnsent())
+      .execute();
   }
 
   /** The ones opened longest ago first. */

@@ -515,6 +515,9 @@ export class NodeDuplicateService {
     while (level.length > 0) {
       const next: string[] = [];
       for (const parentId of level) {
+        // What is archived is not here before it is asked for.
+        if ((await this.workspace.archives?.open(parentId)) === 'failed')
+          return { children: [], complete: false };
         const rows = await database
           .selectFrom('nodes')
           .selectAll()

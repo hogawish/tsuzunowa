@@ -31,6 +31,7 @@ import {
   DocumentUpdateSynchronizer,
   type DocumentUpdateWindows,
 } from '@colanode/server/synchronizers/document-updates';
+import { NodeArchivesSynchronizer } from '@colanode/server/synchronizers/node-archives';
 import { NodeInteractionSynchronizer } from '@colanode/server/synchronizers/node-interactions';
 import { NodeReactionSynchronizer } from '@colanode/server/synchronizers/node-reactions';
 import { NodeTombstoneSynchronizer } from '@colanode/server/synchronizers/node-tombstones';
@@ -454,7 +455,7 @@ export class SocketConnection {
         if (pending.deferredEvent)
           await this.wakePending(user, pending, pending.deferredEvent);
         if (
-          input.type === 'node.updates' &&
+          (input.type === 'node.updates' || input.type === 'node.archives') &&
           message.notifyCaughtUp === true &&
           user.synchronizers.get(synchronizer.id) === pending
         ) {
@@ -664,6 +665,19 @@ export class SocketConnection {
 
       return built(
         new NodeTombstoneSynchronizer(
+          message.id,
+          user.user,
+          message.input,
+          cursor
+        )
+      );
+    } else if (message.input.type === 'node.archives') {
+      if (!user.rootIds.has(message.input.rootId)) {
+        return { reason: 'root-not-shared' };
+      }
+
+      return built(
+        new NodeArchivesSynchronizer(
           message.id,
           user.user,
           message.input,

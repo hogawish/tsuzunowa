@@ -15,6 +15,7 @@ const reasons: Record<string, string> = {
   'inconsistent-ancestry':
     'The page hierarchy needs to be repaired before moving this item.',
   'unsupported-parent': 'Choose a Space, page or folder.',
+  archived: 'Restore what is archived before moving it.',
   'same-parent': 'This item is already there.',
   cycle: 'An item cannot be moved into itself or one of its children.',
   'parent-changed':

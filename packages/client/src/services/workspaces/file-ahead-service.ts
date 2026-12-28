@@ -12,7 +12,7 @@ import {
   type FilePositionOutput,
 } from '@colanode/core';
 
-type By = FileAheadInput['by'];
+type By = Exclude<FileAheadInput['by'], 'children'>;
 type Status = FileAheadFetchMutationOutput['status'];
 
 type Question = {
@@ -54,10 +54,12 @@ export class FileAheadService {
   private readonly waiting = {
     parent: new Map<string, Question>(),
     id: new Map<string, Question>(),
+    node: new Map<string, Question>(),
   };
   private readonly asked = {
     parent: new Map<string, Question>(),
     id: new Map<string, Question>(),
+    node: new Map<string, Question>(),
   };
   private readonly timers = new Map<By, ReturnType<typeof setTimeout>>();
   private readonly requests = new Set<Request>();
@@ -103,7 +105,7 @@ export class FileAheadService {
       this.closed = true;
       for (const timer of this.timers.values()) clearTimeout(timer);
       this.timers.clear();
-      for (const by of ['parent', 'id'] as const) {
+      for (const by of ['parent', 'id', 'node'] as const) {
         for (const question of this.waiting[by].values())
           question.settle('failed');
         this.waiting[by].clear();
@@ -138,8 +140,32 @@ export class FileAheadService {
     return answer;
   }
 
+  /** Reads all that a node holds, whatever it is, for what is archived. */
+  public async fetchChildren(nodeId: string): Promise<Status> {
+    if (this.closed) return 'failed';
+    const request: Request = {
+      lost: new Set(),
+      active: true,
+      deleted: new Set(),
+    };
+    this.requests.add(request);
+    try {
+      await this.read('children', [nodeId], request);
+      return 'ready';
+    } catch (error) {
+      debug(`Could not read what ${nodeId} holds: ${error}`);
+      return 'failed';
+    } finally {
+      this.requests.delete(request);
+    }
+  }
+
   private mayLack(by: By) {
-    const { synchronizer } = this.workspace;
+    const { archives, synchronizer } = this.workspace;
+    // Files are not the only thing that stays away once it is archived.
+    if (by !== 'parent' && archives?.leavesOutContents && archives.hasAny())
+      return true;
+    if (by === 'node') return false;
     if (synchronizer.leavesOutAnyFiles()) return true;
     // Where files come with the sync, one named by itself can still be late.
     return by === 'id' && this.isSupported && synchronizer.isReadingAny();
@@ -235,7 +261,7 @@ export class FileAheadService {
         statuses =
           by === 'parent'
             ? await this.askParents(ids, request)
-            : await this.askFiles(ids, request);
+            : await this.askNodes(by, ids, request);
       } catch (error) {
         debug(`Could not read files ahead: ${error}`);
       }
@@ -289,7 +315,7 @@ export class FileAheadService {
     return statuses;
   }
 
-  private async askFiles(ids: string[], request: Request) {
+  private async askNodes(by: 'id' | 'node', ids: string[], request: Request) {
     const held = await this.readHeld(ids);
     // Deleted here: the server may not know yet.
     const deleted = await this.workspace.database
@@ -300,7 +326,7 @@ export class FileAheadService {
     const gone = new Set(deleted.map((row) => row.id));
     const wanted = ids.filter((id) => !held.has(id) && !gone.has(id));
     if (wanted.length > 0) {
-      await this.read('id', wanted, request);
+      await this.read(by, wanted, request);
       for (const id of await this.readHeld(wanted)) held.add(id);
     }
     return new Map<string, Status>(
@@ -317,7 +343,11 @@ export class FileAheadService {
     return new Set(rows.map((row) => row.id));
   }
 
-  private async read(by: By, ids: string[], request: Request) {
+  private async read(
+    by: FileAheadInput['by'],
+    ids: string[],
+    request: Request
+  ) {
     let after: string | null = null;
     do {
       const input: FileAheadInput = { by, ids, ...(after && { after }) };

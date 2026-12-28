@@ -135,8 +135,14 @@ const GalleryCoverImage = ({
       if (!response.ok || controller.signal.aborted) return;
       const blob = await response.blob();
       if (controller.signal.aborted) return;
-      if (blob.type && !blob.type.startsWith('image/')) return;
-      const created = await createFileUrl(blob);
+      // A picture the server does not name arrives as plain data.
+      if (
+        blob.type &&
+        blob.type !== 'application/octet-stream' &&
+        !blob.type.startsWith('image/')
+      )
+        return;
+      const created = await createFileUrl(blob, file.mimeType);
       if (controller.signal.aborted) {
         URL.revokeObjectURL(created);
         return;
@@ -149,7 +155,7 @@ const GalleryCoverImage = ({
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [file.id, file.version, userId]);
+  }, [file.id, file.version, file.mimeType, userId]);
   return (
     <div
       className={`w-full overflow-hidden bg-muted ${size === 'small' ? 'h-24' : size === 'large' ? 'h-56' : 'h-40'}`}

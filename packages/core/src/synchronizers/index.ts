@@ -3,6 +3,7 @@ export * from './users';
 export * from './node-reactions';
 export * from './node-interactions';
 export * from './node-tombstones';
+export * from './node-archives';
 export * from './collaborations';
 export * from './document-updates';
 

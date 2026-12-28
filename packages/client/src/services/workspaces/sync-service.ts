@@ -27,6 +27,7 @@ import {
   SyncDocumentUpdatesInput,
   SyncOpenDocumentUpdatesInput,
   SyncRecordActivityInput,
+  SyncNodeArchivesInput,
   SyncRecordActivityData,
   SyncDocumentUpdateData,
 } from '@colanode/core';
@@ -41,6 +42,7 @@ interface RootSynchronizers {
   nodeTombstones: Synchronizer<SyncNodeTombstonesInput>;
   documentUpdates?: Synchronizer<SyncDocumentUpdatesInput>;
   recordActivity?: Synchronizer<SyncRecordActivityInput>;
+  nodeArchives?: Synchronizer<SyncNodeArchivesInput>;
 }
 
 type SyncHandlers = {
@@ -395,6 +397,7 @@ export class SyncService {
     rootSynchronizers.nodeTombstones.destroy();
     rootSynchronizers.documentUpdates?.destroy();
     rootSynchronizers.recordActivity?.destroy();
+    rootSynchronizers.nodeArchives?.destroy();
   }
 
   private async initRootSynchronizers(
@@ -429,7 +432,14 @@ export class SyncService {
       filesAfter,
       nodeUpdates: new Synchronizer<SyncNodeUpdatesInput>(
         this.workspace,
-        { type: 'node.updates', rootId, ...(filesAfter && { filesAfter }) },
+        {
+          type: 'node.updates',
+          rootId,
+          ...(filesAfter && { filesAfter }),
+          ...(this.workspace.archives?.leavesOutContents && {
+            archives: true,
+          }),
+        },
         filesAfter ? filesOnOpenCursorKey(rootId) : `${rootId}.node.updates`,
         this.syncHandlers.nodeUpdates
       ),
@@ -457,6 +467,14 @@ export class SyncService {
       recordActivity: this.workspace.syncOpenDocuments
         ? this.createRecordActivityStream(rootId)
         : undefined,
+      nodeArchives: this.workspace.archives?.isSupported
+        ? new Synchronizer<SyncNodeArchivesInput>(
+            this.workspace,
+            { type: 'node.archives', rootId },
+            `${rootId}.node.archives`,
+            (data) => this.workspace.archives.syncServerArchive(data)
+          )
+        : undefined,
     };
 
     rootSynchronizers.nodeTombstones.onApplyBatch = (items, canContinue) =>
@@ -480,6 +498,14 @@ export class SyncService {
         this.releaseRoots();
       }
     };
+    if (rootSynchronizers.nodeArchives) {
+      const { nodeArchives } = rootSynchronizers;
+      nodeArchives.onCaughtUpChange = (caughtUp) => {
+        if (!caughtUp) return;
+        nodeArchives.onCaughtUpChange = undefined;
+        void this.workspace.archives.removeLeftContents(rootId);
+      };
+    }
     this.rootSynchronizers.set(rootId, rootSynchronizers);
 
     // A root that appears while a page is being read waits its turn too.
@@ -494,6 +520,7 @@ export class SyncService {
       rootSynchronizers.nodeTombstones.init(),
       rootSynchronizers.documentUpdates?.init(),
       rootSynchronizers.recordActivity?.init(),
+      rootSynchronizers.nodeArchives?.init(),
     ]);
   }
 
@@ -509,7 +536,13 @@ export class SyncService {
   private createLegacyDocumentStream(rootId: string) {
     return new Synchronizer<SyncDocumentUpdatesInput>(
       this.workspace,
-      { type: 'document.updates', rootId },
+      {
+        type: 'document.updates',
+        rootId,
+        ...(this.workspace.archives?.leavesOutContents && {
+          archives: true,
+        }),
+      },
       rootId + '.document.updates',
       this.syncHandlers.documentUpdates
     );
@@ -668,6 +701,10 @@ export class SyncService {
     lease.stream.destroy();
     lease.stream = undefined;
     await this.startDocumentStream(documentId, lease);
+  }
+
+  public isAnyOpen(nodeIds: string[]) {
+    return nodeIds.some((id) => this.openDocuments.has(id));
   }
 
   public async closeDocument(documentId: string): Promise<void> {
@@ -853,6 +890,8 @@ export class SyncService {
         typeof synchronizer === 'object' ? synchronizer.delete() : undefined
       ),
     ]);
+    // No answer can arrive any more that would name an archive again.
+    await this.workspace.archives?.forget(rootId);
   }
 
   private removeRootSynchronizers(rootId: string): void {

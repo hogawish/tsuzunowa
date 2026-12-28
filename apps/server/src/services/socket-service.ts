@@ -1,10 +1,8 @@
+import { randomBytes } from 'node:crypto';
+
 import { WebSocket } from 'ws';
 
-import {
-  generateId,
-  IdType,
-  SESSION_EXPIRED_SOCKET_CODE,
-} from '@colanode/core';
+import { SESSION_EXPIRED_SOCKET_CODE } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { redis } from '@colanode/server/data/redis';
 import { eventBus } from '@colanode/server/lib/event-bus';
@@ -15,6 +13,7 @@ import { ClientContext, AccountContext } from '@colanode/server/types/api';
 import { SocketContext } from '@colanode/server/types/sockets';
 
 const SOCKET_SETUP_TIMEOUT_MS = 5000;
+const getTicketRedisKey = (id: string) => `socket:${id}`;
 const logger = createLogger('server:service:socket-service');
 
 class SocketService {
@@ -61,7 +60,9 @@ class SocketService {
   }
 
   public async initSocket(account: AccountContext, client: ClientContext) {
-    const id = generateId(IdType.Socket);
+    // The ID is all that is needed to open the connection, so it is random
+    // rather than derived from the time like other IDs.
+    const id = randomBytes(32).toString('base64url');
     const context: SocketContext = {
       id,
       accountId: account.id,
@@ -69,7 +70,7 @@ class SocketService {
       client,
     };
 
-    await redis.set(id, JSON.stringify(context), {
+    await redis.set(getTicketRedisKey(id), JSON.stringify(context), {
       expiration: {
         type: 'EX',
         value: 60,
@@ -160,14 +161,11 @@ class SocketService {
     id: string,
     signal: AbortSignal
   ): Promise<SocketContext | null> {
-    const client = redis.withAbortSignal(signal);
-    const data = await client.get(id);
-    if (!data) {
-      return null;
-    }
-
-    await client.del(id);
-    return JSON.parse(data);
+    // Reading and removing are one step, so a ticket opens one connection.
+    const data = await redis
+      .withAbortSignal(signal)
+      .getDel(getTicketRedisKey(id));
+    return data ? JSON.parse(data) : null;
   }
 }
 
