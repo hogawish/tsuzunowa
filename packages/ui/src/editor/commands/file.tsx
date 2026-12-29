@@ -2,6 +2,7 @@ import { FilePlus } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { EditorCommand } from '@colanode/client/types';
+import { BEGUN_EARLIER } from '@colanode/ui/editor/unsaved-block';
 import { openFileDialog } from '@colanode/ui/lib/files';
 
 export const FileCommand: EditorCommand = {
@@ -35,6 +36,7 @@ export const FileCommand: EditorCommand = {
 
         editor
           .chain()
+          .setMeta(BEGUN_EARLIER, true)
           .focus()
           .deleteRange(range)
           .insertContent({

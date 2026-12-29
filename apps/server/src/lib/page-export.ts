@@ -108,8 +108,9 @@ const readTransfer = async (
   if (originId) transfer.originId = originId;
   if ('avatar' in node && node.avatar) transfer.avatar = node.avatar;
   if (coverFileId) transfer.coverFileId = coverFileId;
+  if ((node.type === 'page' || node.type === 'database') && node.locked)
+    transfer.locked = true;
   if (node.type === 'database') {
-    if (node.locked) transfer.locked = true;
     const rows = await database
       .selectFrom('nodes')
       .selectAll()

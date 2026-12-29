@@ -7,6 +7,7 @@ import {
   IdType,
   parseNotionSourceUrl,
   richTextContentSchema,
+  type Node,
   type NotionPageComparison,
   type NotionPageOperation,
   type NotionPagePreview,
@@ -112,6 +113,11 @@ const id = () => generateId(IdType.Job);
 const expires = () => new Date(Date.now() + 15 * 60 * 1000);
 const failure = (code: string, status: 403 | 409 = 409) =>
   new NotionRepairError(status, code);
+/** Text is not copied into a locked page. Reading and sending it stay. */
+const lockedPage = (node: Node) =>
+  node.type === 'page' && node.locked
+    ? 'This page is locked. Unlock it to copy text into it.'
+    : null;
 const active = [
   'ready',
   'running',
@@ -937,6 +943,10 @@ export async function runNotionPageTransfer(
     )
       blockedReason =
         'Approve a temporary write connection for this source page.';
+    if (!requiresPushApproval) {
+      const { node } = await authorized(workspaceId, pageId, account, link);
+      blockedReason = lockedPage(node) ?? blockedReason;
+    }
     const preview: NotionPagePreview = {
       id: previewId,
       comparisonId: data.comparison.id,
@@ -1330,6 +1340,8 @@ export async function executeNotionPageOperation(operationId: string) {
             true,
             trx
           );
+          const locked = lockedPage(a.node);
+          if (locked) throw failure(locked);
           const body = await readRepairBody(a.ctx, link.page_id);
           if (
             pageHash(body.content) !== intent.expectedLocal ||

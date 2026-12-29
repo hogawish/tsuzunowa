@@ -43,6 +43,21 @@ const lossText = {
   timeline: 'the timeline has no date to show',
 };
 
+const formulaText = ({
+  errors,
+  changed,
+  stops,
+}: FieldChangePreview['formulas'][number]) => {
+  if (stops) return 'can no longer be calculated';
+  const parts = [
+    errors > 0 && `an error in ${count(errors, 'row', 'rows')}`,
+    changed > 0 && `another result in ${count(changed, 'row', 'rows')}`,
+  ].filter(Boolean);
+  return parts.length
+    ? `will show ${parts.join(' and ')}`
+    : 'uses this column and keeps its results';
+};
+
 const Preview = ({
   preview,
   type,
@@ -62,6 +77,8 @@ const Preview = ({
     effects.push(
       `These columns can no longer add it up: ${preview.rollups.join(', ')}.`
     );
+  for (const formula of preview.formulas)
+    effects.push(`The formula “${formula.name}” ${formulaText(formula)}.`);
   if (preview.notionSync)
     effects.push(
       'The sync with Notion stops for this database until it is set up again.'
@@ -227,7 +244,8 @@ export const FieldTypeDialog = ({
                 (option) => option !== field.type
               )}
               onChange={(next) => {
-                if (isConvertibleFieldType(next)) setType(next);
+                if (next !== 'formula' && isConvertibleFieldType(next))
+                  setType(next);
               }}
             />
             {type && !preview && !error && (

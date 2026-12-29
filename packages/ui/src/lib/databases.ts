@@ -6,6 +6,7 @@ import {
   FieldValue,
   generateFractionalIndex,
   generateId,
+  getShownType,
   IdType,
   isStringArray,
   notConvertedOperator,
@@ -694,7 +695,8 @@ export const getInitialFilter = (
   fieldId: string,
   fields: FieldAttributes[]
 ): Pick<DatabaseViewFieldFilterAttributes, 'operator' | 'value'> => {
-  const type = fields.find(({ id }) => id === fieldId)?.type;
+  const field = fields.find(({ id }) => id === fieldId);
+  const type = field && getShownType(field);
   if (!type) return { operator: nameFieldFilterOperators[0]!.value, value: '' };
   if (filtersByList(type)) return { operator: 'is_in', value: [] };
   return {
@@ -719,7 +721,8 @@ export const readFilters = (
   fields: FieldAttributes[]
 ): Record<string, DatabaseViewFilterAttributes> => {
   const read = (filter: DatabaseViewFieldFilterAttributes) => {
-    const type = fields.find(({ id }) => id === filter.fieldId)?.type;
+    const field = fields.find(({ id }) => id === filter.fieldId);
+    const type = field && getShownType(field);
     if (!type || type === 'boolean') return filter;
 
     const initial = getInitialFilter(filter.fieldId, fields);

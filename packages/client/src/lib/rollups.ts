@@ -19,8 +19,8 @@ import { mapNode } from './mappers';
 type Db = Kysely<WorkspaceDatabaseSchema>;
 
 /*
- * The server calculates the rollups. What it sent is only looked up here, and
- * told from results that a change has made out of date.
+ * The server calculates the rollups and formulas. What it sent is only looked
+ * up here, and told from results that a change has made out of date.
  */
 
 const readDatabases = async (
@@ -119,7 +119,10 @@ const readSources = async (
 };
 
 export type Rollups = {
-  /** The last result of each rollup that can be worked out, for the row `n`. */
+  /**
+   * The last result of each calculated field that can be worked out, for the row
+   * `n`. An error is no value.
+   */
   sql: ReadonlyMap<string, RawBuilder<unknown>>;
 };
 
@@ -140,9 +143,10 @@ export const readRollups = async (
         // A result of earlier settings is none of the present ones.
         return [
           fieldId,
-          sql`(SELECT json_extract(r.data, ${path + '[1]'})
+          sql`(SELECT CASE json_type(r.data, ${path + '[1]'}) WHEN 'object' THEN NULL
+              ELSE json_extract(r.data, ${path + '[1]'}) END
             FROM record_results r WHERE r.record_id = n.id
-              AND json_extract(r.data, ${path + '[0]'}) = ${getRollupKey(source)})`,
+              AND json_extract(r.data, ${path + '[0]'}) = ${source.key})`,
         ];
       })
     ),
@@ -227,7 +231,9 @@ export const fetchRollups = async (
     stored: row.data ? (JSON.parse(row.data) as StoredResults) : undefined,
   }));
   const ids = new Set([databaseId, ...records.map((record) => record.id)]);
-  for (const source of sources.values()) {
+  for (const source of [...sources.values()].flatMap(
+    ({ rollups }) => rollups
+  )) {
     ids.add(source.databaseId);
     for (const record of records)
       for (const id of getRelatedIds(record.fields[source.relationFieldId]))
@@ -269,7 +275,9 @@ export const isAnyRollupChanging = async (
   if (hasNewDeletions) return true;
   const databaseIds = JSON.stringify([
     databaseId,
-    ...sources.map(([, source]) => source.databaseId),
+    ...sources.flatMap(([, { rollups }]) =>
+      rollups.map((source) => source.databaseId)
+    ),
   ]);
   const inDatabases = sql`(n.parent_id IN (SELECT value FROM json_each(${databaseIds}))
       OR n.id IN (SELECT value FROM json_each(${databaseIds})))`;
@@ -278,7 +286,7 @@ export const isAnyRollupChanging = async (
       ([fieldId, source]) =>
         sql`json_extract(r.data, ${
           '$.' + JSON.stringify(fieldId) + '[0]'
-        }) IS NOT ${getRollupKey(source)}`
+        }) IS NOT ${source.key}`
     ),
     sql` OR `
   );

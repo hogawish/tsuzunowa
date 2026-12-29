@@ -131,6 +131,7 @@ async function linkedRepair(
   if (
     page?.id !== pageId ||
     page.attributes.type !== 'page' ||
+    page.attributes.locked ||
     source?.id !== sourceDatabaseId ||
     source.attributes.type !== 'database' ||
     source.attributes.locked ||

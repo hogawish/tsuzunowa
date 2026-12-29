@@ -1,6 +1,10 @@
 import { ChevronDown, Trash2 } from 'lucide-react';
 
-import { FieldAttributes, DatabaseViewSortAttributes } from '@colanode/core';
+import {
+  getFieldKind,
+  FieldAttributes,
+  DatabaseViewSortAttributes,
+} from '@colanode/core';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -28,7 +32,7 @@ export const ViewSortFieldRow = ({ sort, field }: ViewSortFieldRowProps) => {
   return (
     <div className="flex flex-row items-center gap-3 text-sm">
       <div className="flex flex-row items-center gap-0.5 p-1">
-        <FieldIcon type={field.type} className="size-4" />
+        <FieldIcon type={getFieldKind(field)} className="size-4" />
         <p>{field.name}</p>
       </div>
       <DropdownMenu>

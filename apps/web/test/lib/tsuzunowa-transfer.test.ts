@@ -200,6 +200,7 @@ const buildSource = () => {
     type: 'page',
     parentId: one,
     name: 'Page in a row',
+    locked: true,
   });
   setContent(source, one, [
     paragraph('Row body'),
@@ -573,7 +574,7 @@ describe('a file brought into another workspace', () => {
   });
 });
 
-it('points a rollup at the new ids of the columns it reads', async () => {
+it('points a rollup and a formula at the new ids of the columns it reads', async () => {
   const source = new TransferWorkspace(
     generateId(IdType.Workspace),
     'https://old.example.test'
@@ -583,9 +584,9 @@ it('points a rollup at the new ids of the columns it reads', async () => {
     parentId: 'space',
     name: 'Plan',
   });
-  const [relation, hours, rollup] = [1, 2, 3].map(() =>
+  const [relation, hours, rollup, formula] = [1, 2, 3, 4].map(() =>
     generateId(IdType.Field)
-  ) as [string, string, string];
+  ) as [string, string, string, string];
   // Before the database it reads: neither order may matter.
   const projects = source.create(IdType.Database, {
     type: 'database',
@@ -618,6 +619,14 @@ it('points a rollup at the new ids of the columns it reads', async () => {
       targetFieldId: hours,
       aggregation: 'sum',
     },
+    [formula]: {
+      id: formula,
+      type: 'rollup',
+      name: 'Label',
+      index: 'a2',
+      expression: `[name] & "[${rollup}]" & [${rollup}]`,
+      resultType: 'text',
+    },
   });
   const { bytes } = await source.export(root);
   const target = emptyWorkspace();
@@ -630,9 +639,11 @@ it('points a rollup at the new ids of the columns it reads', async () => {
     string,
     DatabaseAttributes,
   ];
-  const copy = Object.values(newProjects.fields).find(
-    (field) => field.type === 'rollup'
-  ) as RollupFieldAttributes;
+  const find = (name: string) =>
+    Object.values(newProjects.fields).find(
+      (field) => field.name === name
+    ) as RollupFieldAttributes;
+  const copy = find('Total');
   expect(newProjects.fields[copy.relationFieldId!]).toMatchObject({
     type: 'relation',
     databaseId: tasksId,
@@ -642,6 +653,10 @@ it('points a rollup at the new ids of the columns it reads', async () => {
   });
   expect(copy).toMatchObject({ aggregation: 'sum' });
   expect(copy.targetFieldId).not.toBe(hours);
+  // Texts are left as they are, also one that looks like a field.
+  expect(find('Label').expression).toBe(
+    `[name] & "[${rollup}]" & [${copy.id}]`
+  );
 });
 
 describe('what the file does not hold', () => {

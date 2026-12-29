@@ -7,7 +7,12 @@ import type {
 } from '@colanode/client/databases';
 import type { RankedRecordsQueryInput } from '@colanode/client/queries/records/ranked-records';
 import type { LocalRecordNode } from '@colanode/client/types';
-import { FieldAttributes, SpecialId } from '@colanode/core';
+import {
+  FieldAttributes,
+  FieldValue,
+  getShownType,
+  SpecialId,
+} from '@colanode/core';
 
 import { cachedNodeOutsideChat } from './chat-policy';
 import { mapNode } from './mappers';
@@ -200,14 +205,9 @@ const hasNativeOrder = (
     return (
       !field ||
       isOptionSortedFieldType(field.type) ||
-      [
-        'number',
-        'boolean',
-        'date',
-        'created_at',
-        'updated_at',
-        'rollup',
-      ].includes(field.type)
+      ['number', 'boolean', 'date', 'created_at', 'updated_at'].includes(
+        getShownType(field)
+      )
     );
   });
 
@@ -253,6 +253,19 @@ const refersTo = (expression: Expression, fieldId: string): boolean =>
     ? expression.path.includes(fieldId)
     : expression.type === 'func' &&
       expression.args.some((arg) => refersTo(arg, fieldId));
+
+/** A result as SQLite gives it, which has numbers in place of true and false. */
+const readShownValue = (
+  field: FieldAttributes,
+  value: unknown
+): FieldValue | undefined =>
+  typeof value === 'string'
+    ? { type: 'string', value }
+    : typeof value !== 'number'
+      ? undefined
+      : getShownType(field) === 'boolean'
+        ? { type: 'boolean', value: value !== 0 }
+        : { type: 'number', value };
 
 const SCAN_BATCH = 256;
 
@@ -322,7 +335,8 @@ export async function fetchRankedRecords(
       const values = { ...node.fields };
       computed.forEach(([id], index) => {
         const value = row['rollup_' + index];
-        if (typeof value === 'number') values[id] = { type: 'number', value };
+        const shown = readShownValue(fields[id]!, value);
+        if (shown) values[id] = shown;
         else delete values[id];
       });
       return { node, view: { ...node, fields: values } };

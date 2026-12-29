@@ -27,7 +27,8 @@ export const PageUpdateDialog = ({
   onOpenChange,
 }: PageUpdateDialogProps) => {
   const workspace = useWorkspace();
-  const canEdit = hasNodeRole(role, 'editor');
+  // Also when it is locked while this is open.
+  const canEdit = hasNodeRole(role, 'editor') && !page.locked;
 
   const handleSubmit = (_: PageFormValues, edited: Partial<PageFormValues>) => {
     const nodes = workspace.collections.nodes;
@@ -51,7 +52,11 @@ export const PageUpdateDialog = ({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Update page</DialogTitle>
-          <DialogDescription>Update the page name and icon</DialogDescription>
+          <DialogDescription>
+            {page.locked
+              ? 'This page is locked. Unlock it to change its name and icon.'
+              : 'Update the page name and icon'}
+          </DialogDescription>
         </DialogHeader>
         <PageForm
           id={page.id}

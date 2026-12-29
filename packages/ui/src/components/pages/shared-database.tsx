@@ -241,8 +241,14 @@ const withRollups = (
 ): Record<string, FieldValue> => ({
   ...fields,
   ...Object.fromEntries(
-    Object.entries(rollups).flatMap(([id, { value }]) =>
-      value === null ? [] : [[id, { type: 'number' as const, value }]]
+    Object.entries(rollups).flatMap<[string, FieldValue]>(([id, { value }]) =>
+      typeof value === 'number'
+        ? [[id, { type: 'number' as const, value }]]
+        : typeof value === 'boolean'
+          ? [[id, { type: 'boolean' as const, value }]]
+          : typeof value === 'string'
+            ? [[id, { type: 'string' as const, value }]]
+            : []
     )
   ),
 });

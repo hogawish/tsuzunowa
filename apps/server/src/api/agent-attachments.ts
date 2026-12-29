@@ -32,6 +32,7 @@ import {
   readAgentCredential,
   recordAgentEvent,
   withAgentKey,
+  refuseLockedPage,
 } from '@colanode/server/lib/agent-keys';
 import { config } from '@colanode/server/lib/config';
 import { effectiveWorkspaceFileSizeLimit } from '@colanode/server/lib/config/workspace';
@@ -675,6 +676,7 @@ export const agentAttachmentRoutes: FastifyPluginCallbackZod = (
             file.status !== FileStatus.Ready
           )
             return null;
+          refuseLockedPage(leaf);
           if (
             !getNodeModel(leaf.type).canUpdateDocument({
               user: { ...workspace.user, workspaceId },

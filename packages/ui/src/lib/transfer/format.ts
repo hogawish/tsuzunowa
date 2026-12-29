@@ -79,7 +79,12 @@ const nodeBase = {
 };
 const body = z.array(blockSchema).optional();
 
-const pageSchema = z.object({ ...nodeBase, kind: z.literal('page'), body });
+const pageSchema = z.object({
+  ...nodeBase,
+  kind: z.literal('page'),
+  locked: z.boolean().optional(),
+  body,
+});
 const folderSchema = z.object({ ...nodeBase, kind: z.literal('folder') });
 const databaseSchema = z.object({
   ...nodeBase,

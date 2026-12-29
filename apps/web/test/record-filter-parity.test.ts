@@ -13,6 +13,7 @@ import {
   buildRecordFilter,
   type DatabaseViewFilterAttributes,
   type FieldAttributes,
+  getShownType,
   type SortableRecord,
 } from '@colanode/core';
 import { buildFiltersExpression } from '@colanode/ui/hooks/use-records-query';
@@ -40,6 +41,16 @@ const types = [
 const fields = Object.fromEntries(
   types.map((type) => [type, { id: type, type, name: type, index: type }])
 ) as Record<string, FieldAttributes>;
+// A formula is a rollup that is compared as what it gives.
+for (const resultType of ['boolean', 'date', 'number', 'text'])
+  fields[`formula ${resultType}`] = {
+    id: `formula ${resultType}`,
+    type: 'rollup',
+    name: resultType,
+    index: resultType,
+    expression: '1',
+    resultType,
+  };
 
 const operators = [
   'is_equal_to',
@@ -90,19 +101,20 @@ const records: SortableRecord[] = Array.from({ length: 16 }, (_, i) => {
   const text = texts[i % texts.length]!;
   const list = lists[i % lists.length]!;
   const held = Object.fromEntries(
-    types.flatMap((type) => {
+    Object.values(fields).flatMap((field) => {
       if (i % 4 === 3) return [];
+      const type = getShownType(field);
       const value =
         type === 'boolean'
           ? { type: 'boolean', value: i % 2 === 0 }
-          : type === 'number' || type === 'rollup'
+          : type === 'number'
             ? { type: 'number', value: (i % 4) - 1 }
             : ['collaborator', 'multi_select', 'relation', 'file'].includes(
                   type
                 )
               ? { type: 'string_array', value: list }
               : { type: 'string', value: text };
-      return [[type, value]];
+      return [[field.id, value]];
     })
   );
   return {
@@ -155,7 +167,7 @@ const field = (fieldId: string, operator: string, value: unknown) =>
     value,
   }) as Extract<DatabaseViewFilterAttributes, { type: 'field' }>;
 
-it.each(['name', 'gone', ...types])(
+it.each(['name', 'gone', ...Object.keys(fields)])(
   'leaves in the same rows as the screen for a filter on %s',
   async (fieldId) => {
     const different: unknown[] = [];

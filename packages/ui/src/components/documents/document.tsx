@@ -23,6 +23,8 @@ import { useBodyNotSaved } from '@colanode/ui/lib/body-saves';
 interface DocumentProps {
   node: LocalNode;
   canEdit: boolean;
+  /** Held back by a lock, not by what this person may do. */
+  locked?: boolean;
   autoFocus?: FocusPosition;
 }
 
@@ -106,6 +108,7 @@ const usePagePresence = (
 const OpenDocument = ({
   node,
   canEdit,
+  locked,
   autoFocus,
   userId,
   connection,
@@ -356,6 +359,7 @@ const OpenDocument = ({
           state={state}
           updates={updates}
           canEdit={canEdit}
+          locked={locked}
           autoFocus={autoFocus}
         />
       )}
