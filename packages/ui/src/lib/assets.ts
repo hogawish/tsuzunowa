@@ -24,4 +24,8 @@ export const defaultIcons = {
   storage: '01jhzfk3d19d8enym86tat3ybeic',
   error: '01jhzfk4naap5xt27cbkj3mbm6ic',
   file: '01jhzfk3gkaz5dnfn1ew16b2pcic',
+  accounts: '01jhzfk4wdmb2jevmr722kn0m8ic',
+  security: '01jhzfk4rsetj2h1jz98073xhyic',
+  agents: '01jhzfk4v3zj6kwg1xj4e6zgnxic',
+  server: '01jhzfk3evd7fmd7w6nqvzryhjic',
 };

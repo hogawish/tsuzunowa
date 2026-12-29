@@ -6,8 +6,8 @@ the account to Unverified and sign-in is refused until an operator approves
 the account. An invited Pending account cannot be approved before registration.
 
 A signed-in, Active [server operator](first-operator.md#who-is-an-operator)
-can use Server administration → Account approvals. The navigation badge shows
-the current waiting count; it refreshes every 30 seconds and when the page
+can use Server administration → Accounts → Account approvals. The badge on
+Accounts shows the current waiting count; it refreshes every 30 seconds and when the page
 is refreshed. The list shows registered accounts and their registration
 name, email and existing Workspace membership roles. Manual email registration does not establish email ownership; verify the identity of the registrant independently before approving. Approval permits sign-in and existing membership/grant access. Approval requires explicit confirmation. An approved account
 becomes Active, its existing Workspace membership names are updated
@@ -40,8 +40,8 @@ account/device login response or by the owner's existing administrative
 configuration tooling. Set `administration.operatorAccountIds` to explicitly
 include that account ID, then set `account.verificationType: "manual"` and
 restart through the normal configuration procedure. Confirm the existing
-operator can sign in, navigate to Server administration, and see Account
-approvals before inviting additional users. An instance that already has an
+operator can sign in, navigate to Server administration → Accounts, and see
+Account approvals before inviting additional users. An instance that already has an
 Active operator simply needs the operator ID configured before enabling
 manual verification.
 
@@ -52,8 +52,8 @@ Workspace creation for normal users.
 
 ## Managing verification mode
 
-An Active server operator can use **Server administration → Account verification
-mode** to choose Automatic, Email verification, or Manual approval. Review and
+An Active server operator can use **Server administration → Accounts → Account
+verification mode** to choose Automatic, Email verification, or Manual approval. Review and
 confirm the change to apply it immediately. The setting is stored in PostgreSQL
 and shared by all server instances using that database. Until the first change,
 the existing `account.verificationType` configuration remains authoritative.

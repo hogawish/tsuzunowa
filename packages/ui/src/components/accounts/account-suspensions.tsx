@@ -90,7 +90,7 @@ export const AccountSuspensions = ({ accountId }: { accountId: string }) => {
   return (
     <section className="space-y-4 border-b pb-6">
       <div>
-        <h3 className="text-xl font-semibold">Accounts</h3>
+        <h3 className="text-xl font-semibold">Account suspension</h3>
         <p className="text-sm text-muted-foreground">
           Suspend the account of someone who has left. They are signed out
           everywhere and cannot sign in until you resume the account. What they

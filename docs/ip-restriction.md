@@ -1,8 +1,8 @@
 # IP restriction
 
 Server operators can limit the whole server to a list of IP addresses and ranges
-in **Server administration → IP restriction**. It is off by default, and a
-server that leaves it off behaves as before.
+in **Server administration → Security → IP restriction**. It is off by default,
+and a server that leaves it off behaves as before.
 
 While it is on, every request from another address is refused: sign-in, sync,
 attachments, Agent keys, management keys and open WebSocket connections. There

@@ -1,7 +1,7 @@
 # The first operator of a new server
 
-A server operator manages the whole server: accounts, sign-in rules, storage and
-the other pages of Server administration.
+A server operator manages the whole server: accounts, security, storage and the
+other menus under Server administration.
 
 A server does not need one. Without any settings, people open a new server,
 register and create Workspaces right away. For an organization, turn on the setup

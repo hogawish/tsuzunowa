@@ -101,8 +101,8 @@ nothing is deleted outside. To go on:
 1. If another server wrote to the storage until now, first take that right away
    from it at the storage: revoke its key, or its permission on the file server.
 2. Give this server a new key that may write, if it needs one, and restart it.
-3. Open **External storage** in Server administration and choose **Check
-   storage**. It compares the storage with the database, and also watches for
+3. Open **Server administration → Storage & usage → External storage** and choose
+   **Check storage**. It compares the storage with the database, and also watches for
    some minutes whether another server is still writing there. If one is, this
    server cannot take the storage over.
 4. If it offers **Reconnect files**, choose that. These were moved after the
