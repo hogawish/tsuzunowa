@@ -389,6 +389,28 @@ describe('writes that arrive under the old column', () => {
     expect(
       replaceFieldReferences({ r: rollup as never }, 'old', 'new')
     ).toEqual({ r: { ...rollup, targetFieldId: 'new' } });
+    const formula = {
+      id: 'f',
+      type: 'rollup',
+      expression: 'IF([old] > 1, "[old]", [older])',
+    };
+    expect(
+      replaceFieldReferences({ f: formula as never }, 'old', 'new')
+    ).toEqual({
+      f: { ...formula, expression: 'IF([new] > 1, "[old]", [older])' },
+    });
+  });
+
+  it('points a formula made on a device that was offline at the new one', () => {
+    const { field } = change([{ old: text('1') }], start('text'), 'number');
+    const before = { [field.id]: field } as Record<string, FieldAttributes>;
+    const formula = { id: 'f', type: 'rollup', expression: '[old] * 2' };
+    expect(adaptLateFields(before, { ...before, f: formula as never })).toEqual(
+      {
+        ...before,
+        f: { ...formula, expression: `[${field.id}] * 2` },
+      }
+    );
   });
 });
 

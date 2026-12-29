@@ -1,4 +1,7 @@
 import {
+  getErrorText,
+  getShownType,
+  isErrorValue,
   isLinkAddress,
   readFieldCell,
   type DatabaseViewLayout,
@@ -158,9 +161,11 @@ export const renderValue = (
       if (cell === null) return { html: missing('Not available') };
       // An old result must not pass for the current one.
       if (cell?.isCalculating) return { html: missing('Calculating') };
-      return typeof cell?.value === 'number'
-        ? { html: String(cell.value), key: cell.value }
-        : { html: '' };
+      if (!cell || cell.value === null) return { html: '' };
+      if (isErrorValue(cell.value))
+        return { html: missing(escapeHtml(getErrorText(cell.value))) };
+      const shown = { ...field, type: getShownType(field) } as FieldAttributes;
+      return renderValue(shown, record, references);
     }
     case 'number':
       return typeof value === 'number'
@@ -469,8 +474,8 @@ const renderView = function* ({
       ...columns.map(({ field }, index) => ({
         id: String(index),
         name: field.name,
-        // The reader's page compares a result like any other number.
-        type: field.type === 'rollup' ? 'number' : field.type,
+        // The reader's page compares a result like any other value.
+        type: getShownType(field),
       })),
     ]),
   }) +
@@ -486,7 +491,7 @@ const renderView = function* ({
       ? tag(
           'p',
           { class: 'view-note' },
-          'Rows may be missing or in another place: a rollup of this view was still being calculated.'
+          'Rows may be missing or in another place: a rollup or formula of this view was still being calculated.'
         )
       : '');
   yield* draw();

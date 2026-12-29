@@ -11,11 +11,16 @@ import { sql, type Kysely, type Transaction } from 'kysely';
 import {
   AccountStatus,
   adaptViewToField,
+  changeField,
+  compareFormulas,
   convertRow,
+  findFormulaReads,
   generateId,
   getNodeModel,
+  getRollupSource,
   IdType,
   isConvertibleField,
+  isFormula,
   maxConvertedOptions,
   OptionNames,
   planFieldChange,
@@ -26,6 +31,7 @@ import {
   type ConvertibleField,
   type ConvertibleFieldType,
   type DatabaseAttributes,
+  type DatabaseNode,
   type DatabaseViewAttributes,
   type FieldChangeInput,
   type FieldChangePreview,
@@ -34,6 +40,7 @@ import {
   type NodeAttributes,
   type RecordAttributes,
   type SelectOptionAttributes,
+  type StoredResults,
   type WorkspaceRole,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
@@ -306,12 +313,12 @@ export const previewFieldChange = async (
   userId: string,
   input: FieldChangeInput
 ): Promise<FieldChangePreview> => {
-  const { from, to, views, rollups, notionSync } = await inTransaction(
-    workspaceId,
-    userId,
-    false,
-    async (ctx) => {
-      const { node } = await readDatabase(ctx, input.databaseId);
+  const { from, to, views, rollups, formulas, stopped, notionSync } =
+    await inTransaction(workspaceId, userId, false, async (ctx) => {
+      const { node, row: databaseRow } = await readDatabase(
+        ctx,
+        input.databaseId
+      );
       const from = readField(node, input.fieldId);
       checkInput(from, input);
       const to = planTarget(from, { ...input, newId: input.fieldId + '-new' });
@@ -326,6 +333,7 @@ export const previewFieldChange = async (
         }
       );
       const rollups: string[] = [];
+      const stopped: string[] = [];
       if (to.type !== 'number')
         for (const { row, names } of await readReferring(
           ctx.trx,
@@ -335,17 +343,54 @@ export const previewFieldChange = async (
           // Somebody else's database is not named to a person who cannot
           // open it.
           const seen = await readRepairNode(ctx, row.id).catch(() => null);
+          if (!seen) continue;
           const { fields } = row.attributes as DatabaseAttributes;
-          if (seen) rollups.push(...names.map((id) => fields[id]!.name));
+          const lost = names.filter((id) => !isFormula(fields[id]));
+          rollups.push(...lost.map((id) => fields[id]!.name));
+          if (row.id === input.databaseId) continue;
+          const summed = lost.filter((id) => {
+            const field = fields[id]!;
+            return (
+              from.type === 'number' &&
+              field.type === 'rollup' &&
+              getRollupSource(field, fields)?.targetFieldId === from.id
+            );
+          });
+          for (const [id, { all }] of findFormulaReads(fields))
+            if (summed.some((read) => all.has(read)))
+              stopped.push(fields[id]!.name);
         }
+      const related = new Map<string, DatabaseNode>();
+      for (const field of Object.values(node.fields)) {
+        if (field.type !== 'relation' || !field.databaseId) continue;
+        // A formula over rows this person cannot open is not told of either.
+        const seen = await readRepairNode(ctx, field.databaseId).catch(
+          () => null
+        );
+        if (seen?.node.type === 'database')
+          related.set(field.databaseId, seen.node);
+      }
+      const formulas = compareFormulas(
+        { rootId: databaseRow.root_id, fields: node.fields },
+        from,
+        to,
+        (id) => related.get(id)
+      );
       const sync = await ctx.trx
         .selectFrom('notion_sync_targets')
         .select('database_id')
         .where('database_id', '=', input.databaseId)
         .executeTakeFirst();
-      return { from, to, views, rollups, notionSync: !!sync };
-    }
-  );
+      return {
+        from,
+        to,
+        views,
+        rollups,
+        formulas,
+        stopped,
+        notionSync: !!sync,
+      };
+    });
 
   const known = Object.keys(targetOptions(to) ?? {}).length;
   const options = new OptionNames(targetOptions(to) ?? {}, true);
@@ -358,6 +403,10 @@ export const previewFieldChange = async (
     options: { added: 0, total: known, max: maxConvertedOptions },
     views,
     rollups,
+    formulas: [
+      ...formulas.formulas,
+      ...stopped.map((name) => ({ name, errors: 0, changed: 0, stops: true })),
+    ],
     notionSync,
   };
   let cursor = '';
@@ -367,8 +416,17 @@ export const previewFieldChange = async (
       cursor,
       limit: 2_000,
     });
-    for (const { attributes } of rows) {
-      const { status } = convertRow(attributes.fields, from, to, options);
+    const results = formulas.formulas.length
+      ? await readSavedResults(rows.map(({ id }) => id))
+      : null;
+    for (const { id, attributes } of rows) {
+      const { status, value } = convertRow(
+        attributes.fields,
+        from,
+        to,
+        options
+      );
+      if (results) formulas.addRow(attributes, value, results.get(id) ?? {});
       preview.total += 1;
       preview[status] += 1;
       if (status !== 'unconverted' || preview.samples.length >= 5) continue;
@@ -385,6 +443,17 @@ export const previewFieldChange = async (
     preview.options.total = known + options.added;
   } else preview.options.total = 0;
   return preview;
+};
+
+/** The rollups that formulas read, as they were last worked out. */
+const readSavedResults = async (recordIds: string[]) => {
+  if (!recordIds.length) return new Map<string, StoredResults>();
+  const rows = await database
+    .selectFrom('record_results')
+    .select(['record_id', 'data'])
+    .where('record_id', 'in', recordIds)
+    .execute();
+  return new Map(rows.map((row) => [row.record_id, row.data as StoredResults]));
 };
 
 const cellText = (record: RecordAttributes, field: ConvertibleField) => {
@@ -742,9 +811,7 @@ const switchField = async (state: State) => {
       events.push(
         await writeNode(trx, state.databaseId, ctx.user.id, (attributes) => {
           const current = attributes as DatabaseAttributes;
-          const fields = replaceFieldReferences(current.fields, from.id, to.id);
-          delete fields[from.id];
-          return { ...current, fields: { ...fields, [to.id]: to } };
+          return { ...current, fields: changeField(current.fields, from, to) };
         })
       );
       return events;

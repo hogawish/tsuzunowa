@@ -1,6 +1,7 @@
 import { createLogger } from '@colanode/server/lib/logger';
 import {
   calculateSpace,
+  findCalculatedSpaces,
   findChangedSpaces,
 } from '@colanode/server/lib/record-results';
 
@@ -17,6 +18,8 @@ class ResultService {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running: Promise<void> | undefined;
   private stopped = true;
+  /** Spaces to look at once, whether or not something changed there. */
+  private unchecked: Set<string> | undefined;
   private readonly restingUntil = new Map<string, number>();
 
   public start() {
@@ -40,7 +43,12 @@ class ResultService {
 
   private async run() {
     try {
-      const changed = await findChangedSpaces();
+      // This version can calculate what the one before it did not.
+      this.unchecked ??= new Set(await findCalculatedSpaces());
+      const changed = new Set([
+        ...(await findChangedSpaces()),
+        ...this.unchecked,
+      ]);
       for (const [rootId, until] of this.restingUntil)
         if (until <= Date.now()) this.restingUntil.delete(rootId);
       for (const rootId of changed) {
@@ -55,7 +63,7 @@ class ResultService {
   private async calculate(rootId: string) {
     const start = Date.now();
     try {
-      await calculateSpace(rootId);
+      if (await calculateSpace(rootId)) this.unchecked?.delete(rootId);
     } catch (error) {
       logger.error({ err: error, rootId }, 'Could not calculate a space');
       this.restingUntil.set(rootId, Date.now() + LONGEST_REST_MS);

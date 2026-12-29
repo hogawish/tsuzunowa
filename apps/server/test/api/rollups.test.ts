@@ -10,6 +10,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { createRecordResults } from '@colanode/server/data/migrations/00088-create-record-results';
+import { indexFormulas } from '@colanode/server/data/migrations/00090-index-formulas';
 import {
   createNode,
   deleteNodeFromMutation,
@@ -20,6 +21,7 @@ import {
   findChangedSpaces,
 } from '@colanode/server/lib/record-results';
 import { jobService } from '@colanode/server/services/job-service';
+import { resultService } from '@colanode/server/services/result-service';
 import { RecordResultsSynchronizer } from '@colanode/server/synchronizers/record-results';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
@@ -146,6 +148,7 @@ const seedProjects = async (
     projects,
     project,
     first,
+    second,
     hours,
     relation,
     count,
@@ -153,7 +156,8 @@ const seedProjects = async (
   };
 };
 
-it('shows a guest the rollups of a shared page only while the rows behind them are shared too', async () => {
+/** Somebody who sees only the pages that are shared with them. */
+const seedGuest = async () => {
   const [owner, guest] = [await createAccount(), await createAccount()];
   const workspace = await createWorkspace({ createdBy: owner.id });
   const admin = await createUser({
@@ -201,6 +205,12 @@ it('shows a guest the rollups of a shared page only while the rows behind them a
     expect(response.statusCode, response.body).toBe(200);
     return response;
   };
+  return { headers, place, rootId, seeded, share, view, exported };
+};
+
+it('shows a guest the rollups of a shared page only while the rows behind them are shared too', async () => {
+  const { headers, place, rootId, seeded, share, view, exported } =
+    await seedGuest();
   const cells = (sum: number) => ({
     [seeded.count]: { value: 2, isCalculating: false },
     [seeded.sum]: { value: sum, isCalculating: false },
@@ -239,7 +249,7 @@ it('shows a guest the rollups of a shared page only while the rows behind them a
   });
   expect(closed.body).not.toContain(seeded.hours);
   expect((await exported()).json().rollups).toEqual({});
-  expect((await exported(guestHeaders, seeded.projects)).body).not.toContain(
+  expect((await exported(undefined, seeded.projects)).body).not.toContain(
     seeded.hours
   );
 
@@ -285,7 +295,7 @@ it('shows a guest the rollups of a shared page only while the rows behind them a
     cells(5)
   );
 
-  await archive(workspace.id, headers, seeded.taskPage, true);
+  await archive(place.workspaceId, headers, seeded.taskPage, true);
   expect((await view()).json().rollups.values[seeded.project]).toEqual(
     cells(5)
   );
@@ -295,7 +305,7 @@ it('shows a guest the rollups of a shared page only while the rows behind them a
   await share(seeded.taskPage, false);
   expect((await view()).json().rollups.values).toEqual({});
   expect((await exported()).json().rollups).toEqual({});
-  await archive(workspace.id, headers, seeded.taskPage, false);
+  await archive(place.workspaceId, headers, seeded.taskPage, false);
   expect((await view()).json().rollups.values).toEqual({});
 });
 
@@ -355,6 +365,11 @@ it('writes rollups to static web pages for those who can read the rows behind th
     },
     filters,
   });
+  const [more, label] = await addFormulas(place, projects, ([a]) => [
+    [`[${sum}] + 1`, 'number'],
+    [`"Total " & [${a}]`, 'text'],
+    ['1 / 0', 'number'],
+  ]);
   const setFilters = (next: typeof filters | object) =>
     updateNode({
       ...place,
@@ -390,6 +405,10 @@ it('writes rollups to static web pages for those who can read the rows behind th
   expect(filtered).toContain(`data-key="${SECRET}"`);
   expect(filtered).toContain('title="Sum of Hours in Tasks"');
   expect(filtered).toContain('title="Number of rows in Tasks"');
+  expect(filtered).toContain(`data-key="${SECRET + 1}"`);
+  expect(filtered).toContain(`>Total ${SECRET + 1}<`);
+  expect(filtered).toContain('Error: Division by zero');
+  expect(filtered).toMatch(/title="= \[[^\]]+\] \+ 1"/);
   // A row that the filter hides is nowhere in the archive.
   expect(filtered).not.toContain('Without tasks');
   // A row that is exported by itself has them too.
@@ -400,12 +419,21 @@ it('writes rollups to static web pages for those who can read the rows behind th
   await share(projectPage, true);
   // For somebody who cannot tell, no row matches, as in the app.
   expect(await exported(guestHeaders)).not.toContain('class="row-link"');
+  await setFilters({
+    f: { ...filters.f, fieldId: label, operator: 'ends_with', value: '.25' },
+  });
+  const byText = await exported(headers);
+  expect(byText).toContain(String(SECRET));
+  expect(byText).not.toContain('Without tasks');
+  await setFilters({ f: { ...filters.f, fieldId: more } });
+  expect(await exported(headers)).not.toContain('Without tasks');
   await setFilters({});
   const closed = await exported(guestHeaders);
   expect(closed).toContain('Without tasks');
   expect(closed).toContain('Not available');
   expect(closed).not.toContain(String(SECRET));
   expect(closed).not.toContain('Hours');
+  expect(closed).not.toContain('Total');
   expect(await exported(guestHeaders, seeded.project)).not.toContain(
     String(SECRET)
   );
@@ -791,11 +819,231 @@ it('goes on counting after its migration was rolled back and applied again', asy
         return BigInt(rows[0]!.revision);
       };
       const sent = await save();
+      await indexFormulas.down!(tx);
       await createRecordResults.down!(tx);
       await createRecordResults.up(tx);
+      await indexFormulas.up(tx);
       // A device asks for what is higher than the last one it was sent.
       expect(await save()).toBeGreaterThan(sent);
       throw done;
     })
   ).rejects.toBe(done);
+});
+
+const setFields = (
+  place: Place,
+  nodeId: string,
+  change: (fields: DatabaseAttributes['fields']) => void
+) =>
+  updateNode({
+    ...place,
+    nodeId,
+    updater: (attributes) => {
+      if (attributes.type !== 'database') return null;
+      change((attributes as DatabaseAttributes).fields);
+      return attributes;
+    },
+  });
+
+/** Adds formulas, each named by a letter, and gives their ids. */
+const addFormulas = async (
+  place: Place,
+  nodeId: string,
+  make: (ids: string[]) => [expression: string, resultType: string][]
+) => {
+  const ids = Array.from({ length: 5 }, () => generateId(IdType.Field));
+  await setFields(place, nodeId, (fields) =>
+    make(ids).forEach(([expression, resultType], index) => {
+      const id = ids[index]!;
+      fields[id] = {
+        id,
+        type: 'rollup',
+        name: `Formula ${index}`,
+        index: `b${index}`,
+        expression,
+        resultType,
+      };
+    })
+  );
+  return ids;
+};
+
+it('shows a guest a formula only when every rollup behind it may be seen', async () => {
+  const { headers, place, rootId, seeded, share, view, exported } =
+    await seedGuest();
+  const [near, far, own] = await addFormulas(
+    place,
+    seeded.projects,
+    ([a, b]) => [
+      [`[${seeded.sum}] + 1`, 'number'],
+      [`"Hours: " & [${a}]`, 'text'],
+      ['LEN([name])', 'number'],
+      [`IF(FALSE, [${b}], 0)`, 'number'],
+    ]
+  );
+  await calculateSpace(rootId);
+  await share(seeded.projectPage, true);
+
+  const closed = await view();
+  expect(closed.json().rollups.values[seeded.project]).toEqual({
+    [own!]: { value: 7, isCalculating: false },
+  });
+  expect(closed.json().rollups.unavailable).toHaveLength(5);
+  expect(closed.body).not.toContain(String(SECRET + 1));
+  expect(closed.body).not.toContain('Hours: ');
+  expect(closed.json().database.fields[far!]).not.toHaveProperty('expression');
+  expect(closed.json().database.fields[own!]).toMatchObject({
+    expression: 'LEN([name])',
+  });
+  const page = (await exported(undefined, seeded.projects)).body;
+  expect(page).not.toContain('Hours: ');
+
+  await share(seeded.taskPage, true);
+  const open = (await view()).json();
+  expect(open.rollups.values[seeded.project]).toMatchObject({
+    [near!]: { value: SECRET + 1 },
+    [far!]: { value: `Hours: ${SECRET + 1}` },
+  });
+  // Whoever is given a result can read how it came about.
+  expect(open.database.fields[near!].expression).toBe(`[${seeded.sum}] + 1`);
+  expect((await exported()).json().rollups[near!]).toEqual({
+    status: 'ready',
+    value: SECRET + 1,
+    expression: `[${seeded.sum}] + 1`,
+    resultType: 'number',
+  });
+
+  await share(seeded.taskPage, false);
+  expect((await view()).body).not.toContain(String(SECRET + 1));
+  expect((await view(headers)).body).toContain(String(SECRET + 1));
+});
+
+it('follows every change that a formula depends on', async () => {
+  const space = await seedSpace();
+  const status = generateId(IdType.Field);
+  const change = (update: Parameters<typeof setFields>[2]) =>
+    setFields(space.place, space.projects, update);
+  await change((fields) => {
+    fields[status] = {
+      id: status,
+      type: 'select',
+      name: 'Status',
+      index: 'a5',
+      options: { o: { id: 'o', name: 'Open', color: 'red', index: 'a0' } },
+    };
+  });
+  const [half, label, broken] = await addFormulas(
+    space.place,
+    space.projects,
+    ([a]) => [
+      [`[${space.sum}] / [${space.count}]`, 'number'],
+      [`[${status}] & " " & ROUND([${a}], 0)`, 'text'],
+      ['1 / 0', 'number'],
+    ]
+  );
+  const read = async () => {
+    await space.calculated();
+    const { data } = await database
+      .selectFrom('record_results')
+      .select('data')
+      .where('record_id', '=', space.project)
+      .executeTakeFirstOrThrow();
+    return [half, label, broken].map((id) => data[id!]?.[1]);
+  };
+  await space.setField(space.first, space.hours, { type: 'number', value: 9 });
+  const error = { error: 'zero' };
+  expect(await read()).toEqual([5, ' 5', error]);
+  // Of the row itself, of a related one, and of the settings of either.
+  await space.setField(space.project, status, { type: 'string', value: 'o' });
+  expect(await read()).toEqual([5, 'Open 5', error]);
+  await space.setField(space.first, space.hours, { type: 'number', value: 19 });
+  expect(await read()).toEqual([10, 'Open 10', error]);
+  await change((fields) => {
+    const field = fields[status]!;
+    if (field.type === 'select') field.options!.o!.name = 'Closed';
+  });
+  expect(await read()).toEqual([10, 'Closed 10', error]);
+  await change((fields) => {
+    delete fields[status];
+  });
+  expect(await read()).toEqual([10, { error: 'field' }, error]);
+  await change((fields) => {
+    const field = fields[half!]!;
+    if (field.type === 'rollup') field.expression = '3';
+    delete fields[space.sum];
+  });
+  expect(await read()).toEqual([3, { error: 'field' }, error]);
+});
+
+it('calculates a database that has formulas and nothing else', async () => {
+  const space = await seedSpace();
+  await setFields(space.place, space.projects, (fields) => {
+    for (const id of [space.relation, space.count, space.sum])
+      delete fields[id];
+  });
+  await space.calculated();
+  expect(await space.read()).toMatchObject({ count: undefined });
+  const [formula] = await addFormulas(space.place, space.tasks, () => [
+    [`[${space.hours}] * 2`, 'number'],
+  ]);
+  expect(await findChangedSpaces()).toContain(space.rootId);
+  await space.calculated();
+  const { data } = await database
+    .selectFrom('record_results')
+    .select('data')
+    .where('record_id', '=', space.second)
+    .executeTakeFirstOrThrow();
+  expect(data[formula!]![1]).toBe(2);
+  // The name in the plan shows that the search for databases uses the index.
+  const { rows } = await sql<{ 'QUERY PLAN': string }>`
+    EXPLAIN SELECT id FROM nodes WHERE type = 'database' AND
+      jsonb_path_exists(attributes,
+        '$.fields.* ? (exists(@.relationFieldId) || exists(@.expression))')
+  `.execute(database);
+  expect(JSON.stringify(rows)).toContain('nodes_with_calculations_idx');
+});
+
+it('gives an agent an error as one, and never the old value', async () => {
+  const agent = await seedAgent(app, '127.35');
+  const place = { workspaceId: agent.workspaceId, userId: agent.userId };
+  const near = await seedProjects(place, agent.space);
+  const [formula] = await addFormulas(place, near.projects, () => [
+    [`1 / ([${near.count}] - 2)`, 'number'],
+  ]);
+  const read = async () => {
+    const response = await agent.read('GET', near.project);
+    return response.json().rollups[formula!];
+  };
+  const settings = {
+    expression: `1 / ([${near.count}] - 2)`,
+    resultType: 'number',
+  };
+  expect(await read()).toEqual({ status: 'calculating', ...settings });
+  await calculateSpace(agent.space);
+  expect(await read()).toEqual({
+    status: 'error',
+    error: 'Error: Division by zero',
+    ...settings,
+  });
+});
+
+it('calculates after a start what an earlier version left out', async () => {
+  const space = await seedSpace();
+  const { revision } = await space.calculated();
+  // An earlier version went past the settings of a field it did not know.
+  await sql`UPDATE record_results SET data = data - ${space.sum}::text
+    WHERE record_id = ${space.project}`.execute(database);
+  await sql`UPDATE result_progress SET definitions = '{}'
+    WHERE root_id = ${space.rootId}`.execute(database);
+  expect(await findChangedSpaces()).not.toContain(space.rootId);
+  resultService.start();
+  try {
+    await vi.waitFor(
+      async () => expect(await space.read()).toMatchObject({ sum: SECRET }),
+      { timeout: 10_000 }
+    );
+  } finally {
+    await resultService.stop();
+  }
+  expect((await space.read()).revision).not.toBe(revision);
 });

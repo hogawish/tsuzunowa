@@ -5,7 +5,6 @@ import {
   ArrowRightLeft,
   EyeOff,
   Filter,
-  Sigma,
   Trash2,
 } from 'lucide-react';
 import { Resizable } from 're-resizable';
@@ -13,12 +12,12 @@ import { Fragment, useCallback, useRef, useState } from 'react';
 import { useDrag, useDrop } from 'react-dnd';
 
 import { LocalNode, ViewField } from '@colanode/client/types';
-import { isConvertibleField } from '@colanode/core';
+import { getFieldKind, isConvertibleField, isFormula } from '@colanode/core';
+import { CalculationDialog } from '@colanode/ui/components/databases/fields/calculation-dialog';
 import { FieldDeleteDialog } from '@colanode/ui/components/databases/fields/field-delete-dialog';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { FieldRenameInput } from '@colanode/ui/components/databases/fields/field-rename-input';
 import { FieldTypeDialog } from '@colanode/ui/components/databases/fields/field-type-dialog';
-import { RollupSettingsDialog } from '@colanode/ui/components/databases/fields/rollup-settings-dialog';
 import {
   Popover,
   PopoverContent,
@@ -47,7 +46,7 @@ export const TableViewFieldHeader = ({
   const [openPopover, setOpenPopover] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [showTypeDialog, setShowTypeDialog] = useState(false);
-  const [showRollupSettings, setShowRollupSettings] = useState(false);
+  const [showCalculation, setShowCalculation] = useState(false);
 
   const resize = usePacedMutations<number, LocalNode>({
     onMutate: (value) => {
@@ -192,7 +191,10 @@ export const TableViewFieldHeader = ({
               )}
               ref={dragDropRef as React.LegacyRef<HTMLDivElement>}
             >
-              <FieldIcon type={viewField.field.type} className="size-4" />
+              <FieldIcon
+                type={getFieldKind(viewField.field)}
+                className="size-4"
+              />
               <p>{viewField.field.name}</p>
             </div>
           </PopoverTrigger>
@@ -254,11 +256,16 @@ export const TableViewFieldHeader = ({
                 className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent rounded-sm"
                 onClick={() => {
                   setOpenPopover(false);
-                  setShowRollupSettings(true);
+                  setShowCalculation(true);
                 }}
               >
-                <Sigma className="size-4" />
-                <span>Rollup settings</span>
+                <FieldIcon
+                  type={getFieldKind(viewField.field)}
+                  className="size-4"
+                />
+                <span>
+                  {isFormula(viewField.field) ? 'Formula' : 'Rollup settings'}
+                </span>
               </div>
             )}
             {canChange && (
@@ -290,10 +297,10 @@ export const TableViewFieldHeader = ({
           onClose={() => setShowTypeDialog(false)}
         />
       )}
-      {showRollupSettings && viewField.field.type === 'rollup' && (
-        <RollupSettingsDialog
+      {showCalculation && viewField.field.type === 'rollup' && (
+        <CalculationDialog
           field={viewField.field}
-          onOpenChange={setShowRollupSettings}
+          onOpenChange={setShowCalculation}
         />
       )}
       {showDeleteDialog && (

@@ -9,6 +9,7 @@ import {
   getRollupKey,
   getRollupSource,
   rollupAggregations,
+  sortRollups,
   type FieldAttributes,
 } from '@colanode/core';
 
@@ -341,4 +342,115 @@ it('returns rows without the results, which are not theirs to save', async () =>
   expect(Object.keys((row as unknown as { fields: Row }).fields)).toEqual([
     'tasks',
   ]);
+});
+
+it('filters and sorts all rows by a formula of any type', async () => {
+  const formulas = Object.fromEntries(
+    ['number', 'text', 'date', 'boolean'].map((resultType) => [
+      resultType,
+      {
+        id: resultType,
+        type: 'rollup',
+        name: resultType,
+        index: 'c',
+        expression: '[sum] + 1',
+        resultType,
+      },
+    ])
+  ) as unknown as Record<string, FieldAttributes>;
+  const fields = { ...projectFields, ...formulas };
+  put('projectDb', 'database', 'space', { fields });
+  const { sources } = sortRollups({ rootId: 'space', fields }, () => ({
+    type: 'database',
+    rootId: 'space',
+    fields: byId([{ id: 'hours', type: 'number' } as never]) as never,
+  }));
+  const values = {
+    p1: [2, 'äpple', '2026-02-01', true],
+    p2: [10, 'Zebra', '2025-12-31', false],
+    p3: [null, null, null, null],
+    p4: Array(4).fill({ error: 'zero' }),
+  } as Record<string, unknown[]>;
+  await saveRecordResults(
+    database,
+    Object.entries(values).map(([recordId, row]) => ({
+      type: 'result' as const,
+      rootId: 'space',
+      recordId,
+      data: Object.fromEntries(
+        Object.keys(formulas).map((id, index) => [
+          id,
+          [sources.get(id)!.key, row[index]] as never,
+        ])
+      ),
+    }))
+  );
+  const show = (input: Partial<RankedRecordsQueryInput>) =>
+    ranked({ fields: Object.values(fields), ...input });
+
+  expect((await read()).values.p4!.text).toEqual({
+    value: { error: 'zero' },
+    isCalculating: false,
+  });
+  expect(await show({ predicate: fn('gt', ref('number'), val(3)) })).toEqual([
+    'p2',
+  ]);
+  expect(
+    await show({ predicate: fn('eq', ref('boolean'), val(true)) })
+  ).toEqual(['p1']);
+  expect(
+    await show({ predicate: fn('lt', ref('date'), val('2026-01-01')) })
+  ).toEqual(['p2']);
+  // SQLite does not fold these letters, so this goes through the comparator.
+  expect(
+    await show({ predicate: fn('ilike', ref('text'), val('ÄPP%')) })
+  ).toEqual(['p1']);
+  // An error is no value: it is found among the empty ones, p5 without a result.
+  expect(await show({ predicate: fn('isNull', ref('text')) })).toEqual([
+    'p3',
+    'p4',
+    'p5',
+  ]);
+  for (const id of ['number', 'date'])
+    expect(await show({ sorts: [sort(id, 'desc')] })).toEqual([
+      'p3',
+      'p4',
+      'p5',
+      ...(id === 'number' ? ['p2', 'p1'] : ['p1', 'p2']),
+    ]);
+  expect((await show({ sorts: [sort('text')] })).slice(3)).toEqual([
+    'p1',
+    'p2',
+  ]);
+  expect(
+    (await show({ sorts: [sort('boolean'), sort('name', 'desc')] })).slice(3)
+  ).toEqual(['p2', 'p1']);
+
+  const count = async (fieldId: string, operator: string, value?: unknown) => {
+    const handler = new RecordFieldValueCountQueryHandler({} as never);
+    Object.assign(handler, {
+      getWorkspace: () => ({ database, userId: 'u' }),
+    });
+    const result = await handler.handleQuery({
+      type: 'record.field.value.count',
+      userId: 'u',
+      databaseId: 'projectDb',
+      fieldId: 'group',
+      filters: [filter(fieldId, operator, value as never)],
+    } as never);
+    return (JSON.stringify(result).match(/"count":(\d+)/) ??
+      JSON.stringify(result).match(/(\d+)/))![1];
+  };
+  expect(await count('text', 'contains', 'ebr')).toBe('1');
+  expect(await count('date', 'is_on_or_after', '2026-01-01')).toBe('1');
+  expect(await count('boolean', 'is_false')).toBe('4');
+  expect(await count('number', 'is_not_empty')).toBe('2');
+
+  // The rollup behind them stands for a change to a related row.
+  sqlite.exec(`INSERT INTO node_updates VALUES ('u1', 't1')`);
+  expect((await read()).values.p1!.number!.isCalculating).toBe(true);
+  expect((await read()).values.p2!.number!.isCalculating).toBe(false);
+  expect(
+    await isAnyRollupChanging(database, 'projectDb', ['number'], undefined)
+  ).toBe(true);
 });

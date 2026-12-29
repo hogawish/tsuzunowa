@@ -5,8 +5,11 @@ import {
   getIdType,
   IdType,
   isConvertibleField,
+  isFormula,
+  mapFormulaFields,
   previousFields,
   readFieldCell,
+  SpecialId,
   TRANSFER_ORIGIN_KEY,
   type Block,
   type DatabaseAttributes,
@@ -239,15 +242,21 @@ const planDatabase = (
 };
 
 /**
- * Points the rollups of a planned database at the new ids of its own columns
- * and of the columns they read. Run once every database has its new ids.
+ * Points the rollups and formulas of a planned database at the new ids of its
+ * own columns and of the columns they read. Run once every database has its new
+ * ids.
  */
 const planRollups = (
   { fields, map }: PlannedDatabase,
   databases: ReadonlyMap<string, PlannedDatabase>
 ) => {
   for (const field of Object.values(fields)) {
-    if (field.type !== 'rollup' || !field.relationFieldId) continue;
+    if (field.type !== 'rollup') continue;
+    if (isFormula(field))
+      field.expression = mapFormulaFields(field.expression, (id) =>
+        id === SpecialId.Name ? id : (map.field(id) ?? id)
+      );
+    if (!field.relationFieldId) continue;
     const relation = map.fields.get(field.relationFieldId);
     const target =
       relation?.type === 'relation' && relation.databaseId

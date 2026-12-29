@@ -7,6 +7,7 @@ import { z } from 'zod/v4';
 import { MutationError, MutationErrorCode } from '@colanode/client/mutations';
 import type { LocalNode } from '@colanode/client/types';
 import {
+  formulaResultTypes,
   compareString,
   FieldAttributes,
   FieldType,
@@ -17,6 +18,11 @@ import {
 } from '@colanode/core';
 import { DatabaseSelect } from '@colanode/ui/components/databases/database-select';
 import { FieldTypeSelect } from '@colanode/ui/components/databases/fields/field-type-select';
+import {
+  checkFormula,
+  FormulaSettings,
+  useFormulaLabels,
+} from '@colanode/ui/components/databases/fields/formula-settings';
 import {
   isRollupComplete,
   RollupSettings,
@@ -49,6 +55,7 @@ const formSchema = z.object({
     z.literal('date'),
     z.literal('email'),
     z.literal('file'),
+    z.literal('formula'),
     z.literal('multi_select'),
     z.literal('number'),
     z.literal('phone'),
@@ -66,6 +73,10 @@ const formSchema = z.object({
     targetFieldId: true,
     aggregation: true,
   }),
+  formula: z.object({
+    text: z.string(),
+    resultType: z.enum(formulaResultTypes),
+  }),
 });
 
 const defaultValues: FieldCreateFormValues = {
@@ -73,6 +84,7 @@ const defaultValues: FieldCreateFormValues = {
   type: 'text',
   relationDatabaseId: null,
   rollup: { relationFieldId: null, targetFieldId: null, aggregation: 'count' },
+  formula: { text: '', resultType: 'number' },
 };
 
 type FieldCreateFormValues = z.infer<typeof formSchema>;
@@ -104,8 +116,13 @@ export const FieldCreatePopover = ({
 
   const type = useStore(form.store, (state) => state.values.type);
   const rollup = useStore(form.store, (state) => state.values.rollup);
+  const formula = useStore(form.store, (state) => state.values.formula);
+  const labels = useFormulaLabels();
   const isComplete =
-    type !== 'rollup' || isRollupComplete(rollup, database.fields);
+    type === 'rollup'
+      ? isRollupComplete(rollup, database.fields)
+      : type !== 'formula' ||
+        'expression' in checkFormula(formula.text, database.fields, labels);
 
   const handleCancelClick = () => {
     setOpen(false);
@@ -137,6 +154,12 @@ export const FieldCreatePopover = ({
         return null;
       }
 
+      const written =
+        values.type === 'formula'
+          ? checkFormula(values.formula.text, database.fields, labels)
+          : undefined;
+      if (written && 'error' in written) throw new Error(written.error);
+
       const fieldId = generateId(IdType.Field);
       const change = (draft: LocalNode) => {
         if (draft.type !== 'database') {
@@ -151,7 +174,8 @@ export const FieldCreatePopover = ({
 
         const newField: FieldAttributes = {
           id: fieldId,
-          type: values.type as FieldType,
+          type:
+            values.type === 'formula' ? 'rollup' : (values.type as FieldType),
           name: values.name,
           index,
         };
@@ -161,7 +185,12 @@ export const FieldCreatePopover = ({
         }
 
         if (newField.type === 'rollup') {
-          Object.assign(newField, values.rollup);
+          Object.assign(
+            newField,
+            written
+              ? { ...written, resultType: values.formula.resultType }
+              : values.rollup
+          );
         }
 
         draft.fields[fieldId] = newField;
@@ -270,6 +299,18 @@ export const FieldCreatePopover = ({
                     <RollupSettings
                       value={field.state.value}
                       onChange={(value) => field.handleChange(value)}
+                    />
+                  )}
+                />
+              )}
+              {type === 'formula' && (
+                <form.Field
+                  name="formula"
+                  children={(field) => (
+                    <FormulaSettings
+                      value={field.state.value}
+                      onChange={(value) => field.handleChange(value)}
+                      labels={labels}
                     />
                   )}
                 />

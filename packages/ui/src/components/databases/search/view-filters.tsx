@@ -25,6 +25,7 @@ import { Button } from '@colanode/ui/components/ui/button';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useViewFilter } from '@colanode/ui/hooks/use-view-filter';
+import { getShownField } from '@colanode/ui/lib/rollups';
 
 export const ViewFilters = () => {
   const database = useDatabase();
@@ -42,13 +43,14 @@ export const ViewFilters = () => {
             return <ViewNameFieldFilter key={filter.id} filter={filter} />;
           }
 
-          const field = database.fields.find(
+          const found = database.fields.find(
             (field) => field.id === filter.fieldId
           );
 
-          if (!field) {
+          if (!found) {
             return null;
           }
+          const field = getShownField(found);
 
           switch (field.type) {
             case 'boolean':

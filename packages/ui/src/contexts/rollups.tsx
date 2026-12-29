@@ -8,10 +8,11 @@ import {
   useSyncExternalStore,
 } from 'react';
 
-import type {
-  FieldAttributes,
-  RollupFieldAttributes,
-  RollupResults,
+import {
+  isFormula,
+  type FieldAttributes,
+  type RollupFieldAttributes,
+  type RollupResults,
 } from '@colanode/core';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -62,8 +63,11 @@ export const RollupProvider = ({
       fields
     ),
   ]);
+  // A formula can read any field, and the names of the options of one.
   const settings = JSON.stringify(
-    fields.filter(({ type }) => type === 'rollup' || type === 'relation')
+    fields.some(isFormula)
+      ? fields
+      : fields.filter(({ type }) => type === 'rollup' || type === 'relation')
   );
   useEffect(() => {
     if (results) return;

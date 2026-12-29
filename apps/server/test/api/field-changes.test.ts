@@ -328,6 +328,7 @@ it('says what a change would do and leaves everything as it was', async () => {
     options: { added: 0, total: 0, max: 500 },
     views: [{ id: t.viewIds[0], name: 'Cheap', lost: ['filter'] }],
     rollups: [],
+    formulas: [],
     notionSync: false,
   });
   expect(await t.read(t.databaseId)).toEqual(before);
@@ -777,4 +778,147 @@ it('keeps a rollup in step with the type of the column it reads', async () => {
     type: 'number',
   });
   expect(refused.status).toBe(409);
+});
+
+it('keeps formulas in step with the type of the column they read', async () => {
+  const { calculateSpace } =
+    await import('@colanode/server/lib/record-results');
+  const t = await setUp({ rows: ['12', '30 yen', null] });
+  const price = t.field.id;
+  const double = generateId(IdType.Field);
+  const next = generateId(IdType.Field);
+  const formula = (id: string, expression: string): FieldAttributes => ({
+    id,
+    type: 'rollup',
+    name: id === double ? 'Double' : 'Next',
+    index: 'b0',
+    expression,
+    resultType: 'number',
+  });
+  const device = t.openDevice();
+  await device.sync();
+  const addFormulas = device.edit<DatabaseAttributes>(t.databaseId, (node) => ({
+    ...node,
+    fields: {
+      ...node.fields,
+      [double]: formula(double, `[${price}] * 2`),
+      [next]: formula(next, `[${double}] + 1`),
+    },
+  }));
+  expect(await addFormulas()).toBe(MutationStatus.OK);
+  const readFields = async () =>
+    (await t.read<DatabaseAttributes>(t.databaseId)).fields;
+  const expressionOf = async (id: string) =>
+    ((await readFields())[id] as { expression: string }).expression;
+  const results = async (id: string) => {
+    expect(await calculateSpace(t.spaceId)).toBe(true);
+    const rows = await database
+      .selectFrom('record_results')
+      .select(['record_id', 'data'])
+      .where('record_id', 'in', t.recordIds)
+      .execute();
+    return t.recordIds.map(
+      (record) => rows.find((row) => row.record_id === record)?.data[id]?.[1]
+    );
+  };
+  const wrong = { error: 'type' };
+  const left = { error: 'unconverted' };
+  expect(await results(double)).toEqual([wrong, wrong, 0]);
+
+  const { body } = await t.post<FieldChangePreview>('field-changes/preview', {
+    databaseId: t.databaseId,
+    fieldId: price,
+    type: 'number',
+  });
+  expect(body.rollups).toEqual([]);
+  expect(body.formulas).toEqual([
+    { name: 'Double', errors: 1, changed: 1, stops: false },
+    { name: 'Next', errors: 1, changed: 1, stops: false },
+  ]);
+
+  await t.change('number', price);
+  await runJobs();
+  const amount = Object.values(await readFields()).find(
+    ({ type }) => type === 'number'
+  )!.id;
+  expect(await expressionOf(double)).toBe(`[${amount}] * 2`);
+  expect(await expressionOf(next)).toBe(`[${double}] + 1`);
+  expect(await results(double)).toEqual([24, left, 0]);
+  expect(await results(next)).toEqual([25, left, 1]);
+
+  // A formula from a device that has not heard of the change yet.
+  const third = generateId(IdType.Field);
+  const late = device.edit<DatabaseAttributes>(t.databaseId, (node) => ({
+    ...node,
+    fields: { ...node.fields, [third]: formula(third, `[${price}] * 3`) },
+  }));
+  expect(await late()).toBe(MutationStatus.OK);
+  expect(await expressionOf(third)).toBe(`[${amount}] * 3`);
+  expect(await results(third)).toEqual([36, left, 0]);
+
+  // A value entered over what was left counts at once.
+  await device.sync();
+  await device.setCell(t.recordIds[1]!, amount, number(30))();
+  expect(await results(double)).toEqual([24, 60, 0]);
+  await device.sync();
+  await device.setCell(t.recordIds[1]!, amount, null)();
+  expect(await results(double)).toEqual([24, left, 0]);
+
+  await t.change('text', amount);
+  await runJobs();
+  expect(await expressionOf(double)).toBe(`[${price}] * 2`);
+  expect(await results(double)).toEqual([wrong, wrong, 0]);
+  await t.change('number', price);
+  await runJobs();
+  expect(await expressionOf(double)).toBe(`[${amount}] * 2`);
+  expect(await results(double)).toEqual([24, left, 0]);
+
+  const refused = await t.post('field-changes/start', {
+    databaseId: t.databaseId,
+    fieldId: double,
+    type: 'text',
+  });
+  expect(refused.status).toBe(409);
+});
+
+it('names a formula that loses the rollup it reads', async () => {
+  const t = await setUp({ rows: ['12'] });
+  await t.change('number', t.field.id);
+  await runJobs();
+  const target = await t.currentField();
+  const [link, sum, share] = [1, 2, 3].map(() => generateId(IdType.Field));
+  await t.add(IdType.Database, t.spaceId, {
+    type: 'database',
+    name: 'Projects',
+    parentId: t.spaceId,
+    fields: Object.fromEntries(
+      [
+        { id: link, type: 'relation', name: 'R', databaseId: t.databaseId },
+        {
+          id: sum,
+          type: 'rollup',
+          name: 'Total',
+          relationFieldId: link,
+          targetFieldId: target.id,
+          aggregation: 'sum',
+        },
+        {
+          id: share,
+          type: 'rollup',
+          name: 'Share',
+          expression: `[${sum}] / 2`,
+          resultType: 'number',
+        },
+      ].map((field) => [field.id, { ...field, index: 'a0' } as FieldAttributes])
+    ),
+  });
+  const { body } = await t.post<FieldChangePreview>('field-changes/preview', {
+    databaseId: t.databaseId,
+    fieldId: target.id,
+    type: 'text',
+  });
+  expect(body.rollups).toEqual(['Total']);
+  expect(body.formulas).toEqual([
+    { name: 'Share', errors: 0, changed: 0, stops: true },
+  ]);
 });

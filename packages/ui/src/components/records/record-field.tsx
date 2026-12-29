@@ -1,12 +1,17 @@
-import { ArrowRightLeft, Sigma, Trash2 } from 'lucide-react';
+import { ArrowRightLeft, Trash2 } from 'lucide-react';
 import { Fragment, useState } from 'react';
 
-import { FieldAttributes, isConvertibleField } from '@colanode/core';
+import {
+  FieldAttributes,
+  getFieldKind,
+  isConvertibleField,
+  isFormula,
+} from '@colanode/core';
+import { CalculationDialog } from '@colanode/ui/components/databases/fields/calculation-dialog';
 import { FieldDeleteDialog } from '@colanode/ui/components/databases/fields/field-delete-dialog';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { FieldRenameInput } from '@colanode/ui/components/databases/fields/field-rename-input';
 import { FieldTypeDialog } from '@colanode/ui/components/databases/fields/field-type-dialog';
-import { RollupSettingsDialog } from '@colanode/ui/components/databases/fields/rollup-settings-dialog';
 import {
   Popover,
   PopoverContent,
@@ -24,14 +29,14 @@ export const RecordField = ({ field }: RecordFieldProps) => {
   const [open, setOpen] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [showTypeDialog, setShowTypeDialog] = useState(false);
-  const [showRollupSettings, setShowRollupSettings] = useState(false);
+  const [showCalculation, setShowCalculation] = useState(false);
 
   return (
     <Fragment>
       <Popover modal={true} open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <div className="flex h-8 w-full cursor-pointer flex-row items-center gap-1 p-1 text-sm hover:bg-accent">
-            <FieldIcon type={field.type} className="size-4" />
+            <FieldIcon type={getFieldKind(field)} className="size-4" />
             <p>{field.name}</p>
           </div>
         </PopoverTrigger>
@@ -56,11 +61,11 @@ export const RecordField = ({ field }: RecordFieldProps) => {
             <div
               className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent"
               onClick={() => {
-                setShowRollupSettings(true);
+                setShowCalculation(true);
               }}
             >
-              <Sigma className="size-4" />
-              <span>Rollup settings</span>
+              <FieldIcon type={getFieldKind(field)} className="size-4" />
+              <span>{isFormula(field) ? 'Formula' : 'Rollup settings'}</span>
             </div>
           )}
           {database.canEdit && !database.isLocked && (
@@ -82,11 +87,8 @@ export const RecordField = ({ field }: RecordFieldProps) => {
           onClose={() => setShowTypeDialog(false)}
         />
       )}
-      {showRollupSettings && field.type === 'rollup' && (
-        <RollupSettingsDialog
-          field={field}
-          onOpenChange={setShowRollupSettings}
-        />
+      {showCalculation && field.type === 'rollup' && (
+        <CalculationDialog field={field} onOpenChange={setShowCalculation} />
       )}
       {showDeleteDialog && (
         <FieldDeleteDialog

@@ -31,6 +31,20 @@ export const fieldChangePreviewSchema = z.object({
   ),
   /** Columns that work something out from this one and could not any more. */
   rollups: z.array(z.string()),
+  /** The formulas that use this column, and in how many rows they change. */
+  formulas: z
+    .array(
+      z.object({
+        name: z.string(),
+        /** Rows that get an error. */
+        errors: z.number(),
+        /** Rows that get another result. */
+        changed: z.number(),
+        /** It uses a rollup that can no longer add the column up. */
+        stops: z.boolean(),
+      })
+    )
+    .default([]),
   /** A Notion sync writes this database, and a change of type stops it. */
   notionSync: z.boolean(),
 });

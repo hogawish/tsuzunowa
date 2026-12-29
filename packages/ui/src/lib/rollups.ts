@@ -1,9 +1,16 @@
 import type { Event } from '@colanode/client/types';
 import {
+  findFormulaReads,
+  getErrorText,
+  getFormulaType,
   getRollupSource,
+  isErrorValue,
+  isFormula,
   type DatabaseViewFilterAttributes,
   type DatabaseViewSortAttributes,
   type FieldAttributes,
+  type CalculatedValue,
+  type FormulaResultType,
   type RollupAggregation,
   type RollupCell,
   type RollupFieldAttributes,
@@ -19,10 +26,46 @@ export const rollupAggregationNames: Record<RollupAggregation, string> = {
   max: 'Maximum',
 };
 
+export const formulaResultNames: Record<FormulaResultType, string> = {
+  number: 'Number',
+  text: 'Text',
+  date: 'Date',
+  boolean: 'Checkbox',
+};
+
+/** A formula as a field of the type that it gives, and any other as it is. */
+export const getShownField = (field: FieldAttributes): FieldAttributes =>
+  isFormula(field)
+    ? {
+        id: field.id,
+        type: getFormulaType(field),
+        name: field.name,
+        index: field.index,
+      }
+    : field;
+
+/** A result as text. A day looks like the days in a date field. */
+export const showResult = (
+  field: FieldAttributes,
+  value: CalculatedValue
+): string => {
+  if (value === null) return '';
+  if (isErrorValue(value)) return getErrorText(value);
+  if (isFormula(field) && getFormulaType(field) === 'date')
+    return new Date(String(value)).toLocaleDateString(undefined, {
+      timeZone: 'UTC',
+    });
+  if (typeof value === 'boolean') return value ? 'Checked' : 'Unchecked';
+  return String(value);
+};
+
 const byId = (fields: readonly FieldAttributes[]) =>
   Object.fromEntries(fields.map((field) => [field.id, field]));
 
-/** The rollups that decide which rows a view shows, or in which order. */
+/**
+ * The rollups and formulas that decide which rows a view shows, or in which
+ * order.
+ */
 export const findRollups = (
   fields: readonly FieldAttributes[],
   filters: readonly DatabaseViewFilterAttributes[],
@@ -41,16 +84,22 @@ export const findRollups = (
   ) as RollupFieldAttributes[];
 };
 
-/** The databases whose rows these rollups read. */
+/** The databases whose rows these rollups read, or the rollups of a formula. */
 export const getRollupDatabaseIds = (
   rollups: readonly RollupFieldAttributes[],
   fields: readonly FieldAttributes[]
 ): string[] => {
   const known = byId(fields);
+  const reads = findFormulaReads(known);
+  const used = new Set(
+    rollups.flatMap(({ id }) => [id, ...(reads.get(id)?.all ?? [])])
+  );
   return [
     ...new Set(
-      rollups.flatMap(
-        (rollup) => getRollupSource(rollup, known)?.databaseId ?? []
+      fields.flatMap((field) =>
+        field.type === 'rollup' && used.has(field.id)
+          ? (getRollupSource(field, known)?.databaseId ?? [])
+          : []
       )
     ),
   ];
@@ -76,9 +125,12 @@ export type RollupValue =
 const LOADING: RollupValue = { state: 'loading' };
 const UNAVAILABLE: RollupValue = { state: 'unavailable' };
 
+const isSameValue = (a: CalculatedValue, b: CalculatedValue) =>
+  isErrorValue(a) && isErrorValue(b) ? a.error === b.error : a === b;
+
 /**
- * The rollups of the rows on screen. Every cell asks for its own, and one read
- * answers all of them.
+ * The rollups and formulas of the rows on screen. Every cell asks for its own,
+ * and one read answers all of them.
  */
 export class RollupStore {
   private readonly rows = new Map<string, Set<() => void>>();
@@ -138,7 +190,7 @@ export class RollupStore {
         after.set(
           fieldId,
           known?.state === 'ready' &&
-            known.value === cell.value &&
+            isSameValue(known.value, cell.value) &&
             known.isCalculating === cell.isCalculating
             ? known
             : { state: 'ready', ...cell }

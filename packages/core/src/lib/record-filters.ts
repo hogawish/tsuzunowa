@@ -3,6 +3,7 @@
 // belongs in the other; record-filter-parity.test.ts compares them.
 import { previousFieldIds } from '@colanode/core/lib/field-conversion';
 import { notConvertedOperator } from '@colanode/core/lib/field-conversion-views';
+import { getShownType } from '@colanode/core/lib/formula-fields';
 import { SpecialId } from '@colanode/core/lib/id';
 import type { SortableRecord } from '@colanode/core/lib/record-sorting';
 import { isStringArray } from '@colanode/core/lib/utils';
@@ -225,7 +226,9 @@ const fieldTest = (
     return textTest(saved, (record) => record.name);
   const field = fields[saved.fieldId];
   if (!field) return null;
-  const filter = readFilter(saved, field.type);
+  // A rollup or formula is compared as what it shows.
+  const type = getShownType(field);
+  const filter = readFilter(saved, type);
   const read = (record: SortableRecord) => record.fields[field.id]?.value;
   const { operator, value } = filter;
   if (operator === notConvertedOperator) {
@@ -241,7 +244,7 @@ const fieldTest = (
       earlier.some((id) => !isBlank(record.fields[id]?.value));
   }
 
-  switch (field.type) {
+  switch (type) {
     case 'boolean':
       if (operator === 'is_true')
         return (record) => {
@@ -258,8 +261,7 @@ const fieldTest = (
     case 'email':
     case 'phone':
       return textTest(filter, read);
-    case 'number':
-    case 'rollup': {
+    case 'number': {
       const empty = emptyTest(operator, read);
       if (empty) return empty;
       if (

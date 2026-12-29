@@ -301,3 +301,107 @@ it('keeps every key, the marks and the order in a view sorted by a result', asyn
   await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
   expect(box.value).toBe('ABCDEFGH');
 });
+
+const formula = (
+  id: string,
+  resultType: string,
+  expression = '[total] + 1'
+): FieldAttributes => ({
+  id,
+  type: 'rollup',
+  name: `Result ${id}`,
+  index: `b${id}`,
+  expression,
+  resultType,
+});
+
+it('shows the results of formulas by their type, and errors as errors', async () => {
+  const value = (value: unknown, isCalculating = false) => ({
+    value,
+    isCalculating,
+  });
+  await show(
+    () => ({
+      values: {
+        a: {
+          text: value('3 left'),
+          date: value('2026-03-01'),
+          boolean: value(true),
+        },
+        b: {
+          text: value({ error: 'zero' }),
+          date: value('2026-03-01', true),
+          boolean: value(null),
+        },
+      },
+      unavailable: ['number'],
+    }),
+    {
+      fields: ['text', 'date', 'boolean', 'number'].map((type) =>
+        formula(type, type)
+      ),
+    }
+  );
+  // The day that was saved, in any time zone.
+  const day = new Date(2026, 2, 1).toLocaleDateString();
+  await waitFor(() =>
+    expect(cell('text')).toEqual(['3 left', 'Error: Division by zero'])
+  );
+  expect(cell('date')).toEqual([day, `${day}Calculating`]);
+  expect(cell('number')).toEqual(['Not available', 'Not available']);
+  const boxes = [...document.querySelectorAll('[data-field="boolean"] button')];
+  expect(boxes.map((box) => box.getAttribute('aria-checked'))).toEqual([
+    'true',
+    'false',
+  ]);
+  for (const box of boxes) expect(box).toBeDisabled();
+});
+
+it('writes a formula with the names of the fields, and saves their ids', async () => {
+  const { nodes } = await show(() => ({ values: {}, unavailable: [] }), {
+    fields: [relation, total, formula('f', 'number')],
+  });
+  fireEvent.click(await screen.findByText('Result f'));
+  fireEvent.click(await screen.findByText('Formula'));
+  const box = screen.getByRole('textbox', {
+    name: 'Formula',
+  }) as HTMLTextAreaElement;
+  expect(box.value).toBe('[Total] + 1');
+  // What the filters of the views compare with stays as it is.
+  expect(screen.getByLabelText('Result')).toBeDisabled();
+  const save = screen.getByRole('button', { name: 'Save' });
+
+  for (const [text, message] of [
+    ['[Total] +', 'The formula cannot be read'],
+    ['[Tasks]', 'A field is missing or cannot be used: Tasks'],
+    ['SUM([Total])', 'Unknown function: SUM'],
+    ['[Result f]', 'The formula depends on itself'],
+  ] as const) {
+    fireEvent.change(box, { target: { value: text } });
+    expect(screen.getByRole('status')).toHaveTextContent(message);
+    expect(save).toBeDisabled();
+  }
+
+  // From the lists, to where the cursor is.
+  fireEvent.change(box, { target: { value: ' * 2' } });
+  box.setSelectionRange(0, 0);
+  const fields = screen.getByLabelText('Insert a field');
+  expect(fields).not.toHaveTextContent('Tasks');
+  fireEvent.change(fields, { target: { value: 'Total' } });
+  expect(box.value).toBe('[Total] * 2');
+  fireEvent.click(save);
+  expect(nodes.get('db')).toMatchObject({
+    fields: { f: { expression: '[total] * 2', resultType: 'number' } },
+  });
+});
+
+it('lets a reader read the formula', async () => {
+  await show(() => ({ values: {}, unavailable: [] }), {
+    fields: [relation, total, formula('f', 'number')],
+    role: 'viewer',
+  });
+  fireEvent.click(await screen.findByText('Result f'));
+  fireEvent.click(await screen.findByText('Formula'));
+  expect(await screen.findByRole('dialog')).toHaveTextContent('[Total] + 1');
+  expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+});

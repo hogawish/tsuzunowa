@@ -1,11 +1,15 @@
 import { Kysely, sql } from 'kysely';
 
 import {
+  calculateFormula,
+  type CalculatedSource,
   computeRollup,
   type DatabaseNode,
   getRelatedIds,
-  getRollupKey,
+  findFormulaReads,
+  getRollupAnswer,
   getRollupSource,
+  isFormula,
   type RecordNode,
   readRollupCells,
   type RollupAnswer,
@@ -47,14 +51,15 @@ function* inParts<T>(items: readonly T[], size: number) {
 }
 
 /** Matches the partial index on nodes. */
-const hasRollups = sql<boolean>`n.type = 'database' AND
-  jsonb_path_exists(n.attributes, '$.fields.*.relationFieldId')`;
+const isCalculated = sql<boolean>`n.type = 'database' AND
+  jsonb_path_exists(n.attributes,
+    '$.fields.* ? (exists(@.relationFieldId) || exists(@.expression))')`;
 
 /** The spaces with changes that their results do not take into account yet. */
 export const findChangedSpaces = async (db: Db = database) => {
   const { rows } = await sql<{ root_id: string }>`
     SELECT DISTINCT n.root_id FROM nodes n
-    WHERE ${hasRollups} AND NOT EXISTS (
+    WHERE ${isCalculated} AND NOT EXISTS (
       SELECT 1 FROM result_progress p WHERE p.root_id = n.root_id)
     UNION
     SELECT p.root_id FROM result_progress p
@@ -118,17 +123,18 @@ const readDatabases = async (db: Db, rootId: string, ids: string[]) => {
   return rows.map(mapNode) as DatabaseNode[];
 };
 
-/** A database with rollups, and those of them that can be worked out. */
+/** A database with calculated fields, and those that can be worked out. */
 type Table = {
   id: string;
   rootId: string;
   workspaceId: string;
-  sources: ReadonlyMap<string, RollupSource>;
+  fields: DatabaseNode['fields'];
+  sources: ReadonlyMap<string, CalculatedSource>;
 };
 
 const readTables = async (db: Db, rootId: string): Promise<Table[]> => {
   const { rows } = await sql<{ id: string; workspace_id: string }>`
-    SELECT n.id, n.workspace_id FROM nodes n WHERE ${hasRollups} AND n.root_id = ${rootId}
+    SELECT n.id, n.workspace_id FROM nodes n WHERE ${isCalculated} AND n.root_id = ${rootId}
   `.execute(db);
   const nodes = await readDatabases(
     db,
@@ -152,6 +158,7 @@ const readTables = async (db: Db, rootId: string): Promise<Table[]> => {
     id: node.id,
     rootId,
     workspaceId: rows[0]!.workspace_id,
+    fields: node.fields,
     sources: sortRollups(node, (id) => known.get(id)).sources,
   }));
 };
@@ -178,10 +185,9 @@ const findAffectedRows = async (
     )
   );
   const relations = new Map(
-    [...sources.values()].map((source) => [
-      source.relationFieldId,
-      source.databaseId,
-    ])
+    [...sources.values()].flatMap(({ rollups }) =>
+      rollups.map((source) => [source.relationFieldId, source.databaseId])
+    )
   );
   for (const [relationFieldId, databaseId] of relations) {
     const ids = [
@@ -241,18 +247,28 @@ const readNumbers = async (
 /** The one place where calculated fields get their values. */
 const calculateRows = async (
   db: Db,
-  sources: ReadonlyMap<string, RollupSource>,
+  { fields, sources }: Pick<Table, 'fields' | 'sources'>,
   records: readonly RecordNode[]
 ): Promise<Map<string, StoredResults>> => {
   const results = new Map<string, StoredResults>(
     records.map((record) => [record.id, {}])
   );
-  for (const [fieldId, source] of sources) {
+  for (const [fieldId, { key, rollup: source, formula }] of sources) {
+    if (formula) {
+      // The fields it reads come before it.
+      for (const record of records) {
+        const result = results.get(record.id)!;
+        result[fieldId] = [
+          key,
+          calculateFormula(formula, fields, record, result),
+        ];
+      }
+      continue;
+    }
     const related = records.map((record) =>
       getRelatedIds(record.fields[source.relationFieldId])
     );
     const values = await readNumbers(db, source, [...new Set(related.flat())]);
-    const key = getRollupKey(source);
     records.forEach((record, index) => {
       results.get(record.id)![fieldId] = [
         key,
@@ -278,7 +294,7 @@ const saveRows = async (db: Db, table: Table, ids: readonly string[]) => {
     .execute();
   const results = await calculateRows(
     db,
-    table.sources,
+    table,
     rows.map(mapNode) as RecordNode[]
   );
   const entries = [...results].map(([id, data]) => ({ id, data }));
@@ -365,7 +381,7 @@ const calculateLockedSpace = async (db: Db, rootId: string) => {
   for (const table of tables) {
     const { sources } = table;
     const definition = JSON.stringify(
-      [...sources].map(([id, source]) => [id, getRollupKey(source)]).sort()
+      [...sources].map(([id, source]) => [id, source.key]).sort()
     );
     definitions[table.id] = definition;
     if (progress?.definitions[table.id] !== definition) {
@@ -407,6 +423,14 @@ const calculateLockedSpace = async (db: Db, rootId: string) => {
   return true;
 };
 
+/** Every space with calculated fields. */
+export const findCalculatedSpaces = async (db: Db = database) => {
+  const { rows } = await sql<{ root_id: string }>`
+    SELECT DISTINCT n.root_id FROM nodes n WHERE ${isCalculated}
+  `.execute(db);
+  return rows.map((row) => row.root_id);
+};
+
 /**
  * Brings the results of one space up to date. False if another server is at it,
  * or if a long write has to end first.
@@ -437,7 +461,8 @@ export const calculateSpace = async (rootId: string): Promise<boolean> =>
  * The saved results of `records`, rows of `node`, for one reader, and the
  * fields that this reader may be told. `canRead` says whether the reader can
  * read a database. Without that neither a result nor the settings of the rollup
- * are given out, so nobody learns anything about rows they could not open.
+ * are given out, nor those of a formula that uses it, so nobody learns anything
+ * about rows they could not open.
  */
 export const readResults = async (
   db: Db,
@@ -447,8 +472,12 @@ export const readResults = async (
 ) => {
   const readable = new Map<string, DatabaseNode | null>();
   const fields = { ...node.fields };
+  const hide = ({ id, type, name, index }: (typeof fields)[string]) => {
+    fields[id] = { id, type, name, index };
+  };
+  const hidden = new Set<string>();
   for (const field of Object.values(node.fields)) {
-    if (field.type !== 'rollup') continue;
+    if (field.type !== 'rollup' || isFormula(field)) continue;
     const relation = field.relationFieldId
       ? node.fields[field.relationFieldId]
       : undefined;
@@ -462,10 +491,12 @@ export const readResults = async (
           : null
       );
     if (!databaseId || !readable.get(databaseId)) {
-      const { id, type, name, index } = field;
-      fields[id] = { id, type, name, index };
+      hide(field);
+      hidden.add(field.id);
     }
   }
+  for (const [id, { all }] of findFormulaReads(node.fields))
+    if ([...all].some((read) => hidden.has(read))) hide(node.fields[id]!);
   const { sources, unavailable } = sortRollups(node, (id) => readable.get(id));
   const results: RollupResults = { values: {}, unavailable };
   if (sources.size === 0 || records.length === 0)
@@ -480,12 +511,14 @@ export const readResults = async (
     ...new Set([
       node.id,
       ...records.map((record) => record.id),
-      ...[...sources.values()].flatMap((source) => [
-        source.databaseId,
-        ...records.flatMap((record) =>
-          getRelatedIds(record.fields[source.relationFieldId])
-        ),
-      ]),
+      ...[...sources.values()]
+        .flatMap(({ rollups }) => rollups)
+        .flatMap((source) => [
+          source.databaseId,
+          ...records.flatMap((record) =>
+            getRelatedIds(record.fields[source.relationFieldId])
+          ),
+        ]),
     ]),
   ];
   const changed = new Set<string>();
@@ -519,24 +552,14 @@ export const readResults = async (
   return { fields, results, sources };
 };
 
-/** The rollups of one row for an export or an agent. */
+/** The calculated fields of one row for an export or an agent. */
 export const answerRollups = (
   { results, sources }: Awaited<ReturnType<typeof readResults>>,
   recordId: string
 ): Record<string, RollupAnswer> =>
   Object.fromEntries(
-    [...sources].map(([fieldId, source]) => {
-      const cell = results.values[recordId]![fieldId]!;
-      return [
-        fieldId,
-        {
-          ...(cell.isCalculating
-            ? { status: 'calculating' as const }
-            : { status: 'ready' as const, value: cell.value }),
-          aggregation: source.aggregation,
-          relationFieldId: source.relationFieldId,
-          targetFieldId: source.targetFieldId,
-        },
-      ];
-    })
+    [...sources].map(([fieldId, source]) => [
+      fieldId,
+      getRollupAnswer(results.values[recordId]![fieldId]!, source),
+    ])
   );
