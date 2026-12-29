@@ -145,7 +145,12 @@ export function readRelationTargets(raw: string) {
 }
 
 /** A column as Notion's own schema describes it. */
-export type NotionApiField = { type: string; options?: readonly string[] };
+export type NotionApiField = {
+  type: string;
+  options?: readonly string[];
+  /** The database here that a relation points at, where that is known. */
+  databaseId?: string;
+};
 
 const plainTypes = ['url', 'email', 'phone'] as const;
 const isPlain = (type: ApiType): type is (typeof plainTypes)[number] =>
@@ -492,10 +497,10 @@ export function planNotionFields(
       row,
       targets: readRelationTargets(row.values?.[column] ?? ''),
     }));
-    // A relation points at one database, so the first target that is found
-    // says which. Anything found elsewhere is left as text and reported.
-    let databaseId: string | undefined;
-    for (const { row, targets } of cells) {
+    // A relation points at one database. Where Notion did not say which, the
+    // first target that is found does. Anything found elsewhere is reported.
+    let databaseId = described.get(name)?.databaseId;
+    for (const { row, targets } of databaseId ? [] : cells) {
       for (const { href } of targets) {
         const found = href ? lookup(row, href) : undefined;
         if (found) {

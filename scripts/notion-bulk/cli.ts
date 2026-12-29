@@ -43,6 +43,7 @@ import { enrichDatabases, enrichmentListSchema } from './enrich-all';
 import { harvestForPlan } from './harvest';
 import { parentsFileSchema } from './notion-parents';
 import { rowsFileSchema } from './notion-rows';
+import { readNotionValues } from './notion-values';
 import {
   buildPlan,
   planDifferences,
@@ -169,6 +170,15 @@ const configSchema = z
     allowMissingParts: z.boolean().default(false),
     parents: z.string().refine(isAbsolute).optional(),
     rows: z.string().refine(isAbsolute).optional(),
+    // A folder with one file for each database: the relations, formulas and
+    // rollups read from Notion for an export that has no columns for them.
+    // Several folders are read in order, for tables that were read again.
+    values: z
+      .union([
+        z.string().refine(isAbsolute),
+        z.array(z.string().refine(isAbsolute)).min(1),
+      ])
+      .optional(),
     // A title is weak evidence; the run says whether this archive needs it.
     pairRowsByTitle: z.boolean().default(false),
     // The clock to read a time of day on. Notion writes a time with no zone
@@ -994,6 +1004,9 @@ async function main() {
       const notionRows = config.rows
         ? rowsFileSchema.parse(JSON.parse(await readFile(config.rows, 'utf8')))
         : undefined;
+      const values = config.values
+        ? await readNotionValues([config.values].flat())
+        : undefined;
       assert(archiveSource || archiveSources, 'Missing ZIP fingerprint.');
       let firstPlanMs = 0;
       let harvestMs = 0;
@@ -1053,7 +1066,8 @@ async function main() {
               config.pairRowsByTitle,
               rows,
               union,
-              config.timeZone
+              config.timeZone,
+              values
             );
           };
           const firstStarted = performance.now();
