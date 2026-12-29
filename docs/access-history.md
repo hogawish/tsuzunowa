@@ -3,9 +3,10 @@
 Administrators can see who can open what and why, who changed it, and what
 deserves a second look. Workspace owners and administrators find **Access
 review** in the workspace settings, for that workspace. Server operators
-(`administration.operatorAccountIds`) find it in Server administration, for the
-whole server or one workspace. The server checks this on every request. Members,
-guests, administrators of other workspaces and Agent keys are refused.
+(`administration.operatorAccountIds`) find it under Server administration →
+Security, for the whole server or one workspace. The server checks this on every
+request. Members, guests, administrators of other workspaces and Agent keys are
+refused.
 
 ## What is recorded
 

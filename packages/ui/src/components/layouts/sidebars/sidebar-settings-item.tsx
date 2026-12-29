@@ -25,8 +25,8 @@ export const SidebarSettingsItem = ({
           'sidebar-current bg-sidebar-accent text-sidebar-accent-foreground font-medium'
       )}
     >
-      <Icon className="size-4" />
-      <span className="line-clamp-1 w-full grow text-left">{title}</span>
+      <Icon className="size-4 shrink-0" />
+      <span className="min-w-0 grow truncate text-left">{title}</span>
       {unreadBadge && (
         <UnreadBadge className="absolute top-0 right-0" {...unreadBadge} />
       )}

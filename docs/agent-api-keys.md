@@ -42,9 +42,9 @@ reactivated. A new key is needed.
 Account settings manages one's own content keys and management delegation.
 Workspace settings manages the Workspace's keys, can revoke delegated
 management keys, and can disable content-key access to the Workspace.
-Server administration has a dedicated navigation entry for configured server
-operators, with key metadata, usage history, revocation, and the existing
-Workspace creation access configuration.
+Server administration → Agent access shows configured server operators the key
+metadata, usage history and revocation. Workspace creation access is under
+Server administration → Accounts.
 
 A separate management bearer (`tzn_manage_`) can be issued by a Workspace
 owner/admin for that Workspace, or a configured server operator for the
@@ -60,8 +60,8 @@ the manager's own access. Server management keys do not intrinsically grant
 Space access. Management keys have no content or normal device endpoint
 authority and cannot mint further management keys.
 
-Server administration also includes Agent membership administration. An
-operator looks up an active account by email and selects one of its active
+Server administration → Agent access also includes Agent membership
+administration. An operator looks up an active account by email and selects one of its active
 Workspace memberships. A granted member, including a collaborator, can create
 a membership-purpose management key in Account settings. This grants invitation,
 member metadata and supported Workspace and direct Space role administration
@@ -76,7 +76,8 @@ It also limits restoration of a removed membership where retained direct,
 group or page-share grants would reactivate access to protected Spaces.
 The membership-purpose route also refuses removal of a member from the Workspace
 when that member is the last active direct administrator of a Space.
-Revoke the grant in Server administration to disable all keys issued under it.
+Revoke the grant in Server administration → Agent access to disable all keys
+issued under it.
 A subsequent grant requires issuing a new membership-purpose key. To delegate
 membership management in a newly created Workspace, first establish the
 manager's normal membership there and explicitly grant the administrative role.

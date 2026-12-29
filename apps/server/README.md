@@ -57,8 +57,8 @@ can return an empty Workspace list while the account has no memberships.
 
 `storage.external` lists further storages, and new attachments can be moved to
 them in the background. This is off until someone who manages the server
-registers a storage, adds a rule and turns it on, under **External storage** in
-Server administration.
+registers a storage, adds a rule and turns it on, under **Server administration
+→ Storage & usage → External storage**.
 
 ```json
 {
@@ -106,8 +106,8 @@ Find an account's ID in the authenticated `POST /client/v1/accounts/sync`
 response under `account.id`. Apply the configuration to every API instance
 that serves the same database.
 
-An active operator can open **Workspace creation access** in their account's
-**General** settings or on the invitation waiting screen. Enter an existing
+An active operator can open **Workspace creation access** under **Server
+administration → Accounts** or on the invitation waiting screen. Enter an existing
 account's email, select **Find account**, then grant or revoke access.
 **Current Workspace creation grants** lists the accounts with a grant.
 Choose **Revoke access** and confirm the account, or open **View history**
@@ -202,7 +202,7 @@ in the meantime. Who allowed whom is kept in the
 ### Show a notice to everyone
 
 Server operators can set a one-line message under **Server administration →
-Notice**, for example to mark a trial server or announce maintenance. It
+General → Notice**, for example to mark a trial server or announce maintenance. It
 appears at the bottom of the screen in every Workspace, on the Workspace
 creation screen, and on the sign-in screen once a server is selected. Open
 apps pick up a change within about a minute. A new server shows no notice, and
