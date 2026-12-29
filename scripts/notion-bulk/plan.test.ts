@@ -5713,6 +5713,142 @@ test('a rollup keeps no name of a related row outside the import', async () => {
   );
 });
 
+test('formulas and rollups that give what the export shows go on calculating', async () => {
+  const [tasks, projects] = ['1'.repeat(32), '2'.repeat(32)];
+  const task = (name: string, id: string) =>
+    `Tasks ${tasks}/` + rowFile(name, id.repeat(32));
+  const project = (name: string, id: string) =>
+    `Projects ${projects}/` + rowFile(name, id.repeat(32));
+  const [sand, spice] = [task('Sand', 'a'), task('Spice', 'b')];
+  const [dune, moon] = [project('Dune', 'c'), project('Moon', 'd')];
+  const cell = (...paths: string[]) =>
+    paths
+      .map((path) => {
+        const name = path.split('/')[1]!.split(' ')[0];
+        return `${name} (../${encodeURI(path)})`;
+      })
+      .join(', ');
+  const number = (value: string) =>
+    propertyRows([['number', 'Hours', value]]) + page('<p>Body</p>');
+  const row = (total: string) =>
+    propertyRows([
+      ['number', 'Planned', '4'],
+      ['rollup', 'Total', total],
+    ]) + page('<p>Body</p>');
+  const expression = (text: string) => ({ type: 'formula', expression: text });
+  const rows: RowsFile = {
+    format: 1,
+    fetchedAt: '2026-01-01T00:00:00.000Z',
+    missing: [],
+    databases: {
+      [tasks]: {
+        fields: { Name: { type: 'title' }, Hours: { type: 'number' } },
+        rows: [],
+        schemaOnly: true,
+      },
+      [projects]: {
+        fields: {
+          Name: { type: 'title' },
+          Planned: { type: 'number' },
+          Tasks: { type: 'relation' },
+          Total: {
+            type: 'rollup',
+            rollup: { relation: 'Tasks', target: 'Hours', function: 'sum' },
+          },
+          Used: expression('prop("Total") / prop("Planned")'),
+          // No cell says what this is.
+          Extra: { type: 'number' },
+          Sum: expression('prop("Extra") + prop("Planned")'),
+          Wrong: expression('prop("Planned") + 1'),
+          Today: expression('now()'),
+        },
+        rows: [],
+        schemaOnly: true,
+      },
+    },
+  };
+  await planZipRows(
+    {
+      [csvFile('Tasks', tasks)]: 'Name,Hours\nSand,2\nSpice,3',
+      [sand]: number('2'),
+      [spice]: number('3'),
+      [csvFile('Projects', projects)]: [
+        'Name,Planned,Tasks,Total,Used,Wrong,Today,Extra,Sum',
+        `Dune,4,"${cell(sand, spice)}",5,1.25,5,"May 1, 2026 9:00 AM",,4`,
+        `Moon,4,${cell(sand)},2,0.5,6,"May 1, 2026 9:00 AM",,4`,
+      ].join('\n'),
+      [dune]: row('5'),
+      [moon]: row('2'),
+    },
+    (summary, fetch) => {
+      const database = attributes(fetch(csvFile('Projects', projects))!);
+      assert(database.type === 'database');
+      const fields = Object.values(database.fields);
+      const find = (name: string) =>
+        fields.find((field) => field.name === name)!;
+      const [total, used] = [find('Total'), find('Used')];
+      assert.deepEqual(
+        [...fields]
+          .sort((a, b) => (a.index < b.index ? -1 : 1))
+          .map(({ name, type }) => [name, type]),
+        [
+          ['Planned', 'number'],
+          ['Tasks', 'relation'],
+          ['Total', 'rollup'],
+          ['Used', 'rollup'],
+          ['Wrong', 'text'],
+          ['Today', 'text'],
+          ['Extra', 'number'],
+          ['Sum', 'rollup'],
+          ['Total(Notionの値)', 'text'],
+          ['Used(Notionの値)', 'text'],
+          ['Sum(Notionの値)', 'text'],
+        ]
+      );
+      const source = attributes(fetch(csvFile('Tasks', tasks))!);
+      assert(source.type === 'database');
+      assert(total.type === 'rollup' && used.type === 'rollup');
+      assert.equal(total.relationFieldId, find('Tasks').id);
+      assert.equal(total.targetFieldId, Object.keys(source.fields)[0]);
+      assert.equal(total.aggregation, 'sum');
+      assert.equal(used.resultType, 'number');
+      assert(
+        used.expression!.includes(`[${total.id}] / [${find('Planned').id}]`)
+      );
+
+      // What Notion showed stays with the row, where no view shows it.
+      const record = attributes(fetch(dune)!);
+      assert(record.type === 'record');
+      assert.equal(record.fields[total.id], undefined);
+      const kept = find('Used(Notionの値)').id;
+      assert.deepEqual(record.fields[kept], { type: 'text', value: '1.25' });
+      const view = attributes(
+        fetch(csvFile('Projects', projects) + '#table-view')!
+      );
+      assert(view.type === 'database_view');
+      assert.equal(view.fields![kept]!.display, false);
+      assert.equal(view.fields![used.id]!.display, true);
+
+      // The export has these columns, whatever they are called now.
+      assert.equal(summary.columnsNotExported, undefined);
+
+      const why = new Map(
+        summary.calculations!.map(({ name, problems }) => [name, problems])
+      );
+      assert.equal(why.get('Used'), undefined);
+      assert.deepEqual(why.get('Today'), [{ reason: 'time', detail: 'now' }]);
+      const wrong = summary.calculations!.find(({ name }) => name === 'Wrong')!;
+      assert('different' in wrong);
+      assert.deepEqual([wrong.different!.count, wrong.different!.rows], [1, 2]);
+      assert.equal(wrong.different!.examples[0]!.calculated, '5');
+    },
+    false,
+    undefined,
+    false,
+    rows
+  );
+});
+
 test('a link to a database inside another page leads to that database', async () => {
   const tasks = '2'.repeat(32);
   const gone = '8'.repeat(32);

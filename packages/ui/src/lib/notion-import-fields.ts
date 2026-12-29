@@ -150,6 +150,8 @@ export type NotionApiField = {
   options?: readonly string[];
   /** The database here that a relation points at, where that is known. */
   databaseId?: string;
+  /** Set on a formula: it reads the other columns by their type. */
+  expression?: string;
 };
 
 const plainTypes = ['url', 'email', 'phone'] as const;
@@ -189,6 +191,12 @@ const propertyType = (property: NotionRowProperty) =>
  * which is right only where that machine stands with the workspace.
  */
 export type ImportZone = string | undefined;
+
+/** The day of a cell, or nothing where it shows a time of day as well. */
+export const readShownDay = (raw: string): string | undefined => {
+  const day = shownDateText(raw.trim()) ?? raw.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : undefined;
+};
 
 // Notion exports a range as "January 1, 2026 → January 5, 2026".
 function readDateRange(
@@ -333,6 +341,8 @@ type PlannedColumn = {
   isSourceText?: boolean;
   /** Holds the last day of the date ranges in this column. */
   isRangeEnd?: boolean;
+  /** Holds what Notion gave for a column that is calculated here now. */
+  isHidden?: boolean;
   /**
    * Holds the original text of the cells the column beside it could not
    * hold, and the type that column was read as.
@@ -436,6 +446,9 @@ export function planNotionFields(
   const described = new Map<string, NotionApiField>();
   for (const [heading, field] of Object.entries(apiFields ?? {}))
     described.set(heading.trim().normalize('NFC'), field);
+  const hasFormula = [...described.values()].some(
+    ({ expression }) => expression !== undefined
+  );
   const knownOptions = (name: string) =>
     new Set([
       ...(described.get(name)?.options ?? []),
@@ -681,9 +694,10 @@ export function planNotionFields(
     // stays the text the export wrote, and those names go into the records
     // of a database that may be read by people who cannot see what they
     // name. Whether a cell of Notion’s own was matched decides nothing
-    // about that.
+    // about that. Nor can a formula of this database wait for the types of
+    // the columns it reads.
     const askApi = () =>
-      candidate || described.get(name)?.type === 'relation'
+      candidate || hasFormula || described.get(name)?.type === 'relation'
         ? typedFromApi(name, column, common)
         : undefined;
     if (!candidate || candidate === 'text') {
@@ -804,6 +818,44 @@ export function planNotionFields(
   return [...columns, ...rangeEnds, ...companions].map((planned) =>
     zone ? { ...planned, zone } : planned
   );
+}
+
+const NOTION_RESULTS = '(Notionの値)';
+
+/** Whether a column has the name of one that keeps results of Notion. */
+export const keepsNotionResults = (name: string) =>
+  name.replace(/ \(\d+\)$/, '').endsWith(NOTION_RESULTS);
+
+/**
+ * Puts a calculated column where the text of its results was. The text is kept
+ * at the end, for what Notion showed cannot be had again later.
+ */
+export function replaceWithCalculation(
+  columns: PlannedColumn[],
+  textFieldId: string,
+  field: FieldAttributes
+) {
+  const at = columns.findIndex((column) => column.field.id === textFieldId);
+  const text = columns[at];
+  if (!text) return;
+  const names = new Set(columns.map((column) => column.field.name));
+  const base = text.field.name + NOTION_RESULTS;
+  let name = base;
+  for (let count = 2; names.has(name); count++) name = `${base} (${count})`;
+  const last = columns
+    .map((column) => column.field.index)
+    .sort()
+    .at(-1)!;
+  columns[at] = { column: text.column, name: text.name, field };
+  columns.push({
+    ...text,
+    isHidden: true,
+    field: {
+      ...text.field,
+      name,
+      index: generateFractionalIndex(last, null),
+    },
+  });
 }
 
 const rollupText = ({ column, name }: PlannedColumn, row: NotionImportRow) =>
