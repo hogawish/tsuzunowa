@@ -56,6 +56,8 @@ export type LiveState =
       status: 'read';
       title: string;
       lines: string[];
+      /** Blocks in the body, counting those that show nothing. */
+      blocks: number;
       /** What differs from the import, so somebody changed it since. */
       changes: Difference[];
       /** The body was saved again with the same words in it. */
@@ -258,6 +260,10 @@ export function readValues(
   return shown;
 }
 
+// A file and a page are shown by a block with their own ID.
+const shownBy = ({ id, attrs }: Block) =>
+  String(attrs?.id ?? attrs?.sourceDatabaseId ?? id);
+
 const words = (block: Block) =>
   (block.content ?? [])
     .map((leaf) => leaf.text ?? (leaf.type === 'hardBreak' ? '\n' : ''))
@@ -289,7 +295,7 @@ export function bodyLines(
       seen.add(block.id);
       const text = words(block).trim();
       const shown = embedded.has(block.type)
-        ? (name(String(block.attrs?.id ?? '')) ?? '')
+        ? (name(shownBy(block)) ?? '')
         : undefined;
       if (shown !== undefined) lines.push('[' + block.type + '] ' + shown);
       else if (text) lines.push(text);
@@ -309,7 +315,10 @@ export const embedded = new Set([
   'tempFile',
 ]);
 
-const without = (from: string[], other: string[]) => {
+export const showsAnother = (line: string) =>
+  /^\[(?:file|page|folder|database|tempFile)\] /.test(line);
+
+export const without = (from: string[], other: string[]) => {
   const left = new Map<string, number>();
   for (const line of other) left.set(line, (left.get(line) ?? 0) + 1);
   return from.filter((line) => {
@@ -391,6 +400,7 @@ export async function readLive(
     status: 'read',
     title: now.name ?? '',
     lines,
+    blocks: Object.keys(now.content?.blocks ?? {}).length,
     changes,
     resaved:
       !changes.some(({ what }) => what === 'body') &&

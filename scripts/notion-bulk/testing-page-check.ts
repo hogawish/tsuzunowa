@@ -34,6 +34,9 @@ const suffix = { page: 'pg', database: 'db', record: 'rc' };
 export const idOf = (plan: string, type: keyof typeof suffix, key: string) =>
   (plan + key).toLowerCase().replaceAll(' ', '').padEnd(26, '0') + suffix[type];
 
+const fileId = (plan: string, name: string) =>
+  (plan + name).padEnd(26, '0') + 'fi';
+
 /** Writes a plan as the importer would, with IDs of its own. */
 export async function writePlan(
   directory: string,
@@ -70,7 +73,7 @@ export async function writePlan(
       );
       for (const file of item.files ?? [])
         db.prepare('INSERT INTO files(id,owner,path,size) VALUES(?,?,?,1)').run(
-          (plan + file).padEnd(26, '0') + 'fi',
+          fileId(plan, file),
           id,
           'files/' + file
         );
@@ -92,12 +95,12 @@ export async function writePlan(
                 },
               ];
             return [
-              block,
+              'file' in line ? fileId(plan, line.file) : block,
               'file' in line
                 ? {
                     ...base,
+                    id: fileId(plan, line.file),
                     type: 'file',
-                    attrs: { id: (plan + line.file).padEnd(26, '0') + 'fi' },
                   }
                 : {
                     ...base,
