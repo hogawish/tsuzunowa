@@ -278,6 +278,20 @@ Reading the revision again does not help here. Someone who manages the Space
 has to restore it first. Restoring changes the revisions, so read again before
 writing. Reading an archive works as before.
 
+Every write to a locked page itself gets status 409 too: to its body, adding a
+file to its body, and its name.
+
+```json
+{
+  "message": "Nothing was written. This page is locked. Ask someone who can edit it to unlock it in the app before writing to it."
+}
+```
+
+An agent cannot lock or unlock a page. Reading a locked page, its body or the
+list it is in says `"locked": true`, so an agent can tell before it writes. Pages
+and other things inside a locked page have a lock of their own, or none, and can
+be created and written as usual.
+
 An older server answers these routes with 404. The earlier routes for text,
 text fields and names are unchanged.
 

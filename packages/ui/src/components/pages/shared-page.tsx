@@ -102,7 +102,8 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
   const folderPages = page.pages.filter(
     (child) => page.folderPaths?.[child.id]?.length
   );
-  const save = async (content: RichTextContent) => {
+  /** Returns whether the page has been locked in the meantime. */
+  const save = async (content: RichTextContent): Promise<boolean> => {
     const result = await window.colanode.executeMutation({
       type: 'page.share',
       action: 'edit',
@@ -119,6 +120,7 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
       throw new Error('The server did not confirm the saved revision.');
     }
     revision.current = result.output.revision;
+    return !!result.output.locked;
   };
 
   return (
@@ -141,9 +143,11 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
                 </p>
               )}
               <p className="mb-1 text-sm text-muted-foreground">
-                {page.canEdit
-                  ? 'Shared page · Can edit'
-                  : 'Shared page · View only'}
+                {page.locked
+                  ? 'Shared page · Locked'
+                  : page.canEdit
+                    ? 'Shared page · Can edit'
+                    : 'Shared page · View only'}
               </p>
               <h1 className="page-title text-3xl font-semibold">{page.name}</h1>
               {!!page.groupSources?.length && (
@@ -223,6 +227,7 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
                       pageId={pageId}
                       content={content}
                       onSave={save}
+                      onLocked={() => setRefresh((value) => value + 1)}
                       onUnsupported={() => setUnsupported(true)}
                     />
                   )

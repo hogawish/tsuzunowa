@@ -21,6 +21,7 @@ import {
   type AgentScopes,
   authorizedAgentTree,
   recordAgentEvent,
+  refuseLockedPage,
 } from '@colanode/server/lib/agent-keys';
 import { visibleBlocks } from '@colanode/server/lib/body-reads';
 import { persistDocumentUpdate } from '@colanode/server/lib/documents';
@@ -229,6 +230,7 @@ export const writeAgentBody = async (
   const leaf = tree?.at(-1);
   if (!tree || !leaf || (leaf.type !== 'page' && leaf.type !== 'record'))
     return null;
+  refuseLockedPage(leaf);
   if (
     !getNodeModel(leaf.type).canUpdateDocument({
       user: { ...workspace.user, workspaceId: workspace.id },

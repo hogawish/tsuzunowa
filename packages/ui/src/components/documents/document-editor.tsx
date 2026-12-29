@@ -118,6 +118,7 @@ import {
 import { COLUMNS_RESIZED } from '@colanode/ui/editor/extensions/column-resize';
 import { PageClipboardExtension } from '@colanode/ui/editor/extensions/page-clipboard';
 import { ToolbarMenu, ActionMenu } from '@colanode/ui/editor/menus';
+import { BEGUN_EARLIER } from '@colanode/ui/editor/unsaved-block';
 import { BLOCK_ALIGNED } from '@colanode/ui/lib/block-align';
 import {
   BLOCKS_REMOVED,
@@ -137,6 +138,8 @@ interface DocumentEditorProps {
   state: DocumentState | null | undefined;
   updates: DocumentUpdate[];
   canEdit: boolean;
+  /** Nothing can be typed. What was typed before is still saved. */
+  locked?: boolean;
   autoFocus?: FocusPosition;
 }
 
@@ -198,6 +201,7 @@ export const DocumentEditor = ({
   state,
   updates,
   canEdit,
+  locked = false,
   autoFocus,
 }: DocumentEditorProps) => {
   const workspace = useWorkspace();
@@ -483,13 +487,18 @@ export const DocumentEditor = ({
         node.id,
         ydocRef.current.getObject<RichTextContent>()
       ),
-      editable: canEdit,
+      editable: canEdit && !locked,
       shouldRerenderOnTransaction: false,
       // Only an empty body: with the caret in text the reader has not touched,
       // the next key would change it.
       autofocus: hasNoContent(ydocRef.current) && autoFocus,
       onUpdate: async ({ editor, transaction }) => {
-        if (transaction.docChanged && editingAllowed.current) {
+        if (
+          transaction.docChanged &&
+          editingAllowed.current &&
+          // In a locked page the editor still adds an empty last line, say.
+          (editor.isEditable || transaction.getMeta(BEGUN_EARLIER))
+        ) {
           hasPendingChanges.current = true;
           if (transaction.getMeta(PASTE_FOLLOWS)) {
             // Saved now, the line and the paste would be undone separately.
@@ -521,7 +530,12 @@ export const DocumentEditor = ({
   );
 
   useEffect(() => {
-    editor?.setEditable(canEdit, false);
+    if (canEdit && locked) return;
+    if (editor && editor.isEditable !== canEdit) {
+      editor.setEditable(canEdit, false);
+      // Has the handles in the text look at it again.
+      editor.view.dispatch(editor.state.tr);
+    }
     if (!canEdit) {
       debouncedSave.cancel();
       if (hasPendingChanges.current) {
@@ -529,7 +543,39 @@ export const DocumentEditor = ({
         hasPendingChanges.current = false;
       }
     }
-  }, [editor, canEdit, debouncedSave]);
+  }, [editor, canEdit, locked, debouncedSave]);
+
+  useEffect(() => {
+    if (!editor?.isEditable || !canEdit || !locked) return;
+    const stop = () => {
+      const wasTyping = hasPendingChanges.current || editor.isFocused;
+      if (hasPendingChanges.current) {
+        debouncedSave(editor.getJSON());
+        debouncedSave.flush();
+      }
+      editor.setEditable(false, false);
+      // Has the menus and handles in the text look at it again.
+      editor.view.dispatch(editor.state.tr);
+      if (wasTyping)
+        toast.info('This page was locked. What you typed before is kept.');
+    };
+    if (!editor.view.composing) {
+      stop();
+      return;
+    }
+    // Stopped in the middle, the text being composed would be cut short.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const composed = () => {
+      // ProseMirror finishes its DOM reconciliation after the event.
+      timer = setTimeout(stop, 0);
+    };
+    const { dom } = editor.view;
+    dom.addEventListener('compositionend', composed, { once: true });
+    return () => {
+      clearTimeout(timer);
+      dom.removeEventListener('compositionend', composed);
+    };
+  }, [editor, canEdit, locked, debouncedSave]);
 
   useEffect(() => {
     const warnIfNotSavedLocally = (event: BeforeUnloadEvent) => {
@@ -662,7 +708,7 @@ export const DocumentEditor = ({
 
   return (
     <>
-      {editor && canEdit && (
+      {editor && canEdit && !locked && (
         <Fragment>
           <ToolbarMenu editor={editor} />
           <ActionMenu editor={editor} documentId={node.id} />

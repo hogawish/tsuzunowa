@@ -438,6 +438,24 @@ export class AgentArchivedError extends Error {
   }
 }
 
+/** A lock is there against mistakes, and an agent hears of it at once too. */
+export class AgentLockedError extends Error {
+  constructor() {
+    super(
+      'Nothing was written. This page is locked. Ask someone who can edit it to unlock it in the app before writing to it.'
+    );
+  }
+}
+
+/**
+ * For what changes the page itself. What is made inside it leaves the page as
+ * it is, and has a lock of its own.
+ */
+export const refuseLockedPage = (leaf: SelectNode) => {
+  if (leaf.attributes.type === 'page' && leaf.attributes.locked)
+    throw new AgentLockedError();
+};
+
 export async function authorizedAgentTree(
   tx: Tx,
   workspace: WorkspaceContext,

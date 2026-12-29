@@ -1142,6 +1142,53 @@ it('Pull commits the CRDT and checkpoint together and keeps IDs/attrs/unrelated 
   expect(provider.writes).toBe(0);
   expect(await apply(p)).toEqual(result);
 });
+const setLocked = (locked: boolean) =>
+  pg.query(
+    "UPDATE nodes SET attributes=attributes||jsonb_build_object('locked',$1::boolean) WHERE id=$2",
+    [locked, pageId]
+  );
+const localText = async () =>
+  (
+    (
+      await db
+        .selectFrom('documents')
+        .select('content')
+        .where('id', '=', pageId)
+        .executeTakeFirstOrThrow()
+    ).content as RichTextContent
+  ).blocks[blockId]?.content?.[0]?.text;
+it('copies nothing into a locked page, and says why before anything is applied', async () => {
+  await setLocked(true);
+  const comparison = await compare();
+  const result = (await run(workspaceId, pageId, account, {
+    action: 'preview',
+    input: {
+      comparisonId: comparison.id,
+      direction: 'pull',
+      sourceOutlineId: sourceBlock,
+      targetOutlineId: blockId,
+      placement: 'replace',
+    },
+  })) as NotionPagePreview;
+  expect(result).toMatchObject({
+    canApply: false,
+    blockedReason: expect.stringContaining('locked'),
+  });
+  await expect(apply(result)).rejects.toThrow();
+  expect(await localText()).toBe('Local original');
+});
+it('copies nothing into a page that was locked after the preview', async () => {
+  const p = await preview('pull');
+  await setLocked(true);
+  expect(await apply(p)).not.toMatchObject({ status: 'completed' });
+  expect(await localText()).toBe('Local original');
+});
+it('still sends the text of a locked page', async () => {
+  await setLocked(true);
+  expect(await apply(await preview('push'))).toMatchObject({
+    status: 'completed',
+  });
+});
 it('Push changes only the selected rich text; credentials remain encrypted then are erased', async () => {
   const p = await preview('push');
   const approval = await db

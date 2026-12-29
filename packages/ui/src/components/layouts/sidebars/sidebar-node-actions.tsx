@@ -68,6 +68,7 @@ export const SidebarNodeActions = ({
   const canDrag =
     canReorder || node.type === 'page' || node.type === 'database';
   const canDelete = !!role && hasNodeRole(role, 'admin');
+  const locked = node.type === 'page' && !!node.locked && !node.publicationId;
   const index = siblings.findIndex((sibling) => sibling.id === node.id);
 
   const place = async (after: string | null) => {
@@ -208,18 +209,22 @@ export const SidebarNodeActions = ({
             <>
               <ContextMenuSeparator />
               <ContextMenuItem
-                disabled={!canEdit}
+                disabled={!canEdit || locked}
                 onSelect={() => setRename(true)}
               >
                 <Pencil className="size-4" />
-                Rename page
+                {canEdit && locked
+                  ? 'Rename page (unlock first)'
+                  : 'Rename page'}
               </ContextMenuItem>
               <ContextMenuItem
-                disabled={!canDelete}
+                disabled={!canDelete || locked}
                 onSelect={() => setRemove(true)}
               >
                 <Trash2 className="size-4" />
-                Delete page
+                {canDelete && locked
+                  ? 'Delete page (unlock first)'
+                  : 'Delete page'}
               </ContextMenuItem>
             </>
           )}

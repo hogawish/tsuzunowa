@@ -200,6 +200,7 @@ const buildSource = () => {
     type: 'page',
     parentId: one,
     name: 'Page in a row',
+    locked: true,
   });
   setContent(source, one, [
     paragraph('Row body'),

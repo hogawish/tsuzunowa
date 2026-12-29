@@ -125,6 +125,17 @@ describe('what an export says for another Tsuzunowa workspace', () => {
     expect(next.transfer).toBeUndefined();
   });
 
+  it('says that a page is locked', async () => {
+    const page = { type: 'page', parentId: fixture.rootId, name: 'Rules' };
+    const open = await add(IdType.Page, page as NodeAttributes);
+    const locked = await add(IdType.Page, {
+      ...page,
+      locked: true,
+    } as NodeAttributes);
+    expect((await read(open)).transfer).not.toHaveProperty('locked');
+    expect((await read(locked)).transfer).toMatchObject({ locked: true });
+  });
+
   it('lists the files of a folder, of a body and the cover, and no other', async () => {
     const folder = await add(IdType.Folder, {
       type: 'folder',
