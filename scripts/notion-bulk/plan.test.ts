@@ -1166,11 +1166,12 @@ test('adds the text of a row that is not known as a marked row', async () => {
         `<p><a href="${encodeURI(twin.slice('Home/'.length))}">Twin</a></p>`
       ),
       // Two pages fit the second row, because a web address in a cell is not
-      // told from another one. The third has another title on its page.
-      [tasks]: `Name,State,Note,${mark}\nTwin,Open,https://example.com/1,kept\nTwin,Open,https://example.com/2,\nhttps://example.com/12,Shut,due,\nDone,Shut,,`,
+      // told from another one. The third has another title on its page, and
+      // one value is too little to join it by.
+      [tasks]: `Name,State,Note,${mark}\nTwin,Open,https://example.com/1,kept\nTwin,Open,https://example.com/2,\nhttps://example.com/12,Shut,,\nDone,Shut,,`,
       [twin]: row('Twin', 'Open', 'a link', '<p>text of a twin</p>'),
       [sub]: page('<p>steps</p>'),
-      [reworded]: row('Shot 12', 'Shut', 'due', '<p>text of a shot</p>'),
+      [reworded]: row('Shot 12', 'Shut', '', '<p>text of a shot</p>'),
       [inTasks('Done', '3')]: row('Done', 'Shut', '', '<p>done</p>'),
       // Its values are those of no row that is left.
       [form]: row('Form', 'New', '', '<p>fill in</p>'),
@@ -1220,12 +1221,12 @@ test('adds the text of a row that is not known as a marked row', async () => {
           ])
         );
       assert.equal(valuesAt(reworded).State, 'Shut');
-      assert.equal(valuesAt(reworded).Note, 'due');
+      assert.equal(valuesAt(twin).Note, 'a link');
       // The rows of the table are as they were, and none has the mark.
       for (const [index, note] of [
         'https://example.com/1',
         'https://example.com/2',
-        'due',
+        '',
       ].entries()) {
         const kept = tasks + '#row-' + index;
         assert.equal(valuesAt(kept).Note, note);

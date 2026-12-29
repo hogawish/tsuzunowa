@@ -1078,6 +1078,10 @@ database, not among the other pages there.
   text. Its metadata names its database in Notion
   (`notion.template.database`) and here (`import.template.database`), and
   `templates` in the report lists them.
+- A CSV words some titles its own way: it makes an address of `notes.md`,
+  writes a link as its address and leaves out the mention of a person. A page
+  whose title differs only there is joined to a row when at least two other
+  values agree, none speaks against it, and no other page or row fits.
 - A page that holds the text of a row is added to the database as one more
   row when only the row is not known. This takes a reason of `several-rows`,
   `several-pages` or `no-row`, some content, and a row without a page whose
