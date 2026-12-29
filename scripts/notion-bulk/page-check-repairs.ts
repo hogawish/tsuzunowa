@@ -58,7 +58,11 @@ export type Held =
   | { reason: 'gone'; title: string }
   | { reason: 'moved'; to: string }
   | { reason: 'not-applied' }
-  | { reason: 'not-vouched' };
+  | { reason: 'not-vouched' }
+  /** The row a person chose is outside the database the import reported. */
+  | { reason: 'other-database' }
+  /** The newer plan has it inside something this import does not have. */
+  | { reason: 'new-place'; to: string };
 
 export type PageCheck = {
   subject: Side;
@@ -100,6 +104,14 @@ export async function checkPage({
   append?: boolean;
   client?: LiveReader;
 }): Promise<PageCheck> {
+  if (
+    other &&
+    (other.id === row.id ||
+      (attributes(row).type === 'record' && attributes(other).type !== 'page'))
+  )
+    throw new Error(
+      'The address after --with does not go with this one. For a row, name a page. For a page, name its row or the place it belongs in.'
+    );
   const live = (node: PlannedNode): Promise<LiveState> =>
     client
       ? readLive(client, old, node)
@@ -183,7 +195,12 @@ export async function checkPage({
         !other || (sameZip && above?.path === other.path) || unresolved;
       if (moved)
         check.held.push({ reason: 'moved', to: to ? old.side(to).title : '' });
-      else if (!to || to.created !== 1 || !settled || (!unresolved && !vouches))
+      else if (!to)
+        check.held.push({
+          reason: 'new-place',
+          to: side!.place.join(' / '),
+        });
+      else if (to.created !== 1 || !settled || (!unresolved && !vouches))
         check.held.push({ reason: 'not-vouched' });
       else
         check.proposals.push({
@@ -242,7 +259,17 @@ export async function checkPage({
       check.held.push({ reason: 'not-applied' });
       return;
     }
-    const known = isDetachedBody(old, page);
+    const report = (old.summary.rowBodyDifferences ?? []).find(
+      ({ path }) => path === page.path
+    );
+    const known = !!report;
+    if (
+      report?.databasePath &&
+      report.databasePath !== old.byId(record.parent_id)?.path
+    ) {
+      check.held.push({ reason: 'other-database' });
+      return;
+    }
     const vouched =
       vouches &&
       !!reading &&

@@ -194,10 +194,36 @@ test('lists the rows and takes the one a person names', () =>
     assert.equal(proposal.basis, 'chosen');
     assert.equal(proposal.row.id, row(2));
 
+    await assert.rejects(
+      check(folder, row(0), { other: row(1) }),
+      /does not go with/
+    );
+    await assert.rejects(check(folder, page, { other: page }), /does not go/);
+
     const alone = await check(folder, page, { newer: false });
     assert.deepEqual(alone.proposals, []);
     assert(alone.held[0]?.reason === 'choose-row');
     assert.equal(alone.held[0].candidates.length, 3);
+  }));
+
+test('refuses a row outside the database the import reported', () =>
+  withFolder(async (folder) => {
+    await writeTasks(folder);
+    await withCheckpoint(join(folder, 'old'), async (db) =>
+      putMeta(db, 'summary', {
+        rootId: 'none',
+        rowBodyDifferences: [
+          {
+            path: detached(2, 'Ship'),
+            code: 'row-body-csv-row-unconfirmed',
+            databasePath: 'Other.csv',
+          },
+        ],
+      })
+    );
+    const found = await check(folder, ship, { other: row(2) });
+    assert.deepEqual(found.proposals, []);
+    assert.deepEqual(found.held, [{ reason: 'other-database' }]);
   }));
 
 test('a ZIP that is not the imported one never settles on a row', () =>
@@ -319,6 +345,23 @@ test('proposes the parent of the newer plan until somebody moves the page', () =
     const moved = await check(folder, c, { client: live(false) });
     assert.deepEqual(moved.proposals, []);
     assert.deepEqual(moved.held, [{ reason: 'moved', to: 'B' }]);
+
+    await writePlan(join(folder, 'other'), 'new', [
+      plainPage('D', ''),
+      plainPage('C', 'D', ['Old', 'Both']),
+    ]);
+    const elsewhere = await withPlan(join(folder, 'old'), (old) =>
+      withPlan(join(folder, 'other'), (newer) =>
+        checkPage({
+          old,
+          row: old.byId(c)!,
+          newer,
+          newerOutput: join(folder, 'other'),
+        })
+      )
+    );
+    assert.deepEqual(elsewhere.proposals, []);
+    assert.deepEqual(elsewhere.held, [{ reason: 'new-place', to: 'D' }]);
 
     const same = await check(folder, a);
     assert.deepEqual([same.proposals, same.held, same.left], [[], [], []]);

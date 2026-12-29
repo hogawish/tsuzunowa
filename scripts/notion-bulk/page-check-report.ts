@@ -124,6 +124,10 @@ const en = {
     `"${title}" is not there, or not shown to this account. Nothing is proposed.`,
   movedHeld: (to: string) =>
     `Somebody moved it after the import, so no move is proposed. The place found now is "${to}".`,
+  otherDatabase:
+    'The import found the database this page belongs to, and the chosen row is in another one.',
+  newPlace: (to: string) =>
+    `The newer plan has it in "${to}", which this import does not have. Move it by hand.`,
   notApplied: 'The import has not finished sending this page. Run apply first.',
   notVouched:
     'The import did not report this, and no newer plan of the same ZIP with all its checks made confirms it. The repair tools do not accept it.',
@@ -242,6 +246,10 @@ const ja: typeof en = {
     `「${title}」が見つからないか、このアカウントには見えません。案を出しません。`,
   movedHeld: (to) =>
     `取り込んだ後に人が移しているので、移す案を出しません。いま分かる置き場所は「${to}」です。`,
+  otherDatabase:
+    'このページがどのデータベースのものかは取り込みで分かっていて、選んだ行は別のデータベースにあります。',
+  newPlace: (to) =>
+    `新しい計画での場所は「${to}」ですが、今回の取り込みにはその場所がありません。画面で移してください。`,
   notApplied:
     'このページは、まだ送り終わっていません。先に apply を終えてください。',
   notVouched:
@@ -462,6 +470,12 @@ export function pageCheckReport(
         break;
       case 'not-applied':
         say(1, t.notApplied);
+        break;
+      case 'other-database':
+        say(1, t.otherDatabase);
+        break;
+      case 'new-place':
+        say(1, t.newPlace(plain(item.to)));
         break;
       case 'not-vouched':
         say(1, t.notVouched);
