@@ -74,6 +74,7 @@ import { createServerBrowserStorage } from './00086-create-server-browser-storag
 import { createNodeArchives } from './00087-create-node-archives';
 import { createRecordResults } from './00088-create-record-results';
 import { createIpRestriction } from './00089-create-ip-restriction';
+import { createServerSetup } from './00091-create-server-setup';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -155,4 +156,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00087_create_node_archives': createNodeArchives,
   '00088_create_record_results': createRecordResults,
   '00089_create_ip_restriction': createIpRestriction,
+  '00091_create_server_setup': createServerSetup,
 };

@@ -32,6 +32,7 @@ it('lists only case-variant accounts and their memberships for active server ope
   await pg.exec(`
     CREATE TABLE accounts (id text primary key, email text unique, status integer, password text, attributes jsonb);
     CREATE TABLE users (id text primary key, account_id text, workspace_id text, role text, status integer);
+    CREATE TABLE server_operators (account_id text primary key);
     INSERT INTO accounts VALUES
       ('operator','operator@example.test',1,'synthetic-credential','{}'),
       ('inactive','inactive@example.test',0,null,'{}'),

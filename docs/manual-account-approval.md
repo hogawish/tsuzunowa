@@ -5,7 +5,7 @@ Pending. A completed email/password or verified Google registration changes
 the account to Unverified and sign-in is refused until an operator approves
 the account. An invited Pending account cannot be approved before registration.
 
-A signed-in, Active account listed in `administration.operatorAccountIds`
+A signed-in, Active [server operator](first-operator.md#who-is-an-operator)
 can use Server administration → Account approvals. The navigation badge shows
 the current waiting count; it refreshes every 30 seconds and when the page
 is refreshed. The list shows registered accounts and their registration
@@ -28,7 +28,11 @@ activate accounts without an operator; see Confirming who registers.
 
 ## Initial operator setup
 
-For a fresh self-hosted instance, establish the first trusted operator using
+On a new server, turn on [the setup link](first-operator.md) before the first
+start and register the first operator with it. That account is active at once,
+also when `account.verificationType` is `manual` from the start.
+
+Without the link, establish the first trusted operator using
 the automatic verification mode during initial configuration on a private
 installation/network. Register that account, create or join its first
 Workspace and confirm the account is Active. Locate its account ID in the
@@ -39,7 +43,7 @@ restart through the normal configuration procedure. Confirm the existing
 operator can sign in, navigate to Server administration, and see Account
 approvals before inviting additional users. An instance that already has an
 Active operator simply needs the operator ID configured before enabling
-manual verification. No default operator is created automatically.
+manual verification.
 
 This change is reviewed separately from the Agent key administration feature
 and depends on its Server administration navigation and device-authenticated

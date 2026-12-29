@@ -13,6 +13,13 @@ export const emailRegisterInputSchema = z.object({
 
 export type EmailRegisterInput = z.infer<typeof emailRegisterInputSchema>;
 
+/** Registers the first server operator with the link from the server's log. */
+export const serverSetupInputSchema = emailRegisterInputSchema.extend({
+  token: z.string().max(200),
+});
+
+export type ServerSetupInput = z.infer<typeof serverSetupInputSchema>;
+
 export const emailLoginInputSchema = z.object({
   email: z.string({ error: 'Email is required' }).email({
     message: 'Invalid email address',

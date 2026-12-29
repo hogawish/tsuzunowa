@@ -21,6 +21,8 @@ export type ServerAttributes = {
   account?: ServerAccountAttributes;
   sha?: string | null;
   integrations?: ServerIntegrationsConfig;
+  /** Nobody can sign in until the first operator has registered. */
+  awaitingSetup?: boolean;
   bodySearch?: boolean;
   workspaceBrowse?: boolean;
   scopedDocumentSync?: boolean;

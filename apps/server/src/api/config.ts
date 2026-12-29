@@ -8,6 +8,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
+import { isAwaitingSetup } from '@colanode/server/lib/server-setup-state';
 
 export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
   instance.route({
@@ -48,6 +49,8 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
         sha: build.sha,
         ip: request.client.ip,
         pathPrefix: config.pathPrefix,
+        // Left out once people can sign in, which is nearly always.
+        awaitingSetup: (await isAwaitingSetup()) || undefined,
         bodySearch: true,
         workspaceBrowse: true,
         scopedDocumentSync: config.scopedDocumentSync,

@@ -356,6 +356,7 @@ export class AppService {
 
     const attributes: ServerAttributes = {
       sha: config.sha,
+      awaitingSetup: config.awaitingSetup,
       bodySearch: config.bodySearch,
       workspaceBrowse: config.workspaceBrowse,
       scopedDocumentSync: config.scopedDocumentSync,

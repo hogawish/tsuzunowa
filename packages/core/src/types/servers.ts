@@ -102,6 +102,8 @@ export const serverConfigSchema = z.object({
   pathPrefix: z.string().nullable().optional(),
   account: serverAccountConfigSchema.nullable().optional(),
   integrations: serverIntegrationsConfigSchema.optional(),
+  /** Nobody can sign in until the first operator has registered. */
+  awaitingSetup: z.boolean().optional(),
   bodySearch: z.boolean().optional(),
   workspaceBrowse: z.boolean().optional(),
   scopedDocumentSync: z.boolean().optional(),

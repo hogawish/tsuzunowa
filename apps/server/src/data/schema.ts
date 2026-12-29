@@ -468,6 +468,19 @@ interface WorkspaceCreationAuditTable {
   changed_at: ColumnType<Date, never, never>;
 }
 
+interface ServerOperatorTable {
+  account_id: ColumnType<string, string, never>;
+  added_by: ColumnType<string | null, string | null | undefined, never>;
+  added_at: ColumnType<Date, never, never>;
+}
+
+interface ServerSetupTable {
+  id: ColumnType<number, never, never>;
+  state: ColumnType<'new' | 'waiting' | 'done', never, 'waiting' | 'done'>;
+  token_hash: ColumnType<string | null, never, string | null>;
+  completed_at: ColumnType<Date | null, never, Date>;
+}
+
 interface WorkspaceSpaceCreatorTable {
   user_id: ColumnType<string, string, never>;
   workspace_id: ColumnType<string, string, never>;
@@ -918,6 +931,8 @@ export interface DatabaseSchema {
   workspace_group_members: WorkspaceGroupMemberTable;
   workspace_group_grants: WorkspaceGroupGrantTable;
   content_reviews: ContentReviewTable;
+  server_operators: ServerOperatorTable;
+  server_setup: ServerSetupTable;
   workspace_creation_audit: WorkspaceCreationAuditTable;
   workspace_space_creators: WorkspaceSpaceCreatorTable;
   accounts: AccountTable;

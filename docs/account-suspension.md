@@ -1,8 +1,7 @@
 # Suspending accounts
 
 A server operator can suspend the account of someone who has left, and resume it
-later. Operators are the Active accounts listed in
-`administration.operatorAccountIds`.
+later. [Who is an operator](first-operator.md#who-is-an-operator) says who that is.
 
 ## Suspend
 

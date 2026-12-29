@@ -23,6 +23,7 @@ export default defineConfig({
   entry: {
     index: 'src/index.ts',
     'account-suspensions': 'src/commands/account-suspensions.ts',
+    'setup-link': 'src/commands/setup-link.ts',
     'static-site-folder': 'src/commands/static-site-folder.ts',
   },
   format: ['esm'],

@@ -1,15 +1,37 @@
 import { useLiveQuery } from '@tanstack/react-db';
 import { PlusIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { Server } from '@colanode/client/types';
 import { collections } from '@colanode/ui/collections';
+import { ServerAwaitingSetup } from '@colanode/ui/components/servers/server-awaiting-setup';
 import { ServerCard } from '@colanode/ui/components/servers/server-card';
 import { ServerCreateDialog } from '@colanode/ui/components/servers/server-create-dialog';
+import { useApp } from '@colanode/ui/contexts/app';
+import { ownConfigUrl, readServerConfig } from '@colanode/ui/lib/server-config';
 
 interface AuthServerProps {
   onSelect: (server: Server) => void;
 }
+
+/** Whether the server at this page's own address waits for its operator. */
+const useOwnServerAwaitingSetup = (enabled: boolean) => {
+  const [awaiting, setAwaiting] = useState(false);
+  const [isChecking, setIsChecking] = useState(false);
+
+  const check = useCallback(async () => {
+    setIsChecking(true);
+    const config = await readServerConfig(ownConfigUrl());
+    setAwaiting(config?.awaitingSetup === true);
+    setIsChecking(false);
+  }, []);
+
+  useEffect(() => {
+    if (enabled) void check();
+  }, [enabled, check]);
+
+  return { awaiting: enabled && awaiting, isChecking, check };
+};
 
 export const AuthServer = ({ onSelect }: AuthServerProps) => {
   const [openCreate, setOpenCreate] = useState(false);
@@ -19,6 +41,20 @@ export const AuthServer = ({ onSelect }: AuthServerProps) => {
     []
   );
   const servers = serversQuery.data;
+
+  const app = useApp();
+  const [another, setAnother] = useState(false);
+  const own = useOwnServerAwaitingSetup(
+    app.type === 'web' && servers.length === 0 && !another
+  );
+  if (own.awaiting)
+    return (
+      <ServerAwaitingSetup
+        isChecking={own.isChecking}
+        onCheck={() => void own.check()}
+        onLeave={() => setAnother(true)}
+      />
+    );
 
   return (
     <div className="flex flex-col gap-6 w-full">

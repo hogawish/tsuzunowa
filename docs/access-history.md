@@ -2,9 +2,9 @@
 
 Administrators can see who can open what and why, who changed it, and what
 deserves a second look. Workspace owners and administrators find **Access
-review** in the workspace settings, for that workspace. Server operators
-(`administration.operatorAccountIds`) find it in Server administration, for the
-whole server or one workspace. The server checks this on every request. Members,
+review** in the workspace settings, for that workspace.
+[Server operators](first-operator.md#who-is-an-operator) find it in Server
+administration, for the whole server or one workspace. The server checks this on every request. Members,
 guests, administrators of other workspaces and Agent keys are refused.
 
 ## What is recorded
@@ -23,7 +23,8 @@ itself (sign-in, a background job, or the configuration).
 - Workspace settings for Agents and space creation, the people who may create
   spaces, permission to create workspaces, and the account verification mode
 - Pages that move to another place, because that changes what they inherit
-- Server operators, when the server starts with a changed configuration
+- Server operators: the one who registers with the setup link, and changes to the
+  configuration when the server starts with them
 - The IP restriction: whether it is on, and that its addresses changed, but not
   the addresses (see [IP restriction](ip-restriction.md))
 

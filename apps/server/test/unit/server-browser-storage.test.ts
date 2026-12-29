@@ -42,7 +42,7 @@ const MB = 1024 * 1024;
 
 it('changes nothing until an operator does, and refuses other accounts, stale writes and impossible amounts', async () => {
   await pg.exec(
-    "CREATE TABLE accounts (id text primary key, status integer); INSERT INTO accounts VALUES ('operator',1),('inactive',0),('member',1)"
+    "CREATE TABLE accounts (id text primary key, status integer); CREATE TABLE server_operators (account_id text primary key); INSERT INTO accounts VALUES ('operator',1),('inactive',0),('member',1)"
   );
   await createServerAppearance.up(db);
   await createServerNotice.up(db);
