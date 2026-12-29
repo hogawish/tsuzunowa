@@ -801,6 +801,45 @@ export function planNotionFields(
   );
 }
 
+/** Ticked on a row that may be the same row as another one of its table. */
+const POSSIBLE_DUPLICATE = '移行時に重複の可能性あり';
+
+/**
+ * Adds a checkbox that tells the rows an import added beside the exported
+ * ones, so that a view can show only them. A column of that name in the
+ * export is another one and is left alone. Returns the place of its value in
+ * the values of a row, which has to be written before the records are built.
+ */
+export function addPossibleDuplicateColumn(
+  columns: PlannedColumn[],
+  headings: readonly string[]
+) {
+  const key = (name: string) => name.trim().normalize('NFC');
+  const names = new Set([
+    ...headings.map(key),
+    ...columns.map(({ field }) => key(field.name)),
+  ]);
+  let name = POSSIBLE_DUPLICATE;
+  for (let count = 2; names.has(name); count++)
+    name = `${POSSIBLE_DUPLICATE} (${count})`;
+  const last = columns
+    .map(({ field }) => field.index)
+    .sort()
+    .at(-1);
+  const column = headings.length;
+  columns.push({
+    column,
+    name,
+    field: {
+      id: generateId(IdType.Field),
+      name,
+      index: generateFractionalIndex(last ?? null, null),
+      type: 'boolean',
+    },
+  });
+  return { column, name };
+}
+
 const rollupText = ({ column, name }: PlannedColumn, row: NotionImportRow) =>
   row.values?.[column] || row.properties?.get(name)?.text || '';
 

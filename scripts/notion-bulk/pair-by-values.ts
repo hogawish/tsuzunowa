@@ -185,7 +185,10 @@ export type LooseRowReason =
   | 'no-table';
 
 /** What a CSV would say, from the values the page itself lists. */
-function rowFromPage(page: RowPage, columns: readonly string[]): CollectionRow {
+export function rowFromPage(
+  page: Pick<RowPage, 'name' | 'properties'>,
+  columns: readonly string[]
+): CollectionRow {
   const named = new Map(
     [...(page.properties ?? [])].map(([name, value]) => [plain(name), value])
   );
@@ -200,6 +203,34 @@ function rowFromPage(page: RowPage, columns: readonly string[]): CollectionRow {
         : property.text;
     }),
   };
+}
+
+/**
+ * Whether a page may be that of a row, going by its values alone. The title is
+ * no reason against it, because a CSV writes the links and mentions in one in
+ * its own way. Some value has to speak for it all the same: a box that is not
+ * ticked is what every new row has, so it does not.
+ */
+export function mayBeRow(
+  page: Pick<RowPage, 'name' | 'properties'>,
+  headings: readonly string[],
+  values: readonly string[]
+) {
+  let agreed = title(page.name) === title(values[0]);
+  for (const [name, property] of page.properties ?? []) {
+    const at = headings.findIndex((heading) => plain(heading) === plain(name));
+    if (at < 1 || !property) continue;
+    const cell = values[at] ?? '';
+    const same = sameValue(property, cell);
+    if (same === false) return false;
+    if (
+      same &&
+      plain(cell) &&
+      (property.type !== 'checkbox' || property.checked)
+    )
+      agreed = true;
+  }
+  return agreed;
 }
 
 /**
