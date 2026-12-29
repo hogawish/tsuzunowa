@@ -32,6 +32,7 @@ import {
   createValueWriter,
   relatedDatabases,
   valueFields,
+  type NotionTable,
   type NotionValues,
 } from './notion-values';
 import { pairRowsByValues, type LooseRowReason } from './pair-by-values';
@@ -55,6 +56,11 @@ import type {
 } from '../../packages/notion-migration/src/source-union.mjs';
 import { readImageLayout } from '../../packages/ui/src/lib/image-layout';
 import {
+  planNotionCalculations,
+  type Calculation,
+  type UnknownResult,
+} from '../../packages/ui/src/lib/notion-import-calculations';
+import {
   databaseEmbedMessages,
   databaseEmbedSelector,
   placeDatabasesAtHome,
@@ -69,6 +75,8 @@ import {
   buildNotionRecordFields,
   planNotionFields,
   readRelationTargets,
+  readShownDay,
+  replaceWithCalculation,
   type NotionImportRow,
   type RelationLookup,
   type TypedFromApi,
@@ -470,6 +478,14 @@ export type PlanSummary = {
    */
   databasesWithoutSchema?: number;
   /**
+   * The formulas and rollups of Notion: those that go on calculating, and
+   * why the others stay text. The examples hold values of the export.
+   */
+  calculations?: ({ path: string } & DistributiveOmit<
+    Calculation,
+    'databaseId'
+  >)[];
+  /**
    * Rows a relation cell names that its column was not made to point at.
    * None of this is written into the records, so the report that stays with
    * the run is the only place it is kept, for whoever is running the import.
@@ -541,6 +557,67 @@ export type PlanSummary = {
   valuePairedRows?: number;
 };
 
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
+  ? Omit<T, K>
+  : never;
+
+type PlannedTable = {
+  item: Item;
+  rows: Item[];
+  columns: ReturnType<typeof planNotionFields>;
+  apiId?: string | null;
+  apiSource?: NotionDatabase | null;
+  /** The values read from Notion for this database, where there are any. */
+  table?: NotionTable;
+  apiFields?: NotionDatabase['fields'];
+  unrounded?: Map<string, Map<string, UnknownResult>>;
+};
+
+/** What Notion says of each column, from both places it was read. */
+const mergeFields = (
+  first: NotionDatabase['fields'],
+  second: NotionDatabase['fields']
+): NotionDatabase['fields'] => ({
+  ...first,
+  ...Object.fromEntries(
+    Object.entries(second).map(([name, field]) => [
+      name,
+      first[name]?.type === field.type ? { ...first[name], ...field } : field,
+    ])
+  ),
+});
+
+/** The formulas and rollups that give what the export shows in every row. */
+function planCalculations(tables: readonly PlannedTable[]) {
+  const calculates = ({ apiFields }: PlannedTable) =>
+    Object.values(apiFields ?? {}).some(
+      ({ expression, rollup }) => expression || rollup
+    );
+  const needed = new Set<string>();
+  for (const { item, columns } of tables.filter(calculates)) {
+    needed.add(item.id);
+    for (const { field } of columns)
+      if (field.type === 'relation' && field.databaseId)
+        needed.add(field.databaseId);
+  }
+  return planNotionCalculations(
+    tables
+      .filter(({ item }) => needed.has(item.id))
+      .map(({ item, rows, columns, apiFields, unrounded }) => ({
+        id: item.id,
+        fields: columns.map(({ field }) => field),
+        records: rows.map((row) => ({
+          id: row.id,
+          name: row.name,
+          fields: buildNotionRecordFields(columns, row),
+        })),
+        settings: apiFields ?? {},
+        unrounded,
+      })),
+    readShownDay
+  );
+}
+
 /**
  * Notion stops an exported linked view at this many rows. A table that
  * reaches it was cut by the export, so its rows are not the rows the view
@@ -554,8 +631,9 @@ function viewFor(
   /** The column holding the last day of a date column's ranges, by its ID. */
   rangeEnds: ReadonlyMap<string, string>,
   /**
-   * Columns of text kept for the cells another column could not hold. They
-   * are there so that nothing is lost, and shown when somebody asks for them.
+   * Columns of text kept for the cells another column could not hold, or for
+   * the results that a calculated column had in Notion. They are there so that
+   * nothing is lost, and shown when somebody asks for them.
    */
   kept: ReadonlySet<string>
 ): DatabaseViewAttributes {
@@ -2152,6 +2230,11 @@ async function planWithDocument(
       : undefined;
   };
   const addedColumns = new Map<Item, ReadonlySet<number>>();
+  /** By the name of an added column, the rows whose result is not known. */
+  const unroundedColumns = new Map<
+    Item,
+    Map<string, Map<string, UnknownResult>>
+  >();
   if (values) {
     const added = {
       readFrom: '',
@@ -2167,12 +2250,14 @@ async function planWithDocument(
     for (const item of items.values()) {
       const table = valuesOf(item);
       if (item.kind !== 'database' || !table) continue;
+      const withheld: [column: string, recordId: string][] = [];
       const missing = writer.missing(
         table,
         item.columns ?? [],
         ({ rowId, column, value }) => {
           const row = recordsByArchiveId.get(rowId);
           if (!row || row.parent !== item.path) return;
+          withheld.push([column, row.id]);
           added.withheld++;
           totals.relationsWithheld.push({
             database: item.path,
@@ -2193,13 +2278,27 @@ async function planWithDocument(
       item.columns = [...columns, ...missing.map(({ column }) => column.name)];
       addedColumns.set(item, new Set(missing.map((_, index) => start + index)));
       const read = new Map(table.rows.map((row) => [row.id, row]));
+      const unknown = new Map(
+        missing.map(({ column }) => [
+          column.name,
+          new Map<string, UnknownResult>(),
+        ])
+      );
+      for (const [column, recordId] of withheld)
+        unknown.get(column)?.set(recordId, 'withheld');
+      unroundedColumns.set(item, unknown);
       for (const recordId of item.records ?? []) {
         const row = recordsById.get(recordId)!;
         const rowId = archiveSourceId(row.path) ?? '';
         const source = read.get(rowId);
         if (!source) added.rowsNotRead++;
         const cells = missing.map(({ column, cells }) => {
-          if (source?.values[column.id]?.complete === false) added.incomplete++;
+          const value = source?.values[column.id];
+          if (value?.complete === false) added.incomplete++;
+          if (!value?.complete)
+            unknown
+              .get(column.name)!
+              .set(row.id, value ? 'incomplete' : 'not-read');
           return cells.get(rowId) ?? '';
         });
         added.values += cells.filter(Boolean).length;
@@ -2237,6 +2336,7 @@ async function planWithDocument(
   );
   const databaseFields = new Map<string, ReturnType<typeof planNotionFields>>();
   const columnTypes: DatabaseColumnTypes[] = [];
+  const plannedTables = new Map<string, PlannedTable>();
   for (const item of items.values()) {
     if (item.kind !== 'database') continue;
     const rows = (item.records ?? []).map((id) => recordsById.get(id)!);
@@ -2248,7 +2348,7 @@ async function planWithDocument(
     const table = valuesOf(item);
     const apiFields =
       apiSource || table
-        ? { ...(table && valueFields(table)), ...apiSource?.fields }
+        ? mergeFields(table ? valueFields(table) : {}, apiSource?.fields ?? {})
         : undefined;
     const related = (table?.columns ?? []).flatMap((column) => {
       const target = relatedDatabases(column)
@@ -2292,6 +2392,39 @@ async function planWithDocument(
       rollupNames
     );
     databaseFields.set(item.path, columns);
+    plannedTables.set(item.id, {
+      item,
+      rows,
+      columns,
+      apiId,
+      apiSource,
+      table,
+      apiFields,
+      unrounded: unroundedColumns.get(item),
+    });
+  }
+  // Every column and row of the import is known by now, those that a rollup
+  // reads in another database included.
+  for (const calculation of planCalculations([...plannedTables.values()])) {
+    const { item, columns } = plannedTables.get(calculation.databaseId)!;
+    if (!calculation.problems)
+      replaceWithCalculation(
+        columns,
+        calculation.sourceFieldId,
+        calculation.field
+      );
+    const { databaseId: _, ...rest } = calculation;
+    (totals.calculations ??= []).push({ path: item.path, ...rest });
+  }
+  for (const {
+    item,
+    rows,
+    columns,
+    apiId,
+    apiSource,
+    table,
+    apiFields,
+  } of plannedTables.values())
     columnTypes.push(
       describeColumns(
         item,
@@ -2306,7 +2439,6 @@ async function planWithDocument(
           : undefined
       )
     );
-  }
   // The title is always the first column, whatever the export calls it.
   const notExported = columnTypes.flatMap(({ source, columns }) =>
     columns.flatMap(({ name, sourceIndex, apiTypes, sourceTypes }) => {
@@ -2532,8 +2664,8 @@ async function planWithDocument(
         )
       );
       const kept = new Set(
-        columns.flatMap(({ field, keepsTextFor }) =>
-          keepsTextFor ? [field.id] : []
+        columns.flatMap(({ field, keepsTextFor, isHidden }) =>
+          keepsTextFor || isHidden ? [field.id] : []
         )
       );
       const fields = [

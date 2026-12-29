@@ -26,6 +26,7 @@ import {
 } from '../../.claude/notion-connected-migration/database.mjs';
 import { createNotionApi } from '../../.claude/notion-connected-migration/notion-api.mjs';
 import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
+import { keepsNotionResults } from '../../packages/ui/src/lib/notion-import-fields';
 import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
 
 /** What follows the name of a column of text kept beside a typed one. */
@@ -645,7 +646,7 @@ export async function enrichDatabase(
                 .filter(
                   ({ name, type }) =>
                     type === 'text' &&
-                    name.endsWith(KEPT_TEXT) &&
+                    (name.endsWith(KEPT_TEXT) || keepsNotionResults(name)) &&
                     !properties.some((property) => property.name === name)
                 )
                 .map(({ id }) => [id, { id, display: false }])
