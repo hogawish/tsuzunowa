@@ -13,12 +13,13 @@ import {
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { config } from '@colanode/server/lib/config';
+import { isServerOperator } from '@colanode/server/lib/server-operators';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 export const canManageWorkspaceCreation = async (accountId: string) => {
   if (
     config.workspace.creation !== 'managed' ||
-    !config.administration.operatorAccountIds.includes(accountId)
+    !(await isServerOperator(accountId))
   ) {
     return false;
   }
@@ -48,7 +49,7 @@ export const readWorkspaceCreationGrant = async (
     .executeTakeFirst();
   return (
     change ?? {
-      allowed: config.administration.operatorAccountIds.includes(accountId),
+      allowed: await isServerOperator(accountId, db),
       changedBy: null,
       changedAt: null,
     }

@@ -16,8 +16,8 @@ import {
   readAgentCredential,
 } from '@colanode/server/lib/agent-keys';
 import { setTransactionActor } from '@colanode/server/lib/change-actor';
-import { config } from '@colanode/server/lib/config';
 import { currentKeyUse } from '@colanode/server/lib/request-address';
+import { isServerOperator } from '@colanode/server/lib/server-operators';
 
 type Tx = Transaction<DatabaseSchema>;
 export const managementMetadata = [
@@ -48,9 +48,7 @@ export async function canDelegateManagement(
     .where('status', '=', AccountStatus.Active)
     .forShare()
     .executeTakeFirst();
-  return (
-    !!account && config.administration.operatorAccountIds.includes(accountId)
-  );
+  return !!account && (await isServerOperator(accountId, tx));
 }
 
 export async function membershipGrant(

@@ -101,7 +101,9 @@ the external storages.
 
 For a server whose operators grant access as part of onboarding, set
 `workspace.creation` to `"managed"` and add the operators' existing account
-IDs to `administration.operatorAccountIds` in the server configuration.
+IDs to `administration.operatorAccountIds` in the server configuration. On a new
+server, the first operator can register with
+[a link instead](../../docs/first-operator.md).
 Find an account's ID in the authenticated `POST /client/v1/accounts/sync`
 response under `account.id`. Apply the configuration to every API instance
 that serves the same database.

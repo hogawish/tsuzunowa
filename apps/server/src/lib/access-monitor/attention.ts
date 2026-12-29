@@ -7,7 +7,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { readActiveSpaceAdmins } from '@colanode/server/lib/active-space-admins';
-import { config } from '@colanode/server/lib/config';
+import { readServerOperatorIds } from '@colanode/server/lib/server-operators';
 
 import { type AccessReader, lastActive, mapWithLimit } from './access';
 import { readAccessHistory } from './history';
@@ -213,7 +213,7 @@ export const readWorkspaceAttention = async (
 export const readServerAttention = async (
   readerFor: (workspaceId: string) => Promise<AccessReader>
 ): Promise<AccessAttention> => {
-  const operators = config.administration.operatorAccountIds;
+  const operators = await readServerOperatorIds();
   const [accounts, keys, recent] = await Promise.all([
     operators.length
       ? database

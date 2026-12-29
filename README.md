@@ -126,6 +126,9 @@ docker compose -p tsuzunowa -f hosting/docker/release.yaml up -d --wait
 2. In **Add a server**, enter `http://localhost:4000/config`.
 3. Create a local account and a Workspace.
 
+Setting up a server for an organization? One more setting makes sure that nobody
+registers before you do: see [the first operator](docs/first-operator.md).
+
 The built-in Caddy gateway binds to loopback ports 4000 and 4443. HTTP uses
 port 4000 by default. The database and uploaded files use named Docker volumes.
 The examples use the Compose project name `tsuzunowa` for a fresh installation.
@@ -204,11 +207,11 @@ Claude Code discovers the skills in `.claude/skills/`. Codex and Antigravity
 discover the same three workflows in `.agents/skills/`. All use the same
 local migration runners.
 
-| Skill | Source | Guide |
-| --- | --- | --- |
-| `notion-to-tsuzunowa` | Notion HTML ZIP | [ZIP migration](.claude/skills/notion-to-tsuzunowa/RUN.md) |
-| `notion-to-tsuzunowa-api` | User-configured read-only Notion API | [Connected migration](.claude/notion-connected-migration/RUN.md#via-notion-api) |
-| `notion-to-tsuzunowa-plugin` | Authorized Notion MCP connection | [MCP migration](.claude/notion-connected-migration/RUN.md#via-notion-plugin) |
+| Skill                        | Source                               | Guide                                                                           |
+| ---------------------------- | ------------------------------------ | ------------------------------------------------------------------------------- |
+| `notion-to-tsuzunowa`        | Notion HTML ZIP                      | [ZIP migration](.claude/skills/notion-to-tsuzunowa/RUN.md)                      |
+| `notion-to-tsuzunowa-api`    | User-configured read-only Notion API | [Connected migration](.claude/notion-connected-migration/RUN.md#via-notion-api) |
+| `notion-to-tsuzunowa-plugin` | Authorized Notion MCP connection     | [MCP migration](.claude/notion-connected-migration/RUN.md#via-notion-plugin)    |
 
 Start migration workflows by explicitly selecting a skill, as in Claude Code.
 In Codex, select a skill with `$notion-to-tsuzunowa`, for example. In Claude

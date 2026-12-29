@@ -41,7 +41,7 @@ afterAll(async () => {
 
 it('persists the operator default, rejects other accounts and stale writes, and publishes only the theme and revision', async () => {
   await pg.exec(
-    "CREATE TABLE accounts (id text primary key, status integer); INSERT INTO accounts VALUES ('operator',1),('inactive',0),('member',1)"
+    "CREATE TABLE accounts (id text primary key, status integer); CREATE TABLE server_operators (account_id text primary key); INSERT INTO accounts VALUES ('operator',1),('inactive',0),('member',1)"
   );
   await createServerAppearance.up(db);
   await createServerBrowserStorage.up(db);

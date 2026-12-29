@@ -54,6 +54,16 @@ TSUZUNOWA_HTTP_PORT=80
 TSUZUNOWA_EXTERNAL_PROXIES=192.0.2.10
 ```
 
+## Name the operator of a new server
+
+By default anyone who can reach a new server can register. For an organization,
+add this line before the first start. The server then waits until you open the
+link in its log, and you become [its operator](first-operator.md):
+
+```dotenv
+TSUZUNOWA_SETUP_LINK=true
+```
+
 ## Settings
 
 | Setting                      | Default     | Meaning                                                                                                       |

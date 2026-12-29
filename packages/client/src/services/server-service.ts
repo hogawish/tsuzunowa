@@ -125,6 +125,7 @@ export class ServerService {
       const attributes: ServerAttributes = {
         ...this.attributes,
         sha: config.sha,
+        awaitingSetup: config.awaitingSetup,
         bodySearch: config.bodySearch,
         workspaceBrowse: config.workspaceBrowse,
         scopedDocumentSync: config.scopedDocumentSync,

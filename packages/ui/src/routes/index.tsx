@@ -11,6 +11,7 @@ import {
   spaceInviteRoute,
 } from '@colanode/ui/routes/page-invite';
 import { rootRoute } from '@colanode/ui/routes/root';
+import { setupRoute } from '@colanode/ui/routes/setup';
 import {
   workspaceRoute,
   workspaceMaskRoute,
@@ -85,6 +86,7 @@ export const routeTree = rootRoute.addChildren([
   homeRoute,
   pageInviteRoute,
   spaceInviteRoute,
+  setupRoute,
   authRoute.addChildren([loginRoute, registerRoute, resetRoute]),
   workspaceCreateRoute,
   workspaceRoute.addChildren([

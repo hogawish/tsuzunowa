@@ -17,7 +17,7 @@ import {
   workspaceKeyMetadata,
   revokeWorkspaceAgentGrant,
 } from '@colanode/server/lib/agent-keys';
-import { config } from '@colanode/server/lib/config';
+import { isServerOperator } from '@colanode/server/lib/server-operators';
 
 const keyParams = z.object({ keyId: z.uuid() });
 const keyInput = z.object({
@@ -300,8 +300,7 @@ export const ownAgentKeyRoutes: FastifyPluginCallbackZod = (
 };
 
 async function isOperator(accountId: string) {
-  if (!config.administration.operatorAccountIds.includes(accountId))
-    return false;
+  if (!(await isServerOperator(accountId))) return false;
   return !!(await database
     .selectFrom('accounts')
     .select('id')
@@ -339,11 +338,7 @@ async function revokeKey(
         .where('status', '=', AccountStatus.Active)
         .forShare()
         .executeTakeFirst();
-      if (
-        !operator ||
-        !config.administration.operatorAccountIds.includes(actor)
-      )
-        return false;
+      if (!operator || !(await isServerOperator(actor, tx))) return false;
     }
     if (!key.revoked_at) {
       await tx

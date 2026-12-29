@@ -30,9 +30,11 @@ export const expireAccessHistory = (
   });
 
 /**
- * Server operators are named in the configuration, not in the database. Their
- * changes take effect when the server starts, so that is when they are
- * recorded. The first start only remembers who they are.
+ * Some server operators are named in the configuration, not in the database.
+ * Their changes take effect when the server starts, so that is when they are
+ * recorded. The first start only remembers who they are. A trigger records the
+ * operators in the database, and whoever is one there gains and loses nothing
+ * through the configuration.
  */
 export const recordServerOperators = (
   operators: readonly string[] = config.administration.operatorAccountIds
@@ -47,6 +49,10 @@ export const recordServerOperators = (
       .executeTakeFirst();
     const previous = (state?.value as string[] | undefined) ?? current;
     const operator = JSON.stringify({ role: 'operator' });
+    const stored = await trx
+      .selectFrom('server_operators')
+      .select('account_id')
+      .execute();
     const changes = [
       ...current
         .filter((id) => !previous.includes(id))
@@ -54,7 +60,7 @@ export const recordServerOperators = (
       ...previous
         .filter((id) => !current.includes(id))
         .map((id) => ({ id, action: 'removed' as const, before: operator })),
-    ];
+    ].filter(({ id }) => !stored.some((row) => row.account_id === id));
     if (changes.length)
       await trx
         .insertInto('access_history')
@@ -72,7 +78,7 @@ export const recordServerOperators = (
           }))
         )
         .execute();
-    if (!state || changes.length)
+    if (!state || current.join() !== previous.join())
       await trx
         .insertInto('access_history_state')
         .values({ key: 'operators', value: JSON.stringify(current) })

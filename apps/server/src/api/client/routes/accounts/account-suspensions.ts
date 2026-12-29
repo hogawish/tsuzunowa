@@ -11,8 +11,8 @@ import {
 } from '@colanode/server/lib/account-suspension';
 import { countSpacesOnlyManagedByAccounts } from '@colanode/server/lib/active-space-admins';
 import { canDelegateManagement } from '@colanode/server/lib/agent-management';
-import { config } from '@colanode/server/lib/config';
 import { accountIdSchema } from '@colanode/server/lib/config/administration';
+import { readServerOperatorIds } from '@colanode/server/lib/server-operators';
 
 const pageSize = 50;
 const accountParams = z.object({ accountId: accountIdSchema });
@@ -87,6 +87,7 @@ export const accountSuspensionRoutes: FastifyPluginCallbackZod = (
         const accountIds = page.map((row) => row.id);
         const owned = await findOnlyOwnedWorkspaces(tx, accountIds);
         const managed = await countSpacesOnlyManagedByAccounts(tx, accountIds);
+        const operators = await readServerOperatorIds(tx);
         const total = await tx
           .selectFrom('accounts')
           .select(
@@ -105,9 +106,7 @@ export const accountSuspensionRoutes: FastifyPluginCallbackZod = (
             suspendedAt: row.suspended_at,
             suspendedBy: row.suspended_by_name,
             isSelf: row.id === request.account.id,
-            isOperator: config.administration.operatorAccountIds.includes(
-              row.id
-            ),
+            isOperator: operators.includes(row.id),
             onlyOwnerOf: owned.get(row.id) ?? [],
             // Only the number: an operator may not see every Space.
             onlyAdminOfSpaces: managed.get(row.id) ?? 0,

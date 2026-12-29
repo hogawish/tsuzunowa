@@ -1,8 +1,10 @@
 import { FastifyPluginCallback } from 'fastify';
 
+import { ApiErrorCode } from '@colanode/core';
 import { accountAuthenticator } from '@colanode/server/api/client/plugins/account-auth';
 import { authIpRateLimiter } from '@colanode/server/api/client/plugins/auth-ip-rate-limit';
 import { runAsActor } from '@colanode/server/lib/change-actor';
+import { isAwaitingSetup } from '@colanode/server/lib/server-setup-state';
 
 import { emailLoginRoute } from './email-login';
 import { emailPasswordResetCompleteRoute } from './email-password-reset-complete';
@@ -11,6 +13,7 @@ import { emailRegisterRoute } from './email-register';
 import { emailVerifyRoute } from './email-verify';
 import { googleLoginRoute } from './google-login';
 import { logoutRoute } from './logout';
+import { setupRoute } from './setup';
 
 export const authRoutes: FastifyPluginCallback = (instance, _, done) => {
   instance.register((subInstance) => {
@@ -21,12 +24,23 @@ export const authRoutes: FastifyPluginCallback = (instance, _, done) => {
       runAsActor({ type: 'server', source: 'sign-in' }, next);
     });
 
-    subInstance.register(emailLoginRoute);
-    subInstance.register(emailRegisterRoute);
-    subInstance.register(emailVerifyRoute);
-    subInstance.register(emailPasswordResetInitRoute);
-    subInstance.register(emailPasswordResetCompleteRoute);
-    subInstance.register(googleLoginRoute);
+    subInstance.register(setupRoute);
+    subInstance.register((afterSetup) => {
+      // The operator comes first, so that nobody else can take a new server.
+      afterSetup.addHook('preHandler', async (_request, reply) => {
+        if (await isAwaitingSetup())
+          return reply.code(400).send({
+            code: ApiErrorCode.ServerAwaitingSetup,
+            message: 'This server is being set up. Please come back later.',
+          });
+      });
+      afterSetup.register(emailLoginRoute);
+      afterSetup.register(emailRegisterRoute);
+      afterSetup.register(emailVerifyRoute);
+      afterSetup.register(emailPasswordResetInitRoute);
+      afterSetup.register(emailPasswordResetCompleteRoute);
+      afterSetup.register(googleLoginRoute);
+    });
   });
 
   instance.register((subInstance) => {

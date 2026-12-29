@@ -11,9 +11,9 @@ import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { recordAgentEvent } from '@colanode/server/lib/agent-keys';
 import { canDelegateManagement } from '@colanode/server/lib/agent-management';
-import { config } from '@colanode/server/lib/config';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { stopMemberPageOperations } from '@colanode/server/lib/notion-page-transfer';
+import { readServerOperatorIds } from '@colanode/server/lib/server-operators';
 
 type Tx = Transaction<DatabaseSchema>;
 
@@ -217,9 +217,9 @@ export const suspendAccount = async (input: {
   confirmOnlyOwner?: boolean;
 }): Promise<SuspendAccountResult> => {
   const { accountId, actorId } = input;
-  const operators = config.administration.operatorAccountIds;
 
   const result = await withRetry(async (tx) => {
+    const operators = await readServerOperatorIds(tx);
     // Requests made with a key lock the key first and its account second.
     for (const table of ['agent_keys', 'agent_management_keys'] as const)
       await tx

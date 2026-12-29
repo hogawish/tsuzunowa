@@ -42,14 +42,14 @@ reactivated. A new key is needed.
 Account settings manages one's own content keys and management delegation.
 Workspace settings manages the Workspace's keys, can revoke delegated
 management keys, and can disable content-key access to the Workspace.
-Server administration → Agent access shows configured server operators the key
-metadata, usage history and revocation. Workspace creation access is under
+Server administration → Agent access shows server operators the key metadata,
+usage history and revocation. Workspace creation access is under
 Server administration → Accounts.
 
 A separate management bearer (`tzn_manage_`) can be issued by a Workspace
-owner/admin for that Workspace, or a configured server operator for the
-server. Its authority is checked against current membership/operator
-configuration on every request. It can list membership and key metadata,
+owner/admin for that Workspace, or a [server operator](first-operator.md#who-is-an-operator)
+for the server. Its authority is checked against current membership and operators
+on every request. It can list membership and key metadata,
 register pending keys for any member account in its scope, edit/revoke
 content grants, revoke management keys, and set existing Workspace roles.
 The owner's role and the manager's own role are protected, and Workspace
