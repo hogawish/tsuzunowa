@@ -6,8 +6,8 @@ later. Operators are the Active accounts listed in
 
 ## Suspend
 
-Open Server administration → Accounts, find the person and choose Suspend. In
-one step:
+Open Server administration → Accounts → Account suspension, find the person and
+choose Suspend. In one step:
 
 - they are signed out on every device, and open connections close;
 - no way to sign in works until the account is resumed: password, Google,
@@ -106,8 +106,8 @@ nobody can sign in in between. The steps in
    `already suspended`, `not found` or `not suspended`. The command ends with
    code 0 only if every address is suspended. `not found` means that the account
    did not exist when the backup was taken.
-4. Start the server, and check Server administration → Accounts → Suspended
-   only.
+4. Start the server, and check Server administration → Accounts → Account
+   suspension → Suspended only.
 
 The command updates the restored database to the current version first, does the
 same as the Suspend button and can be repeated. It does not ask about workspaces

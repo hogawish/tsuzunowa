@@ -4,7 +4,7 @@ Set `TSUZUNOWA_USAGE_ENABLED=true` on each server process and restart to collect
 
 ## The usage page
 
-People who may manage the whole server see **Server usage** under Server administration. It shows only what this Tsuzunowa uses. Watch the CPU, memory, network and disks of the server itself with tools on the server. This page does not replace them.
+People who may manage the whole server see **Server usage** under **Server administration → Storage & usage**. It shows only what this Tsuzunowa uses. Watch the CPU, memory, network and disks of the server itself with tools on the server. This page does not replace them.
 
 - **Storage used by this Tsuzunowa** is measured when the page opens, also when recording is off: attachments, unfinished uploads, copies of moved attachments, the database with its indexes, its write-ahead log, and the total. Backups, container images, container logs and the files of Valkey cannot be seen from the application. The page lists them as not measured, and they are not in the total.
 - **Free disk space** is what is left on each disk that holds the attachments or the database, with a warning when it is low. Other things on the same disk use that space too, so the page gives no share in use.
