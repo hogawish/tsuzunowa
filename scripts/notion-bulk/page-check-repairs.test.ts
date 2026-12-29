@@ -206,6 +206,49 @@ test('lists the rows and takes the one a person names', () =>
     assert.equal(alone.held[0].candidates.length, 3);
   }));
 
+test('a row the newer plan only added does not say which row it is', () =>
+  withFolder(async (folder) => {
+    await writeTasks(folder);
+    const parent = idOf('new', 'database', 'tasks');
+    await withCheckpoint(join(folder, 'new'), async (db) => {
+      db.prepare('UPDATE nodes SET parent_id=?, attrs=? WHERE path=?').run(
+        parent,
+        JSON.stringify({
+          type: 'record',
+          name: 'Ship',
+          parentId: parent,
+          databaseId: parent,
+          fields: { mark: { type: 'boolean', value: true } },
+        }),
+        detached(2, 'Ship')
+      );
+      putMeta(db, 'summary', {
+        rootId: 'none',
+        addedRowPages: [
+          {
+            path: detached(2, 'Ship'),
+            databasePath: tasks,
+            reason: 'several-rows',
+          },
+        ],
+      });
+    });
+    const found = await check(folder, ship);
+    assert.deepEqual(found.proposals, []);
+    const [held] = found.held;
+    assert(held?.reason === 'choose-row');
+    // The rows still without a page, not the one that got another page.
+    assert.deepEqual(
+      held.candidates.map(({ title }) => title),
+      ['Fix', 'Ship @today']
+    );
+
+    const picked = await check(folder, ship, { other: row(2) });
+    assert.equal(picked.proposals.length, 1);
+    // The column that marks added rows is not in Notion.
+    assert.deepEqual(picked.left, []);
+  }));
+
 test('refuses a row outside the database the import reported', () =>
   withFolder(async (folder) => {
     await writeTasks(folder);

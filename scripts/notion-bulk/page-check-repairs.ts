@@ -18,6 +18,7 @@ import {
   type Side,
 } from './page-check';
 import {
+  isAddedRow,
   isDetachedBody,
   isRowWithoutPage,
   pagesForRow,
@@ -249,7 +250,11 @@ export async function checkPage({
     const from = old.side(page);
     const to = old.side(record);
     const reading = sameZip ? newer!.byPath(page.path) : undefined;
-    if (reading && attributes(reading).type === 'record')
+    if (
+      reading &&
+      attributes(reading).type === 'record' &&
+      !isAddedRow(newer!, page.path)
+    )
       // The row has its values from the table. Those the page knows better
       // are not part of its body, so no repair brings them over.
       check.left = compareSides(to, newer!.side(reading)).filter(

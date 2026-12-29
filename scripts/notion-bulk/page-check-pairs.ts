@@ -22,6 +22,15 @@ export const isRowWithoutPage = (row: PlannedNode) =>
 export const isDetachedBody = (plan: Plan, row: PlannedNode) =>
   (plan.summary.rowBodyDifferences ?? []).some(({ path }) => path === row.path);
 
+/**
+ * A page whose row a plan could not tell, which it added as one more row. That
+ * says which database the page belongs to, but not which row.
+ */
+export const isAddedRow = (plan: Plan, path: string) =>
+  (
+    (plan.summary as { addedRowPages?: { path: string }[] }).addedRowPages ?? []
+  ).some((added) => added.path === path);
+
 // "Tasks <id>.csv" keeps the pages of its rows in "Tasks/".
 const folderOf = (database: string) =>
   stem(database)
@@ -90,11 +99,12 @@ export function rowsForPage(
   newer?: Plan
 ): Pairing {
   const planned = newer?.byPath(page.path);
-  const joined =
+  const holder =
     newer && planned && typeOf(planned) === 'record'
       ? newer.byId(planned.parent_id)
       : undefined;
-  const database = joined ? old.byPath(joined.path) : databaseAround(old, page);
+  const joined = holder && !isAddedRow(newer!, page.path);
+  const database = holder ? old.byPath(holder.path) : databaseAround(old, page);
   if (!database) return { database, candidates: [], decided: undefined };
   const empty = old.children(database.id).filter(isRowWithoutPage);
   // A row the newer reading gave a page is no longer read from the table
