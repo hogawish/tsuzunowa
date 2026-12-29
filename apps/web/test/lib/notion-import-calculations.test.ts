@@ -5,6 +5,7 @@ import {
   isShownResult,
   planNotionCalculations,
   type NotionColumnSettings,
+  type UnknownResult,
 } from '@colanode/ui/lib/notion-import-calculations';
 import {
   keepsNotionResults,
@@ -168,14 +169,105 @@ it('does not take a result that Notion gave whole for a rounded one', () => {
           { ...numbers, F: formula('prop("A") + prop("B")') },
           rows
         ),
-        unrounded: new Map([['F', new Set(['t2'])]]),
+        unrounded: new Map([['F', new Map([['t2', 'not-read' as const]])]]),
       },
     ],
     readShownDay
   );
   // An empty result nobody could read says nothing about the third row.
   expect(made).toMatchObject({
+    problems: [
+      { reason: 'different', detail: '1' },
+      { reason: 'unknown', detail: '1' },
+    ],
+    unknown: { 'not-read': 1 },
     different: { count: 1, rows: 2, examples: [{ record: 't1' }] },
+  });
+});
+
+it('makes no column while the result of a row is not known', () => {
+  const plan = (unknown: [string, UnknownResult][], empty: string) =>
+    planNotionCalculations(
+      [
+        {
+          ...table(
+            'p',
+            [
+              field('Tasks', 'relation', { databaseId: 't' }),
+              field('A', 'number'),
+              field('Total', 'text'),
+              field('Twice', 'text'),
+              field('Next', 'text'),
+            ],
+            {
+              Tasks: { type: 'relation' },
+              Total: {
+                type: 'rollup',
+                rollup: { relation: 'Tasks', target: 'Hours', function: 'max' },
+              },
+              Twice: formula('if(empty(prop("A")), prop("A"), prop("A") * 2)'),
+              Next: formula('prop("Total") + 1'),
+              A: { type: 'number' },
+            },
+            [
+              { Tasks: ['t0', 't1'], Total: '3', A: 2, Twice: '4', Next: '4' },
+              { Tasks: ['t0'], Total: '2', A: 1, Twice: '2', Next: '3' },
+              { Total: empty, Twice: empty, Next: '1' },
+            ]
+          ),
+          unrounded: new Map(
+            ['Total', 'Twice', 'Next'].map((name) => [
+              name,
+              new Map(name === 'Next' ? [] : unknown),
+            ])
+          ),
+        },
+        table('t', [field('Hours', 'number')], { Hours: { type: 'number' } }, [
+          { Hours: 2 },
+          { Hours: 3 },
+        ]),
+      ],
+      readShownDay
+    );
+  const find = (made: ReturnType<typeof plan>, name: string) =>
+    made.find((each) => each.name === name)!;
+
+  // An empty result is a result, and agrees with an empty one.
+  const known = plan([], '');
+  expect(known.map(({ problems }) => problems)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  expect(find(known, 'Total')).toMatchObject({ rows: 3 });
+
+  // The same cells, but nobody knows whether the last ones are empty.
+  for (const reason of ['not-read', 'incomplete', 'withheld'] as const) {
+    const made = plan([['p2', reason]], '');
+    for (const name of ['Total', 'Twice']) {
+      expect(find(made, name)).toMatchObject({
+        problems: [{ reason: 'unknown', detail: '1' }],
+        unknown: { [reason]: 1 },
+      });
+      expect(find(made, name)).not.toHaveProperty('field');
+      expect(find(made, name)).not.toHaveProperty('different');
+    }
+    expect(find(made, 'Next')).toMatchObject({
+      problems: [{ reason: 'column', detail: 'Total' }],
+    });
+  }
+
+  const none = plan(
+    [
+      ['p0', 'incomplete'],
+      ['p1', 'not-read'],
+      ['p2', 'not-read'],
+    ],
+    ''
+  );
+  expect(find(none, 'Total')).toMatchObject({
+    problems: [{ reason: 'results' }],
+    unknown: { incomplete: 1, 'not-read': 2 },
   });
 });
 

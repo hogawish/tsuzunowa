@@ -31,8 +31,18 @@ import {
  * Brings the formulas and rollups of Notion over as columns that go on
  * calculating. An export only has their results, so the settings come from
  * Notion and the results serve to check them: a column is only made when it
- * gives, in every row, what the export shows.
+ * gives, in every row, what the export shows. A row whose result is not known
+ * cannot show that, so one of them is enough to leave the column as text.
  */
+
+/** Why the result of a row is not known. An empty result is a known one. */
+export type UnknownResult =
+  /** Notion did not give the row, or not this value of it. */
+  | 'not-read'
+  /** Notion gave the value, but not all of it. */
+  | 'incomplete'
+  /** It may name a row outside the import, and was left out. */
+  | 'withheld';
 
 /** What Notion says about a column, as far as a calculation needs it. */
 export type NotionColumnSettings = {
@@ -58,9 +68,10 @@ export type CalculationTable = {
   settings: Readonly<Record<string, NotionColumnSettings>>;
   /**
    * Columns whose results came from Notion itself and not from an export: they
-   * are not rounded as a format would. With each, the rows whose result is not known.
+   * are not rounded as a format would. With each, the rows whose result is not
+   * known, and why.
    */
-  unrounded?: ReadonlyMap<string, ReadonlySet<string>>;
+  unrounded?: ReadonlyMap<string, ReadonlyMap<string, UnknownResult>>;
 };
 
 export type CalculationProblem = {
@@ -68,6 +79,8 @@ export type CalculationProblem = {
     | NotionFormulaProblem['reason']
     /** The import has no results to check against. */
     | 'results'
+    /** The results of some rows are not known, so not all can agree. */
+    | 'unknown'
     | 'relation'
     | 'aggregation'
     /** What the import would show is not what the export shows. */
@@ -84,15 +97,15 @@ export type Calculation = {
       /** The column of text with the results that Notion had. */
       sourceFieldId: string;
       field: RollupFieldAttributes;
-      /** The rows in which it was compared, which is all but `unknown`. */
+      /** The rows in which it was compared, which is all of them. */
       rows: number;
-      /** Rows whose result in Notion is not known. */
-      unknown?: number;
       problems?: undefined;
     }
   | {
       problems: CalculationProblem[];
-      /** Set when the results were compared. */
+      /** How many rows have a result that is not known, by the reason. */
+      unknown?: Partial<Record<UnknownResult, number>>;
+      /** Set when a row that was compared differs. */
       different?: {
         count: number;
         rows: number;
@@ -377,11 +390,18 @@ export const planNotionCalculations = (
         return typeof text === 'string' ? text : '';
       });
       const unknown = state.table.unrounded?.get(name);
-      const compared = records.filter(({ id }) => !unknown?.has(id)).length;
+      const reasons: Partial<Record<UnknownResult, number>> = {};
+      for (const { id } of records) {
+        const reason = unknown?.get(id);
+        if (reason) reasons[reason] = (reasons[reason] ?? 0) + 1;
+      }
+      const missing = Object.values(reasons).reduce((sum, n) => sum + n, 0);
+      const compared = records.length - missing;
       if (compared === 0) {
         found.push({
           ...described,
           problems: [{ reason: 'results', detail: name }],
+          ...(missing > 0 && { unknown: reasons }),
         });
         continue;
       }
@@ -432,15 +452,30 @@ export const planNotionCalculations = (
         if (next.different.length < best.different.length) best = next;
       }
       const { field, values, different } = best;
-      if (different.length > 0) {
+      if (different.length > 0 || missing > 0) {
         found.push({
           ...described,
-          problems: [{ reason: 'different', detail: String(different.length) }],
-          different: {
-            count: different.length,
-            rows: compared,
-            examples: different.slice(0, EXAMPLES),
-          },
+          problems: [
+            ...(different.length > 0
+              ? [
+                  {
+                    reason: 'different' as const,
+                    detail: String(different.length),
+                  },
+                ]
+              : []),
+            ...(missing > 0
+              ? [{ reason: 'unknown' as const, detail: String(missing) }]
+              : []),
+          ],
+          ...(missing > 0 && { unknown: reasons }),
+          ...(different.length > 0 && {
+            different: {
+              count: different.length,
+              rows: compared,
+              examples: different.slice(0, EXAMPLES),
+            },
+          }),
         });
         continue;
       }
@@ -455,9 +490,6 @@ export const planNotionCalculations = (
         sourceFieldId: source.id,
         field,
         rows: compared,
-        ...(compared < records.length && {
-          unknown: records.length - compared,
-        }),
       });
     }
     left = waiting;

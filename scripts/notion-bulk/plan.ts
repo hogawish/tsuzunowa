@@ -58,6 +58,7 @@ import { readImageLayout } from '../../packages/ui/src/lib/image-layout';
 import {
   planNotionCalculations,
   type Calculation,
+  type UnknownResult,
 } from '../../packages/ui/src/lib/notion-import-calculations';
 import {
   databaseEmbedMessages,
@@ -569,7 +570,7 @@ type PlannedTable = {
   /** The values read from Notion for this database, where there are any. */
   table?: NotionTable;
   apiFields?: NotionDatabase['fields'];
-  unrounded?: Map<string, Set<string>>;
+  unrounded?: Map<string, Map<string, UnknownResult>>;
 };
 
 /** What Notion says of each column, from both places it was read. */
@@ -2230,7 +2231,10 @@ async function planWithDocument(
   };
   const addedColumns = new Map<Item, ReadonlySet<number>>();
   /** By the name of an added column, the rows whose result is not known. */
-  const unroundedColumns = new Map<Item, Map<string, Set<string>>>();
+  const unroundedColumns = new Map<
+    Item,
+    Map<string, Map<string, UnknownResult>>
+  >();
   if (values) {
     const added = {
       readFrom: '',
@@ -2275,10 +2279,13 @@ async function planWithDocument(
       addedColumns.set(item, new Set(missing.map((_, index) => start + index)));
       const read = new Map(table.rows.map((row) => [row.id, row]));
       const unknown = new Map(
-        missing.map(({ column }) => [column.name, new Set<string>()])
+        missing.map(({ column }) => [
+          column.name,
+          new Map<string, UnknownResult>(),
+        ])
       );
       for (const [column, recordId] of withheld)
-        unknown.get(column)?.add(recordId);
+        unknown.get(column)?.set(recordId, 'withheld');
       unroundedColumns.set(item, unknown);
       for (const recordId of item.records ?? []) {
         const row = recordsById.get(recordId)!;
@@ -2288,7 +2295,10 @@ async function planWithDocument(
         const cells = missing.map(({ column, cells }) => {
           const value = source?.values[column.id];
           if (value?.complete === false) added.incomplete++;
-          if (!value?.complete) unknown.get(column.name)!.add(row.id);
+          if (!value?.complete)
+            unknown
+              .get(column.name)!
+              .set(row.id, value ? 'incomplete' : 'not-read');
           return cells.get(rowId) ?? '';
         });
         added.values += cells.filter(Boolean).length;

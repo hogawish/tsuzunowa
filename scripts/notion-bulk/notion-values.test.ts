@@ -547,17 +547,27 @@ test('a formula goes on calculating where it gives what Notion gave', async () =
       assert.equal(field(node(tasks), 'Hours')?.type, 'text');
     }
   );
-  // A row that Notion did not give whole is counted and not compared.
-  await plan(
-    [file(TASKS, columns(length), rows(gives(4, false)))],
-    (summary) => {
+  // So is one whose result is not known, though the others agree. What the
+  // import does know of the results stays.
+  const all = rows(gives(5));
+  for (const [reason, held, last] of [
+    ['incomplete', rows(gives(4, false)), '4'],
+    ['not-read', all.slice(0, 2), ''],
+    ['not-read', [...all.slice(0, 2), { ...all[2]!, values: {} }], ''],
+  ] as const)
+    await plan([file(TASKS, columns(length), [...held])], (summary, node) => {
       const [calculation] = summary.calculations!;
+      assert.deepEqual(calculation?.problems, [
+        { reason: 'unknown', detail: '1' },
+      ]);
+      assert.deepEqual(calculation.unknown, { [reason]: 1 });
+      const text = field(node(tasks), 'Hours')!;
+      assert.equal(text.type, 'text');
       assert.deepEqual(
-        calculation && !calculation.problems
-          ? [calculation.rows, calculation.unknown]
-          : calculation,
-        [2, 1]
+        [`One ${id(11)}`, `Two ${id(12)}`, `Three ${id(13)}`].map((row) =>
+          cell(node(`Tasks/${row}.html`), text.id)
+        ),
+        ['5', '6', last]
       );
-    }
-  );
+    });
 });

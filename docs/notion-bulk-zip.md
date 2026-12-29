@@ -876,8 +876,8 @@ checked, so it is left out and listed with the reason `not-checked`.
 An export has the results of formulas and rollups, not the formulas. With the
 settings from `notion-rows.json` or `values`, the plan turns those it can into columns that
 the app calculates. It then works out every row of the import and compares it
-with the result in the export. **A column is only made when all rows agree.**
-Otherwise the results stay as text, as before.
+with the result in the export. **A column is only made when the results of all
+rows are known and agree.** Otherwise the results stay as text, as before.
 
 - Differences in how a value is written do not count: separators, percent signs,
   the number of decimals a column shows, or the wording of a date.
@@ -887,9 +887,14 @@ Otherwise the results stay as text, as before.
 - A database without rows, or without the results of the column, has nothing to
   compare. No column is made. An export of a whole workspace lacks relations,
   formulas and rollups altogether; `values` supplies them.
-- Results from `values` are not rounded and have to agree exactly. A row that
-  Notion did not give, or whose result was left out, is not compared. `unknown`
-  has the number of those rows.
+- Results from `values` are not rounded and have to agree exactly.
+- One row whose result is not known keeps the column as text too, also when all
+  others agree. The results that are known stay as they are. An empty result
+  that Notion gave is known. `unknown` in the report counts the rows by reason:
+  `not-read` (Notion did not give the row, or not this value), `incomplete`
+  (Notion did not give all of it) and `withheld` (it may name a row the import
+  does not hold). For rows that were not read, or not completely, read the
+  values again and plan again.
 - The results of Notion are kept in `<name>(Notionの値)`, a text column that the
   imported views do not show. **Whoever can open the table can show it**, also
   where the calculated column asks for access to a related database.
@@ -903,8 +908,9 @@ A column that reads one that stayed text stays text too.
 column, or the reasons. For a column that differs it has the number of rows and
 up to five examples, with values from the export. The reasons are `syntax`,
 `column` (it reads a column that is not there or cannot be read), `function`,
-`list`, `time`, `type`, `length`, `results` (nothing to compare), `relation`,
-`aggregation` and `different`.
+`list`, `time`, `type`, `length`, `results` (nothing to compare), `unknown`
+(the results of some rows are not known), `relation`, `aggregation` and
+`different`. A column can have both of `different` and `unknown`.
 
 A `notion-rows.json` from before this has no settings. The next harvest reads
 the columns of those databases again, and not their rows.
