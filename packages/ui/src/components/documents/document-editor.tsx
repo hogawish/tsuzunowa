@@ -220,6 +220,9 @@ export const DocumentEditor = ({
   // them, and what is typed on top of them would be lost with them.
   const undoneUpdates = useRef(new Set<string>());
   const [undoneCount, setUndoneCount] = useState(0);
+  // What others write meanwhile waits until nothing is typed or composed. An
+  // edit that is stored comes back and shows it. This is for when none does.
+  const [settledCount, setSettledCount] = useState(0);
   const editingAllowed = useRef(canEdit);
   editingAllowed.current = canEdit;
   const stored = useRef({ state, updates });
@@ -262,8 +265,7 @@ export const DocumentEditor = ({
           if (
             !editingAllowed.current ||
             isUnreadable.current ||
-            undoneUpdates.current.size > 0 ||
-            (isWeb && editorRef.current?.view.composing)
+            undoneUpdates.current.size > 0
           )
             return;
           try {
@@ -306,20 +308,26 @@ export const DocumentEditor = ({
               ydocRef.current.update(richTextContentSchema, afterContent),
             ].filter((change) => change !== null);
 
-            hasPendingChanges.current = false;
+            // A word that is being composed is saved once it is finished. Waiting
+            // for it with the words before would never end while typing goes on.
+            hasPendingChanges.current = !!editorRef.current?.view.composing;
 
             if (changes.length > 0)
               saveBody(workspace.userId, node.id, mergeUpdates(changes));
-            else reportUnchangedBody(workspace.userId, node.id);
+            else {
+              reportUnchangedBody(workspace.userId, node.id);
+              setSettledCount((count) => count + 1);
+            }
           } catch {
             // The edit stays on screen, and is part of the next one.
             reportInvalidBody(workspace.userId, node.id);
           }
         },
         500,
-        isWeb ? { maxWait: 1200 } : undefined
+        // Someone who types without a pause would lose it all in a crash.
+        { maxWait: 1200 }
       ),
-    [node.id, workspace.userId, isWeb]
+    [node.id, workspace.userId]
   );
 
   const undoRedo = (step: 'undo' | 'redo') => {
@@ -458,7 +466,6 @@ export const DocumentEditor = ({
       editorProps: {
         handleDOMEvents: {
           compositionend: () => {
-            if (!isWeb) return false;
             const composingEditor = editorRef.current;
             // ProseMirror finishes its DOM reconciliation after the event.
             setTimeout(() => {
@@ -467,11 +474,12 @@ export const DocumentEditor = ({
                 editor === composingEditor &&
                 editor &&
                 !editor.isDestroyed &&
-                !editor.view.composing &&
-                editingAllowed.current &&
-                hasPendingChanges.current
+                !editor.view.composing
               ) {
-                debouncedSave(editor.getJSON());
+                if (!hasPendingChanges.current)
+                  setSettledCount((count) => count + 1);
+                else if (editingAllowed.current)
+                  debouncedSave(editor.getJSON());
               }
             }, 0);
             return false;
@@ -560,7 +568,7 @@ export const DocumentEditor = ({
             ydocRef.current.closeUndoStep();
             return;
           }
-          if (!isWeb || !editor.view.composing) debouncedSave(editor.getJSON());
+          if (!editor.view.composing) debouncedSave(editor.getJSON());
         }
       },
     },
@@ -623,23 +631,22 @@ export const DocumentEditor = ({
   }, [editor, canEdit, locked, debouncedSave]);
 
   useEffect(() => {
-    const warnIfNotSavedLocally = (event: BeforeUnloadEvent) => {
+    const beforeClosing = (event: BeforeUnloadEvent) => {
+      if (!isWeb) {
+        // An app has no such question. Prevented, its window would not close.
+        debouncedSave.flush();
+        return;
+      }
       // What was handed over to be saved is looked after there.
       if (hasPendingChanges.current) {
         event.preventDefault();
         event.returnValue = true;
       }
     };
-    if (isWeb) window.addEventListener('beforeunload', warnIfNotSavedLocally);
+    window.addEventListener('beforeunload', beforeClosing);
     return () => {
-      if (isWeb)
-        window.removeEventListener('beforeunload', warnIfNotSavedLocally);
-      if (
-        editingAllowed.current &&
-        (!isWeb || !editorRef.current?.view.composing)
-      ) {
-        void debouncedSave.flush();
-      }
+      window.removeEventListener('beforeunload', beforeClosing);
+      if (editingAllowed.current) void debouncedSave.flush();
       debouncedSave.cancel();
     };
   }, [debouncedSave, isWeb]);
@@ -716,7 +723,7 @@ export const DocumentEditor = ({
       return;
     }
 
-    if (hasPendingChanges.current || (isWeb && editor.view.composing)) {
+    if (hasPendingChanges.current || editor.view.composing) {
       return;
     }
 
@@ -745,8 +752,8 @@ export const DocumentEditor = ({
     state,
     updates,
     editor,
-    isWeb,
     undoneCount,
+    settledCount,
     debouncedSave,
     node.id,
     workspace.userId,
