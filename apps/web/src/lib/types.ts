@@ -147,6 +147,8 @@ export type PendingMutation = {
   type: 'mutation';
   mutationId: string;
   input: MutationInput;
+  /** Nobody was there to make this change, so it is certain that nobody did. */
+  unsent?: boolean;
   resolve: (result: MutationResult<MutationInput>) => void;
   reject: (error: Error) => void;
 };

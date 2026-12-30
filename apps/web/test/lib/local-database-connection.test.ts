@@ -169,3 +169,123 @@ it('does not enter failed read recovery or replace the worker for an unknown wri
   expect(notify).toHaveBeenLastCalledWith('ready');
   expect(workers[0]!.terminate).not.toHaveBeenCalled();
 });
+
+/** Channels between tabs, which keep what a frozen page has not been given. */
+const stubChannels = () => {
+  const open = new Set<{ onmessage?: (event: { data: unknown }) => void }>();
+  const sent: unknown[] = [];
+  vi.stubGlobal(
+    'BroadcastChannel',
+    class {
+      onmessage?: (event: { data: unknown }) => void;
+      constructor() {
+        open.add(this);
+      }
+      postMessage(message: unknown) {
+        sent.push(message);
+      }
+      close() {
+        open.delete(this);
+      }
+    }
+  );
+  return {
+    sent,
+    receive: (data: unknown) => {
+      for (const channel of open) channel.onmessage?.({ data });
+    },
+  };
+};
+
+it('lets go of the database while frozen and opens it again afterwards', async () => {
+  const { bridge, workers, publish, notify } = setup();
+  const channels = stubChannels();
+  await bridge.connect();
+  await bridge.subscribe('visible', { type: 'workspace.list' });
+  notify.mockClear();
+
+  bridge.suspend();
+  expect(workers[0]!.terminate).toHaveBeenCalledOnce();
+  expect(channels.sent).toEqual([
+    expect.objectContaining({ type: 'window.closed' }),
+  ]);
+  // Whatever still runs before the page stops must not ask for the lock.
+  const read = bridge.call(async () => 'read');
+  const write = bridge.call(async () => 'written', true);
+  bridge.suspend();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(workers).toHaveLength(1);
+
+  const event = { type: 'node.updated' };
+  channels.receive({ type: 'event', windowId: 'another', event });
+  bridge.resume();
+  bridge.resume();
+  await expect(Promise.all([read, write])).resolves.toEqual([
+    'read',
+    'written',
+  ]);
+  expect(workers).toHaveLength(2);
+  expect(publish).toHaveBeenCalledWith(event);
+  await vi.waitFor(() =>
+    expect(publish).toHaveBeenCalledWith({
+      type: 'query.result.updated',
+      id: 'visible',
+      result: 2,
+    })
+  );
+  // It took a moment, so nothing was said about it.
+  expect(notify.mock.calls).toEqual([['ready']]);
+  // The worker tells about events again.
+  publish.mockClear();
+  channels.receive({ type: 'event', windowId: 'another', event });
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it('repeats a read that freezing cut off, but not a write', async () => {
+  const { bridge } = setup();
+  await bridge.connect();
+  const never = () => new Promise<string>(() => {});
+  const read = vi.fn(async () => 'read').mockImplementationOnce(never);
+  const write = vi.fn(async () => 'written').mockImplementationOnce(never);
+  const reading = bridge.call(read);
+  const writing = expect(bridge.call(write, true)).rejects.toThrow(
+    'result of this change is unknown'
+  );
+  await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+  bridge.suspend();
+  await writing;
+  bridge.resume();
+  await expect(reading).resolves.toBe('read');
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(write).toHaveBeenCalledOnce();
+});
+
+it('does not ask for the lock when frozen while it opens the database', async () => {
+  const { bridge, workers } = setup();
+  const opening = bridge.connect();
+  bridge.suspend();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(workers.length).toBeLessThanOrEqual(1);
+  for (const worker of workers) expect(worker.terminate).toHaveBeenCalled();
+  bridge.resume();
+  await expect(opening).resolves.toBe('success');
+  expect(workers.at(-1)!.terminate).not.toHaveBeenCalled();
+});
+
+it('says that it is reconnecting when coming back takes long', async () => {
+  vi.useFakeTimers();
+  const { bridge, workers, notify } = setup();
+  await bridge.connect();
+  bridge.suspend();
+  notify.mockClear();
+  const init = vi
+    .spyOn(LocalDatabaseConnection.prototype as never, 'request')
+    .mockImplementationOnce((() => new Promise(() => {})) as never);
+  bridge.resume();
+  await vi.advanceTimersByTimeAsync(2_900);
+  expect(workers).toHaveLength(2);
+  expect(notify).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(notify.mock.calls).toEqual([['connecting']]);
+  init.mockRestore();
+});

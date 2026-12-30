@@ -427,3 +427,77 @@ it('does not relinquish the owner while a remote or local edit is executing', as
     )
   ).toHaveLength(1);
 });
+
+const change = {
+  type: 'server.create',
+  url: 'http://localhost/config',
+} as const;
+
+const sentChanges = (messages: Array<Record<string, unknown>>) =>
+  messages.filter(({ type }) => type === 'mutation');
+
+const followLeader = async () => {
+  const worker = await loadWorker();
+  const init = worker.api.init();
+  worker.receive({
+    data: { type: 'init_result', leaderId: 'first', result: 'success' },
+  });
+  await init;
+  return worker;
+};
+
+it('keeps a change made between two owners and gives it to the next, once', async () => {
+  const { api, receive, messages } = await followLeader();
+  receive({ data: { type: 'window.closed', windowId: 'first' } });
+  const writing = api.executeMutation(change);
+  expect(sentChanges(messages)).toEqual([]);
+
+  const next = { type: 'init_result', leaderId: 'second', result: 'success' };
+  receive({ data: next });
+  receive({ data: next });
+  const [sent, ...more] = sentChanges(messages);
+  expect(sent).toMatchObject({ leaderId: 'second', input: change });
+  expect(more).toEqual([]);
+  receive({
+    data: {
+      type: 'mutation_result',
+      leaderId: 'second',
+      mutationId: sent!.mutationId,
+      result: { success: true, output: null },
+    },
+  });
+  await expect(writing).resolves.toEqual({ success: true, output: null });
+});
+
+it('makes a change made between two owners when it is the next itself', async () => {
+  const output = { success: true, output: null };
+  mocks.executeMutation.mockResolvedValue(output);
+  const { api, receive, messages, takeOwnership } = await followLeader();
+  receive({ data: { type: 'window.closed', windowId: 'first' } });
+  const writing = api.executeMutation(change);
+  void takeOwnership();
+  await expect(writing).resolves.toEqual(output);
+  expect(mocks.executeMutation).toHaveBeenCalledExactlyOnceWith(change);
+  expect(sentChanges(messages)).toEqual([]);
+});
+
+it.each(['window.closed', 'init_result'])(
+  'says at once that a change is uncertain when its owner went away (%s)',
+  async (type) => {
+    const { api, receive, messages } = await followLeader();
+    const writing = expect(api.executeMutation(change)).rejects.toThrow(
+      'result of this change is unknown'
+    );
+    // Another tab that closes has nothing to do with it.
+    receive({ data: { type: 'window.closed', windowId: 'other' } });
+    expect(sentChanges(messages)).toHaveLength(1);
+    receive({
+      data:
+        type === 'window.closed'
+          ? { type, windowId: 'first' }
+          : { type, leaderId: 'second', result: 'success' },
+    });
+    await writing;
+    expect(sentChanges(messages)).toHaveLength(1);
+  }
+);

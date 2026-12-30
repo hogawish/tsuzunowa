@@ -24,7 +24,6 @@ import {
 import {
   BroadcastInitMessage,
   BroadcastMessage,
-  BroadcastMutationMessage,
   BroadcastQueryMessage,
   BroadcastQueryUnsubscribeMessage,
   ColanodeWorkerApi,
@@ -42,6 +41,8 @@ const pendingPromises = new Map<string, PendingPromise>();
 const deadlines = new Map<string, ReturnType<typeof setTimeout>>();
 const subscriptions = new Map<string, QueryInput>();
 const retiredLeaders = new Set<string>();
+/** The tab that had the database is gone, and the next one has not answered. */
+let isBetweenLeaders = false;
 
 const fs = new WebFileSystem();
 const path = new WebPathService();
@@ -54,6 +55,8 @@ let activeRequests = 0;
 let requestedHandoffFor: string | undefined;
 let handoffDeadline = 0;
 const takeoverCooldown = 30_000;
+const unknownChange =
+  'The result of this change is unknown. Check the data before trying again.';
 
 const canReportStartup =
   typeof self !== 'undefined' &&
@@ -115,7 +118,7 @@ function setPending(id: string, pending: PendingPromise) {
     setTimeout(() => {
       const error = new Error(
         pending.type === 'mutation'
-          ? 'The result of this change is unknown. Check the data before trying again.'
+          ? unknownChange
           : 'The local database did not respond. Try again or close an unresponsive tab.'
       );
       error.name = workerDeadline;
@@ -237,9 +240,13 @@ async function settleTakeoverRequest(
           owner.mediator.unsubscribeQuery(pending.key, pending.windowId);
         break;
       case 'mutation':
-        throw new Error(
-          'The result of this change is unknown. Check the data before trying again.'
+        if (!pending.unsent) throw new Error(unknownChange);
+        pending.resolve(
+          await withOwnerRequest(() =>
+            owner.mediator.executeMutation(pending.input)
+          )
         );
+        break;
     }
   } catch (error) {
     pending.reject(
@@ -308,6 +315,42 @@ const replayPendingReads = () => {
       });
     }
   }
+};
+
+const sendMutation = (
+  input: MutationInput
+): Promise<MutationResult<MutationInput>> =>
+  new Promise((resolve, reject) => {
+    const mutationId = generateId(IdType.Mutation);
+    setPending(mutationId, {
+      type: 'mutation',
+      mutationId,
+      input,
+      unsent: isBetweenLeaders,
+      resolve,
+      reject,
+    });
+    if (!isBetweenLeaders)
+      broadcastMessage({ type: 'mutation', leaderId, mutationId, input });
+  });
+
+const sendWaitingMutations = () => {
+  for (const pending of pendingPromises.values()) {
+    if (pending.type !== 'mutation' || !pending.unsent) continue;
+    pending.unsent = false;
+    const { mutationId, input } = pending;
+    broadcastMessage({ type: 'mutation', leaderId, mutationId, input });
+  }
+};
+
+/** What was sent to it may have been done. What comes now waits for the next. */
+const leaderLeft = (id: string) => {
+  retiredLeaders.add(id);
+  leaderId = undefined;
+  isBetweenLeaders = true;
+  for (const [requestId, pending] of pendingPromises)
+    if (pending.type === 'mutation' && !pending.unsent)
+      takePending(requestId)?.reject(new Error(unknownChange));
 };
 
 const handleMessage = async (message: BroadcastMessage) => {
@@ -411,6 +454,7 @@ const handleMessage = async (message: BroadcastMessage) => {
       ),
     }));
   } else if (message.type === 'window.closed') {
+    if (!app && message.windowId === leaderId) leaderLeft(message.windowId);
     app?.mediator.unsubscribeWindow(message.windowId);
   } else if (message.type === 'query_unsubscribe') {
     if (!app) {
@@ -426,8 +470,10 @@ const handleMessage = async (message: BroadcastMessage) => {
       message.leaderId !== leaderId &&
       !retiredLeaders.has(message.leaderId)
     ) {
-      if (leaderId) retiredLeaders.add(leaderId);
+      if (leaderId) leaderLeft(leaderId);
       leaderId = message.leaderId;
+      isBetweenLeaders = false;
+      sendWaitingMutations();
       replayPendingReads();
       restoreSubscriptions();
     }
@@ -568,28 +614,7 @@ const api: ColanodeWorkerApi = {
   async executeMutation(input) {
     if (yielding) throw new Error('The local database connection changed.');
     if (!appInitOutput) {
-      const mutationId = generateId(IdType.Mutation);
-      const message: BroadcastMutationMessage = {
-        type: 'mutation',
-        leaderId,
-        mutationId,
-        input,
-      };
-
-      const promise = new Promise<MutationResult<MutationInput>>(
-        (resolve, reject) => {
-          setPending(mutationId, {
-            type: 'mutation',
-            mutationId,
-            input,
-            resolve,
-            reject,
-          });
-        }
-      );
-
-      broadcastMessage(message);
-      return promise;
+      return sendMutation(input);
     }
 
     if (!app || appInitOutput !== 'success') {
@@ -699,28 +724,7 @@ const api: ColanodeWorkerApi = {
       if (app && appInitOutput === 'success') {
         await app.mediator.executeMutation(input);
       } else {
-        const mutationId = generateId(IdType.Mutation);
-        const message: BroadcastMutationMessage = {
-          type: 'mutation',
-          leaderId,
-          mutationId,
-          input,
-        };
-
-        const promise = new Promise<MutationResult<MutationInput>>(
-          (resolve, reject) => {
-            setPending(mutationId, {
-              type: 'mutation',
-              mutationId,
-              input,
-              resolve,
-              reject,
-            });
-          }
-        );
-
-        broadcastMessage(message);
-        await promise;
+        await sendMutation(input);
       }
 
       const url = await fs.url(filePath);

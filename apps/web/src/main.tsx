@@ -99,6 +99,13 @@ const initializeApp = async () => {
   window.addEventListener('pagehide', (event) => {
     if (!event.persisted) connection.close();
   });
+  document.addEventListener('freeze', () => connection.suspend());
+  document.addEventListener('resume', () => connection.resume());
+  // A page on screen runs, whatever the browser said before.
+  window.addEventListener('pageshow', () => connection.resume());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') connection.resume();
+  });
 
   window.colanode = {
     recordNodeVisit: syncMetrics?.visit,
