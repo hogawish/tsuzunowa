@@ -20,6 +20,7 @@ import type {
   IpRange,
   IpRestrictionAction,
   IpRestrictionState,
+  SpaceDownloads,
   StoredResults,
 } from '@colanode/core';
 import {
@@ -447,6 +448,9 @@ interface ContentReviewTable {
   decided_at: Date | null;
   comment: string;
   published_node_id: string | null;
+  // Set by a trigger on `nodes`. See migration 00092.
+  source_deleted_at: ColumnType<Date | null, never, never>;
+  target_deleted_at: ColumnType<Date | null, never, never>;
 }
 
 interface PageShareScopePreviewTable {
@@ -491,6 +495,19 @@ interface WorkspaceSpaceCreatorTable {
   workspace_id: ColumnType<string, string, never>;
   added_by: ColumnType<string, string, never>;
   added_at: ColumnType<Date, never, never>;
+}
+
+/** A space without a row lets everyone who can see a file download it. */
+interface SpaceDownloadLimitTable {
+  space_id: ColumnType<string, string, never>;
+  workspace_id: ColumnType<string, string, never>;
+  downloads: ColumnType<
+    Exclude<SpaceDownloads, 'everyone'>,
+    Exclude<SpaceDownloads, 'everyone'>,
+    Exclude<SpaceDownloads, 'everyone'>
+  >;
+  updated_by: ColumnType<string, string, string>;
+  updated_at: ColumnType<Date, Date | undefined, Date>;
 }
 
 /** Written by triggers only. Rows are never updated. */
@@ -941,6 +958,7 @@ export interface DatabaseSchema {
   server_setup: ServerSetupTable;
   workspace_creation_audit: WorkspaceCreationAuditTable;
   workspace_space_creators: WorkspaceSpaceCreatorTable;
+  space_download_limits: SpaceDownloadLimitTable;
   accounts: AccountTable;
   devices: DeviceTable;
   workspaces: WorkspaceTable;

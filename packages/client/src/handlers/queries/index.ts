@@ -39,8 +39,11 @@ import { TabsListQueryHandler } from './apps/tabs-list';
 import { AvatarGetQueryHandler } from './avatars/avatar-get';
 import { UndoneChangesListQueryHandler } from './changes/undone-changes-list';
 import { BodySearchQueryHandler } from './documents/body-search';
+import {
+  ChangeHistoryBodyQueryHandler,
+  ChangeHistoryQueryHandler,
+} from './documents/change-history';
 import { DocumentGetQueryHandler } from './documents/document-get';
-import { DocumentHistoryQueryHandler } from './documents/document-history';
 import { DocumentOutboxGetQueryHandler } from './documents/document-outbox-get';
 import {
   ConnectionQueryHandler,
@@ -57,6 +60,7 @@ import { EmojiListQueryHandler } from './emojis/emoji-list';
 import { EmojiSearchQueryHandler } from './emojis/emoji-search';
 import { EmojiSvgGetQueryHandler } from './emojis/emoji-svg-get';
 import { DownloadListQueryHandler } from './files/download-list';
+import { FileDownloadPermissionGetQueryHandler } from './files/file-download-permission-get';
 import { FileDownloadRequestGetQueryHandler } from './files/file-download-request-get';
 import { LocalFileGetQueryHandler } from './files/local-file-get';
 import { TempFileListQueryHandler } from './files/temp-file-list';
@@ -82,6 +86,7 @@ import { UserPreviousAccessQueryHandler } from './users/user-previous-access';
 import { UserSearchQueryHandler } from './users/user-search';
 import { SpaceAdminRecordsQueryHandler } from './workspaces/space-admin-records';
 import { SpaceCreationQueryHandler } from './workspaces/space-creation';
+import { SpaceDownloadsQueryHandler } from './workspaces/space-downloads';
 import {
   WorkspaceBrowseQueryHandler,
   WorkspaceReadModeQueryHandler,
@@ -107,6 +112,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'creation.capability': new CreationCapabilityQueryHandler(app),
     'access.monitor': new AccessMonitorQueryHandler(app),
     'space.admin.records': new SpaceAdminRecordsQueryHandler(app),
+    'space.downloads': new SpaceDownloadsQueryHandler(app),
     'account.approvals': new AccountApprovalsQueryHandler(app),
     'account.suspensions': new AccountSuspensionsQueryHandler(app),
     'user.previous-access': new UserPreviousAccessQueryHandler(app),
@@ -151,12 +157,16 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'record.rollup.pending': new RollupPendingQueryHandler(app),
     'local.file.get': new LocalFileGetQueryHandler(app),
     'file.download.request.get': new FileDownloadRequestGetQueryHandler(app),
+    'file.download.permission.get': new FileDownloadPermissionGetQueryHandler(
+      app
+    ),
     'document.get': new DocumentGetQueryHandler(app),
     'workspace.connection': new ConnectionQueryHandler(app),
     'document.presence': new DocumentPresenceQueryHandler(app),
     'body.search': new BodySearchQueryHandler(app),
     'source.search': new SourceSearchHandler(app),
-    'document.history': new DocumentHistoryQueryHandler(app),
+    'change.history': new ChangeHistoryQueryHandler(app),
+    'change.history.body': new ChangeHistoryBodyQueryHandler(app),
     'document.state.get': new DocumentStateGetQueryHandler(app),
     'document.outbox.get': new DocumentOutboxGetQueryHandler(app),
     'undone.changes.list': new UndoneChangesListQueryHandler(app),

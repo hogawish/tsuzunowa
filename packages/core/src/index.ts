@@ -81,7 +81,7 @@ export * from './lib/formula-changes';
 
 export * from './registry/nodes/database-canvas';
 export * from './registry/content-review';
-export * from './registry/document-history';
+export * from './registry/change-history';
 export * from './types/server-storage';
 export * from './types/server-usage';
 export * from './lib/record-sorting';

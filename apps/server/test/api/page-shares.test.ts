@@ -528,6 +528,7 @@ it('shares a single page and its children and attachments until access is remove
       name: 'Child.txt',
       mimeType: 'text/plain',
       subtype: 'other',
+      canDownload: true,
     },
   ]);
   expect(sharedChild.filePlacements).toEqual([

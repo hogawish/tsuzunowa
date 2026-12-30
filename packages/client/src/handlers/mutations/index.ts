@@ -42,6 +42,7 @@ import { GoogleLoginMutationHandler } from './auth/google-login';
 import { AvatarUploadMutationHandler } from './avatars/avatar-upload';
 import { UndoneChangesClearMutationHandler } from './changes/undone-changes-clear';
 import { ChatCreateMutationHandler } from './chats/chat-create';
+import { DocumentRestoreMutationHandler } from './documents/document-restore';
 import { DocumentUpdateMutationHandler } from './documents/document-update';
 import { FileCreateMutationHandler } from './files/file-create';
 import { FileDownloadMutationHandler } from './files/file-download';
@@ -78,6 +79,7 @@ import { ServerSyncMutationHandler } from './servers/server-sync';
 import { SpaceAdminBecomeHandler } from './spaces/space-admin-become';
 import { SpaceChildArchiveMutationHandler } from './spaces/space-child-archive';
 import { SpaceChildReorderMutationHandler } from './spaces/space-child-reorder';
+import { SpaceDownloadsSetHandler } from './spaces/space-downloads-set';
 import { SpaceInvitationHandler } from './spaces/space-invitation';
 import { InviteeSearchMutationHandler } from './users/invitee-search';
 import { UserRoleUpdateMutationHandler } from './users/user-role-update';
@@ -118,6 +120,7 @@ export const buildMutationHandlerMap = (
     'page.share': new PageShareMutationHandler(app),
     'page.invitation.accept': new PageInvitationAcceptHandler(app),
     'space.admin.become': new SpaceAdminBecomeHandler(app),
+    'space.downloads.set': new SpaceDownloadsSetHandler(app),
     'space.invitation': new SpaceInvitationHandler(app),
     'invitee.search': new InviteeSearchMutationHandler(app),
     'space.invitation.accept': new SpaceInvitationAcceptHandler(app),
@@ -171,6 +174,7 @@ export const buildMutationHandlerMap = (
     'agent.key': new AgentKeyMutationHandler(app),
     'workspace.creation-grant': new WorkspaceCreationGrantMutationHandler(app),
     'workspace.space-creation.set': new SpaceCreationMutationHandler(app),
+    'document.restore': new DocumentRestoreMutationHandler(app),
     'document.update': new DocumentUpdateMutationHandler(app),
     'metadata.update': new MetadataUpdateMutationHandler(app),
     'browser.storage.clear': new BrowserStorageClearMutationHandler(app),
