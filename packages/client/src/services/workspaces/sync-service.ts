@@ -129,6 +129,14 @@ export class SyncService {
   private handleEvent(event: Event): void {
     if (this.workspace.readOnDemand) return;
     if (
+      event.type === 'server.updated' &&
+      event.server.domain === this.workspace.account.server.domain
+    )
+      for (const [rootId, { nodeUpdates, filesAfter }] of this
+        .rootSynchronizers)
+        if (nodeUpdates.caughtUp)
+          this.workspace.syncRepair?.checkLater(rootId, filesAfter);
+    if (
       event.type === 'account.connection.opened' &&
       event.accountId === this.workspace.accountId
     ) {
@@ -394,7 +402,6 @@ export class SyncService {
   private prioritizeRoot(rootId: string | undefined): void {
     if (this.activeRootId === rootId) return;
     this.activeRootId = rootId;
-    this.workspace.syncRepair?.open(rootId);
     this.stopPriorityWatch();
     const active = rootId && this.rootSynchronizers.get(rootId);
     if (!active || active.nodeUpdates.caughtUp) {

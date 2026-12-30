@@ -134,7 +134,10 @@ export class SyncRepairService {
     }
   }
 
-  /** Once the stream of a space has nothing left to read. */
+  /**
+   * Once the stream of a space has nothing left to read, and again whenever
+   * the server says what it can do.
+   */
   public checkLater(rootId: string, filesAfter: string | undefined): void {
     if (this.closed || !this.isSupported || this.checks.has(rootId)) return;
     const check: Check = {
@@ -158,10 +161,10 @@ export class SyncRepairService {
   }
 
   /** A page of this space is in front of the reader. */
-  public open(rootId: string | undefined): void {
+  public open(rootId: string): void {
     this.openRootId = rootId;
-    const check = rootId && this.checks.get(rootId);
-    if (!check || !check.timer) return;
+    const check = this.checks.get(rootId);
+    if (!check?.timer) return;
     clearTimeout(check.timer);
     check.timer = undefined;
     void this.run(rootId, check);
@@ -188,7 +191,9 @@ export class SyncRepairService {
       .where('key', '=', rootKey(rootId))
       .executeTakeFirst()
       .catch(() => undefined);
-    return String(row?.value) === REREAD;
+    // Without a word, the server was out of reach when the streams started.
+    // The nodes can be compared all the same, and the rest at the next start.
+    return String(row?.value) !== DONE;
   }
 
   private async run(rootId: string, check: Check): Promise<void> {

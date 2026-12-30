@@ -7,8 +7,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspace/migrations';
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
+import { NodeInteractionOpenedMutationHandler } from '@colanode/client/handlers/mutations/nodes/node-interaction-opened';
+import { eventBus } from '@colanode/client/lib/event-bus';
+import type { AppService } from '@colanode/client/services/app-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import { SyncRepairService } from '@colanode/client/services/workspaces/sync-repair-service';
+import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   formatNodeCheck,
@@ -265,6 +269,98 @@ it('begins at once when the page was open before', async () => {
   f.service.open(rootId);
   f.service.checkLater(rootId, undefined);
   await isChecked();
+});
+
+it('compares when it learns late that the server can', async () => {
+  const missing = buildPage(1);
+  f.pages.push(missing);
+  await f.setCursor(`${rootId}.node.updates`, '9');
+  // The server could not be reached when the streams started.
+  f.attributes.nodeCheck = undefined;
+  await f.service.prepareRoot(rootId);
+  f.service.checkLater(rootId, undefined);
+  f.attributes.nodeCheck = true;
+  f.service.checkLater(rootId, undefined);
+  await vi.waitFor(async () =>
+    expect(await f.readNames()).toEqual({ [missing.id]: 'First' })
+  );
+  // The small streams still have to be read again, at the next start.
+  expect((await f.readCursors()).repair).toBeUndefined();
+  await f.service.prepareRoot(rootId);
+  expect((await f.readCursors()).repair).toBe('1');
+});
+
+it('hears again from the server, and only looks at spaces that are read', () => {
+  const checkLater = vi.fn();
+  const noop = () => {};
+  const handler = { syncServerUser: noop, syncServerCollaboration: noop };
+  const service = new SyncService({
+    ...f.workspace,
+    account: {
+      app: { meta: { type: 'desktop' } },
+      server: { domain: 'example.com' },
+    },
+    users: handler,
+    collaborations: handler,
+    nodes: { syncServerNodeUpdate: noop, syncServerNodeDelete: noop },
+    nodeInteractions: { syncServerNodeInteraction: noop },
+    nodeReactions: { syncServerNodeReaction: noop },
+    documents: { syncServerDocumentUpdate: noop },
+    syncRepair: { checkLater },
+  } as unknown as WorkspaceService);
+  try {
+    const roots = (
+      service as unknown as { rootSynchronizers: Map<string, unknown> }
+    ).rootSynchronizers;
+    roots.set('read', { filesAfter: '7', nodeUpdates: { caughtUp: true } });
+    roots.set('reading', { nodeUpdates: { caughtUp: false } });
+    const publish = (domain: string) =>
+      eventBus.publish({
+        type: 'server.updated',
+        server: { domain },
+      } as never);
+    publish('other.example.com');
+    expect(checkLater).not.toHaveBeenCalled();
+    publish('example.com');
+    expect(checkLater.mock.calls).toEqual([['read', '7']]);
+  } finally {
+    eventBus.unsubscribe(
+      (service as unknown as { eventSubscriptionId: string })
+        .eventSubscriptionId
+    );
+  }
+});
+
+it('takes a database or any other page as open, however often it was opened', async () => {
+  vi.mocked(Math.random).mockReturnValue(0.5);
+  const page = buildPage(1);
+  await f.nodes.syncServerNodeUpdate(page.updates[0]!);
+  await f.database
+    .insertInto('node_interactions')
+    .values({
+      node_id: page.id,
+      root_id: rootId,
+      collaborator_id: 'member',
+      revision: '1',
+      last_opened_at: new Date().toISOString(),
+    })
+    .execute();
+  Object.assign(f.workspace, { syncRepair: f.service });
+  const missing = buildPage(2);
+  f.pages.push(page, missing);
+  await f.setCursor(`${rootId}.node.updates`, '9');
+  await f.service.prepareRoot(rootId);
+  f.service.checkLater(rootId, undefined);
+
+  await new NodeInteractionOpenedMutationHandler({
+    getWorkspace: () => f.workspace,
+  } as unknown as AppService).handleMutation({
+    type: 'node.interaction.opened',
+    userId: 'member',
+    nodeId: page.id,
+  });
+  await isChecked();
+  expect(await f.readNames()).toMatchObject({ [missing.id]: 'First' });
 });
 
 it('keeps what was written here and not sent yet', async () => {
