@@ -1,4 +1,4 @@
-import { act, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import type { Editor } from '@tiptap/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -24,6 +24,8 @@ beforeEach(() => {
 });
 
 const types: AppType[] = ['web', 'desktop', 'mobile'];
+
+let opened: Editor | undefined;
 
 async function openEditor(type: AppType = 'web') {
   const executeMutation = vi.fn().mockResolvedValue({ success: true });
@@ -62,13 +64,19 @@ async function openEditor(type: AppType = 'web') {
     expect(element?.editor).toBeDefined();
     return element!.editor;
   });
+  opened = editor;
   vi.useFakeTimers();
   return { rendered, view, editor, executeMutation };
 }
 
 afterEach(() => {
+  cleanup();
+  // The editor is closed a moment after its page. Left open, it would still
+  // look at the page once this file is done and there is none.
+  vi.runOnlyPendingTimers();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  expect(opened?.isDestroyed).toBe(true);
 });
 
 it.each(types)(
