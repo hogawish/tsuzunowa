@@ -28,6 +28,11 @@ import {
 } from '@colanode/server/lib/creation-policy';
 import { updateDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import {
+  allowsDownload,
+  authorizeFileRead,
+  readSpaceDownloads,
+} from '@colanode/server/lib/file-downloads';
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { transferToNotion } from '@colanode/server/lib/notion-transfer';
@@ -67,6 +72,7 @@ import {
   startKeptSite,
 } from '@colanode/server/lib/static-site/kept';
 import { SiteRefusedError } from '@colanode/server/lib/static-site/run';
+import { FileDownloadNotAllowedError } from '@colanode/server/lib/storage/read-failure';
 import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
 import { includesSuspendedMember } from '@colanode/server/lib/suspended-members';
 
@@ -360,7 +366,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         .executeTakeFirst(),
       database
         .selectFrom('nodes')
-        .select(['id', 'attributes'])
+        .select(['id', 'attributes', 'created_by'])
         .where('workspace_id', '=', workspaceId)
         .where('parent_id', '=', pageId)
         .where('root_id', '=', page.rootId)
@@ -380,10 +386,15 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       name: string;
       mimeType: string;
       subtype: FileSubtype;
+      canDownload: boolean;
     }[] = [];
+    const downloads = await readSpaceDownloads(page.rootId);
+    const mayDownload = [role, shareRole].some((held) =>
+      allowsDownload(downloads, held)
+    );
     const folderPaths: Record<string, { id: string; name: string }[]> = {};
     const content = richTextContentSchema.safeParse(document?.content);
-    for (const { id, attributes } of children) {
+    for (const { id, attributes, created_by } of children) {
       if (attributes.type === 'page') {
         const { name, avatar } = attributes;
         pages.push({ id, name, ...(avatar ? { avatar } : {}) });
@@ -399,7 +410,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         isSharedFileBlock(content.data, pageId, id)
       ) {
         const { name, mimeType, subtype } = attributes;
-        files.push({ id, name, mimeType, subtype });
+        const canDownload = mayDownload || created_by === user.id;
+        files.push({ id, name, mimeType, subtype, canDownload });
       }
     }
     if (shares.some((share) => share.include_folder_descendants)) {
@@ -548,9 +560,10 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
               offset
             ),
           image: async (file) => {
-            const node = await fetchNode(file.id);
+            const tree = await fetchNodeTree(file.id);
+            const node = tree.at(-1);
             if (
-              !node ||
+              node?.id !== file.id ||
               node.workspace_id !== request.workspace.id ||
               !node.parent_id
             )
@@ -570,7 +583,22 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
               .executeTakeFirst();
             if (!upload?.uploaded_at)
               throw new Error('A body attachment is not ready.');
-            const { stream, contentType } = await readStoredFile(upload);
+            const access = await authorizeFileRead(
+              {
+                tree: tree.map(mapNode),
+                upload,
+                reader: request.workspace.user,
+              },
+              'notion'
+            ).catch((error) => {
+              if (error instanceof FileDownloadNotAllowedError) return null;
+              throw error;
+            });
+            if (!access) return null;
+            const { stream, contentType } = await readStoredFile(
+              upload,
+              access
+            );
             const chunks: Buffer[] = [];
             let size = 0;
             try {

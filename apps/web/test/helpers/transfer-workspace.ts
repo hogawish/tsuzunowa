@@ -18,6 +18,7 @@ import {
   type RichTextContent,
 } from '@colanode/core';
 import { decodeState, encodeState, YDoc } from '@colanode/crdt';
+import { DownloadRefusedError } from '@colanode/ui/lib/download-refused';
 import { createExportReader } from '@colanode/ui/lib/transfer/client';
 import {
   collectTransfer,
@@ -36,6 +37,7 @@ export class TransferWorkspace {
   public readonly nodes = new Map<string, NodeAttributes>();
   public readonly bodies = new Map<string, RichTextContent>();
   public readonly bytes = new Map<string, Uint8Array>();
+  public readonly refused = new Set<string>();
   public readonly icons = new Map<string, Uint8Array>();
   /** Lets a test refuse a call. Returns the reason to fail with. */
   public refuse: (input: Record<string, unknown>) => string | undefined = () =>
@@ -261,6 +263,7 @@ export class TransferWorkspace {
     const { blob, notes } = await writeTransfer(draft, {
       includeEmails,
       readFile: async (id) => {
+        if (this.refused.has(id)) throw new DownloadRefusedError();
         const bytes = this.bytes.get(id);
         if (!bytes) throw new Error('Gone.');
         return new Blob([bytes as Uint8Array<ArrayBuffer>]);

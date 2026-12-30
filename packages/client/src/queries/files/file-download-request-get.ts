@@ -1,6 +1,9 @@
+import type { FileReadPurpose } from '@colanode/core';
+
 export type FileDownloadRequestGetQueryInput = {
   type: 'file.download.request.get';
   id: string;
+  purpose: FileReadPurpose;
   userId: string;
 };
 

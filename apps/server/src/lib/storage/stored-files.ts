@@ -9,8 +9,16 @@ import {
   PRIMARY_STORAGE_ID,
   storage,
 } from '@colanode/server/lib/storage';
+import type { Storage } from '@colanode/server/lib/storage/core';
 import { linkMarkerKey } from '@colanode/server/lib/storage/external/core';
-import { isMissingFile } from '@colanode/server/lib/storage/read-failure';
+import {
+  FileDownloadNotAllowedError,
+  isMissingFile,
+} from '@colanode/server/lib/storage/read-failure';
+import {
+  isViewableType,
+  passViewableFile,
+} from '@colanode/server/lib/storage/viewable-files';
 
 /** The columns of an upload that say where its bytes are. */
 export const storedFileColumns = [
@@ -25,21 +33,25 @@ export type StoredFile = Pick<SelectUpload, (typeof storedFileColumns)[number]>;
 const storedFileError = (code: string, message: string) =>
   Object.assign(new Error(message), { code });
 
-/** Reads an uploaded file from the storage that its row names. */
-export const readStoredFile = async (file: StoredFile) => {
-  // Without this, bytes that this version cannot decrypt would be handed out
-  // as if they were the file.
-  if (file.encryption_format !== null)
-    throw storedFileError(
-      'UNKNOWN_ENCRYPTION_FORMAT',
-      'The file is stored in a format that this server does not know.'
-    );
-  const source = fileStorages.get(file.storage_id);
-  if (!source)
-    throw storedFileError(
-      'STORAGE_NOT_CONFIGURED',
-      'The file is in a storage that this server has no configuration for.'
-    );
+declare const checked: unique symbol;
+
+/**
+ * Proof that somebody checked who a file is read for, and what for. Reading
+ * without it does not compile, so that no way out of the server is forgotten.
+ */
+export type FileAccess = {
+  readonly [checked]: true;
+  readonly allowed: 'any' | { viewableAs: string };
+};
+
+/** For those who decide it: `authorizeFileRead`, and the static export. */
+export const grantFileAccess = (allowed: FileAccess['allowed']) =>
+  ({ allowed }) as FileAccess;
+
+const downloadFrom = async (
+  source: Pick<Storage, 'download'>,
+  file: StoredFile
+) => {
   try {
     return await source.download(file.object_key ?? file.path);
   } catch (error) {
@@ -57,6 +69,33 @@ export const readStoredFile = async (file: StoredFile) => {
     }
     throw error;
   }
+};
+
+/** Reads an uploaded file from the storage that its row names. */
+export const readStoredFile = async (file: StoredFile, access: FileAccess) => {
+  // Without this, bytes that this version cannot decrypt would be handed out
+  // as if they were the file.
+  if (file.encryption_format !== null)
+    throw storedFileError(
+      'UNKNOWN_ENCRYPTION_FORMAT',
+      'The file is stored in a format that this server does not know.'
+    );
+  const source = fileStorages.get(file.storage_id);
+  if (!source)
+    throw storedFileError(
+      'STORAGE_NOT_CONFIGURED',
+      'The file is in a storage that this server has no configuration for.'
+    );
+  if (access.allowed !== 'any' && !isViewableType(access.allowed.viewableAs))
+    throw new FileDownloadNotAllowedError();
+  const download = await downloadFrom(source, file);
+  if (access.allowed === 'any') return download;
+  const stream = await passViewableFile(
+    download.stream,
+    access.allowed.viewableAs
+  );
+  if (!stream) throw new FileDownloadNotAllowedError();
+  return { ...download, stream };
 };
 
 /**
