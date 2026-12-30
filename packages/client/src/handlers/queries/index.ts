@@ -56,6 +56,7 @@ import { EmojiListQueryHandler } from './emojis/emoji-list';
 import { EmojiSearchQueryHandler } from './emojis/emoji-search';
 import { EmojiSvgGetQueryHandler } from './emojis/emoji-svg-get';
 import { DownloadListQueryHandler } from './files/download-list';
+import { FileDownloadPermissionGetQueryHandler } from './files/file-download-permission-get';
 import { FileDownloadRequestGetQueryHandler } from './files/file-download-request-get';
 import { LocalFileGetQueryHandler } from './files/local-file-get';
 import { TempFileListQueryHandler } from './files/temp-file-list';
@@ -149,6 +150,9 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'record.rollup.pending': new RollupPendingQueryHandler(app),
     'local.file.get': new LocalFileGetQueryHandler(app),
     'file.download.request.get': new FileDownloadRequestGetQueryHandler(app),
+    'file.download.permission.get': new FileDownloadPermissionGetQueryHandler(
+      app
+    ),
     'document.get': new DocumentGetQueryHandler(app),
     'workspace.connection': new ConnectionQueryHandler(app),
     'document.presence': new DocumentPresenceQueryHandler(app),
