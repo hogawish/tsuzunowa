@@ -21,6 +21,9 @@ choose Suspend. In one step:
 What they wrote, their memberships and their files stay. A request that the
 server is already answering, such as a download, can still finish.
 
+Someone who was an operator is one again after a resume, unless you also
+[remove them as an operator](first-operator.md#hand-over-to-another-operator).
+
 You cannot suspend yourself or the last active operator. If the person is the
 only owner of a shared workspace, the screen names the workspace first. Choose
 another owner before you suspend them, because nobody else can.

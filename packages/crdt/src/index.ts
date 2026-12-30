@@ -5,7 +5,14 @@ import { isEqual } from 'lodash-es';
 import * as Y from 'yjs';
 import { z } from 'zod/v4';
 
-import { ZOD_TEXT_DESCRIPTION } from '@colanode/core';
+import {
+  blockLeafSchema,
+  blockSchema,
+  databaseViewSortAttributesSchema,
+  ZOD_TEXT_DESCRIPTION,
+} from '@colanode/core';
+
+import { isContainer, makeContainer } from './containers';
 
 export const encodeState = (state: Uint8Array) => {
   return fromUint8Array(state);
@@ -20,6 +27,13 @@ export const mergeUpdates = (updates: Uint8Array[]) => {
 };
 
 const ORIGIN = 'this';
+
+// Each gets a new id from the one person who makes it. Undoing that takes a
+// block away, and sorts apply in the order in which they were made.
+const MADE_BY_ONE = new Set<unknown>([
+  blockSchema,
+  databaseViewSortAttributesSchema,
+]);
 
 export class YDoc {
   private readonly doc: Y.Doc;
@@ -71,6 +85,14 @@ export class YDoc {
     this.doc.on('update', onUpdateCallback);
 
     const objectMap = this.doc.getMap('object');
+    // Not part of what can be undone: others may have written in them since.
+    this.doc.transact(() =>
+      this.makeContainers(
+        objectSchema,
+        object as Record<string, unknown>,
+        objectMap
+      )
+    );
     this.doc.transact(
       () => {
         this.applyObjectChanges(objectSchema, object, objectMap);
@@ -89,16 +111,7 @@ export class YDoc {
       return null;
     }
 
-    if (updates.length > 1) {
-      throw new Error('Invalid number of updates');
-    }
-
-    const update = updates[0];
-    if (!update) {
-      throw new Error('No update found');
-    }
-
-    return update;
+    return updates.length === 1 ? updates[0]! : mergeUpdates(updates);
   }
 
   /** The next update is undone by itself, not together with the last one. */
@@ -181,6 +194,48 @@ export class YDoc {
 
   public getEncodedState(): string {
     return fromUint8Array(this.getState());
+  }
+
+  /** Makes what will hold the values, where nothing holds them yet. */
+  private makeContainers(
+    schema: z.ZodObject | z.ZodRecord<any, any>,
+    values: Record<string, any>,
+    yMap: Y.Map<any>
+  ) {
+    const recordValue =
+      schema instanceof z.ZodRecord &&
+      this.extractType(schema.valueType, values);
+    for (const [key, value] of Object.entries(values)) {
+      if (value === null || value === undefined) continue;
+
+      const valueSchema =
+        schema instanceof z.ZodObject
+          ? this.extractType(schema.shape[key], value)
+          : recordValue;
+      if (
+        valueSchema instanceof z.ZodObject ||
+        valueSchema instanceof z.ZodRecord
+      ) {
+        if (!isContainer(yMap.get(key), 'map')) {
+          if (MADE_BY_ONE.has(valueSchema)) continue;
+          makeContainer(this.doc, yMap, key, 'map');
+        }
+        this.makeContainers(valueSchema, value, yMap.get(key));
+      } else if (
+        // Any other list is one value, and the last one written is kept.
+        valueSchema instanceof z.ZodArray &&
+        valueSchema.element === blockLeafSchema
+      ) {
+        if (!isContainer(yMap.get(key), 'array'))
+          makeContainer(this.doc, yMap, key, 'array');
+      } else if (
+        valueSchema instanceof z.ZodString &&
+        valueSchema.description === ZOD_TEXT_DESCRIPTION
+      ) {
+        if (!isContainer(yMap.get(key), 'text'))
+          makeContainer(this.doc, yMap, key, 'text');
+      }
+    }
   }
 
   private applyObjectChanges(

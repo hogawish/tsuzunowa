@@ -35,15 +35,13 @@ also when `account.verificationType` is `manual` from the start.
 Without the link, establish the first trusted operator using
 the automatic verification mode during initial configuration on a private
 installation/network. Register that account, create or join its first
-Workspace and confirm the account is Active. Locate its account ID in the
-account/device login response or by the owner's existing administrative
-configuration tooling. Set `administration.operatorAccountIds` to explicitly
-include that account ID, then set `account.verificationType: "manual"` and
+Workspace and confirm the account is Active. Make it an operator with
+[the command on the server](first-operator.md#add-an-operator-on-the-server),
+then set `account.verificationType: "manual"` and
 restart through the normal configuration procedure. Confirm the existing
 operator can sign in, navigate to Server administration → Accounts, and see
 Account approvals before inviting additional users. An instance that already has an
-Active operator simply needs the operator ID configured before enabling
-manual verification.
+Active operator needs nothing else before enabling manual verification.
 
 This change is reviewed separately from the Agent key administration feature
 and depends on its Server administration navigation and device-authenticated

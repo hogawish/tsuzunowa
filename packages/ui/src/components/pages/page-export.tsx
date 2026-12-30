@@ -165,6 +165,7 @@ export const PageExport = ({
         resolveImage,
         resolveIcon: (id) => reader.readIcon(id, signal),
         includeAttachments: format === 'notion',
+        canDownload: reader.canDownload,
       });
       const zip =
         format === 'notion' &&
