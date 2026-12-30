@@ -235,7 +235,9 @@ sequenceDiagram
   synchronize every body, and so does the browser if the server setting
   `scopedDocumentSync` is off.
 - **Only one browser tab opens the local database.** Other tabs ask that tab to
-  read and write for them.
+  read and write for them. When it is closed, or the browser is about to stop
+  it in the background, another tab takes over. See
+  [`local-database-connection.ts`](../apps/web/src/lib/local-database-connection.ts).
 
 | Step                           | Files                                                                                                                                                                                                            |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
