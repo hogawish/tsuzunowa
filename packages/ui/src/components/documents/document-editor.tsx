@@ -149,10 +149,11 @@ interface DocumentEditorProps {
 }
 
 const buildYDoc = (
+  nodeId: string,
   state: DocumentState | null | undefined,
   updates: DocumentUpdate[]
 ) => {
-  const ydoc = new YDoc(state?.state);
+  const ydoc = new YDoc(state?.state, nodeId);
   for (const update of updates) {
     ydoc.applyUpdate(update.data);
   }
@@ -248,7 +249,7 @@ export const DocumentEditor = ({
   const stored = useRef({ state, updates });
   stored.current = { state, updates };
   const [initialYDoc] = useState(() => {
-    const ydoc = buildYDoc(state, updates);
+    const ydoc = buildYDoc(node.id, state, updates);
     // Left behind by an editor that was closed before they could be saved.
     for (const update of getUnsavedUpdates(workspace.userId, node.id))
       ydoc.applyUpdate(update);
@@ -680,6 +681,7 @@ export const DocumentEditor = ({
         if (isUnreadable.current) return;
         dropUnsavedUpdates(workspace.userId, node.id);
         ydocRef.current = buildYDoc(
+          node.id,
           stored.current.state,
           stored.current.updates
         );
@@ -719,7 +721,7 @@ export const DocumentEditor = ({
       // Until they have left the list, the body cannot be built without them.
       if (updates.some(({ id }) => undoneUpdates.current.has(id))) return;
       undoneUpdates.current.clear();
-      ydocRef.current = buildYDoc(state, updates);
+      ydocRef.current = buildYDoc(node.id, state, updates);
       // They build on what was taken out, so they cannot be saved as they are.
       if (
         !isUnreadable.current &&

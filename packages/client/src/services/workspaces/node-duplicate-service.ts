@@ -741,7 +741,7 @@ export class NodeDuplicateService {
     const read = (parts: Uint8Array[]): RichTextContent | null => {
       if (parts.length === 0) return null;
       const content = richTextContentSchema.safeParse(
-        new YDoc(parts).getObject<unknown>()
+        new YDoc(parts, source.id).getObject<unknown>()
       );
       if (!content.success) {
         throw new MutationError(

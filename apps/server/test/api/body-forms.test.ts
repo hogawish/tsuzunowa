@@ -45,7 +45,6 @@ beforeAll(async () => {
     workspaceId: workspace.id,
     accountId: account.id,
   };
-
 });
 beforeEach(async () => {
   rootId = await createSpaceNode(member);
@@ -228,3 +227,37 @@ it.each(['document.updates', 'document.scoped.updates'] as const)(
     ).toEqual(known.getObject());
   }
 );
+
+it('stores two boxes that were moved into each other as everyone sees them', async () => {
+  const box = (id: string, parentId = page) => ({
+    id,
+    type: 'blockquote',
+    parentId,
+    index: 'a1',
+  });
+  const inside = Object.values(body({ x: 'in c', y: 'in d' }).blocks).map(
+    (block, at) => ({ ...block, parentId: 'cd'[at]! })
+  );
+  const boxes = (c = page, d = page) => ({
+    type: 'rich_text' as const,
+    blocks: Object.fromEntries(
+      [box('c', c), box('d', d), ...inside].map((block) => [block.id, block])
+    ),
+  });
+  const device = new YDoc();
+  const made = device.update(schema, boxes())!;
+  const other = new YDoc(made);
+  expect(
+    await send(
+      edit(made, BODY_FORM),
+      edit(device.update(schema, boxes('d'))!, BODY_FORM),
+      edit(other.update(schema, boxes(page, 'c'))!, BODY_FORM)
+    )
+  ).toEqual([OK, OK, OK]);
+  const { content } = await database
+    .selectFrom('documents')
+    .select('content')
+    .where('id', '=', page)
+    .executeTakeFirstOrThrow();
+  expect(content).toMatchObject(boxes(page, 'c'));
+});

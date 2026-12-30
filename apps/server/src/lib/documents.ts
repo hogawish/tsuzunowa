@@ -325,7 +325,7 @@ const tryUpdateDocumentFromMutation = async (
     previous.rootId === node.root_id
       ? previous
       : undefined;
-  const ydoc = cached?.ydoc ?? new YDoc();
+  const ydoc = cached?.ydoc ?? new YDoc(null, mutation.documentId);
   let updateBytes = cached?.updateBytes ?? 0;
   if (!cached) {
     const documentUpdates = await database
@@ -502,7 +502,7 @@ const tryUpdateDocument = async (
     .selectAll()
     .execute();
 
-  const ydoc = new YDoc();
+  const ydoc = new YDoc(null, input.documentId);
   for (const update of documentUpdates) {
     ydoc.applyUpdate(update.data);
   }

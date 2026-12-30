@@ -2,6 +2,8 @@
 import { isEqual } from 'lodash-es';
 import * as Y from 'yjs';
 
+import { EditorNodeTypes } from '@colanode/core';
+
 import {
   type Leaf,
   normalizeLeaves,
@@ -86,7 +88,44 @@ export const removeBlock = (blocks: Y.Map<any>, id: string) => {
 const toJSON = (value: unknown) =>
   value instanceof Y.AbstractType ? value.toJSON() : value;
 
-export const readBody = (root: Y.Map<any>): Body => {
+/** These have a place only inside of the block they are made for. */
+const INNER_TYPES = new Set<string>([
+  EditorNodeTypes.Column,
+  EditorNodeTypes.ListItem,
+  EditorNodeTypes.TaskItem,
+  EditorNodeTypes.TableRow,
+  EditorNodeTypes.TableHeader,
+  EditorNodeTypes.TableCell,
+]);
+
+/**
+ * Two people can each move a block into the block that the other one moves.
+ * Then both hold each other and neither is on the page. Of such a ring one block
+ * is read as standing on the page itself, with the rest inside of it. It is
+ * chosen by its id, so everyone reads the same.
+ */
+const openRings = (blocks: Record<string, Block>, bodyId: string) => {
+  const done = new Set<string>();
+  for (const start of Object.keys(blocks)) {
+    const path: string[] = [];
+    let id = start;
+    while (blocks[id] && !done.has(id)) {
+      done.add(id);
+      path.push(id);
+      id = blocks[id]!.parentId;
+    }
+    const from = path.indexOf(id);
+    if (from === -1) continue;
+    const first = path
+      .slice(from)
+      .filter((id) => !INNER_TYPES.has(blocks[id]!.type))
+      .sort()[0];
+    if (first) blocks[first]!.parentId = bodyId;
+  }
+};
+
+/** `bodyId` is the page or row whose body it is. */
+export const readBody = (root: Y.Map<any>, bodyId?: string): Body => {
   const body: Record<string, unknown> = {};
   root.forEach((value, key) => {
     if (key !== 'blocks') body[key] = toJSON(value);
@@ -121,7 +160,14 @@ export const readBody = (root: Y.Map<any>): Body => {
       parentId = parent.parentId;
     }
   }
-  return { ...body, blocks } as Body;
+  if (bodyId) openRings(blocks, bodyId);
+  // Blocks that two people put in the same place have the same index. Devices
+  // hear of them in a different order, and would show them in that order.
+  const ids = Object.keys(blocks).sort();
+  return {
+    ...body,
+    blocks: Object.fromEntries(ids.map((id) => [id, blocks[id]])),
+  } as Body;
 };
 
 const holdsOthers = (item: Y.Item, own: number): boolean => {
