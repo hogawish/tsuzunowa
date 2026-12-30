@@ -25,6 +25,7 @@ export * from './apps/metadata-update';
 export * from './avatars/avatar-upload';
 export * from './changes/undone-changes-clear';
 export * from './chats/chat-create';
+export * from './documents/document-restore';
 export * from './documents/document-update';
 export * from './files/file-create';
 export * from './files/file-download';

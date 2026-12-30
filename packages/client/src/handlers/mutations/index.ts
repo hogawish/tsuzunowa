@@ -38,6 +38,7 @@ import { GoogleLoginMutationHandler } from './auth/google-login';
 import { AvatarUploadMutationHandler } from './avatars/avatar-upload';
 import { UndoneChangesClearMutationHandler } from './changes/undone-changes-clear';
 import { ChatCreateMutationHandler } from './chats/chat-create';
+import { DocumentRestoreMutationHandler } from './documents/document-restore';
 import { DocumentUpdateMutationHandler } from './documents/document-update';
 import { FileCreateMutationHandler } from './files/file-create';
 import { FileDownloadMutationHandler } from './files/file-download';
@@ -167,6 +168,7 @@ export const buildMutationHandlerMap = (
     'agent.key': new AgentKeyMutationHandler(app),
     'workspace.creation-grant': new WorkspaceCreationGrantMutationHandler(app),
     'workspace.space-creation.set': new SpaceCreationMutationHandler(app),
+    'document.restore': new DocumentRestoreMutationHandler(app),
     'document.update': new DocumentUpdateMutationHandler(app),
     'metadata.update': new MetadataUpdateMutationHandler(app),
     'browser.storage.clear': new BrowserStorageClearMutationHandler(app),

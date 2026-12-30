@@ -5,12 +5,12 @@ import { hasNodeRole } from '@colanode/core';
 import { ChannelContainer } from '@colanode/ui/components/channels/channel-container';
 import { ChatContainer } from '@colanode/ui/components/chats/chat-container';
 import { DatabaseContainer } from '@colanode/ui/components/databases/database-container';
-import { DocumentHistoryDialog } from '@colanode/ui/components/documents/document-history-dialog';
 import { FileContainer } from '@colanode/ui/components/files/file-container';
 import { FolderContainer } from '@colanode/ui/components/folders/folder-container';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { MessageContainer } from '@colanode/ui/components/messages/message-container';
 import { ArchivedNotice } from '@colanode/ui/components/nodes/archived-notice';
+import { HistoryDialog } from '@colanode/ui/components/nodes/history-dialog';
 import { NodeBreadcrumb } from '@colanode/ui/components/nodes/node-breadcrumb';
 import { NodeProvider } from '@colanode/ui/components/nodes/node-provider';
 import { NodeSettings } from '@colanode/ui/components/nodes/node-settings';
@@ -67,7 +67,7 @@ const NodeContent = ({ type, onFullscreen }: NodeContentProps) => {
               (data.node.type === 'record' &&
                 !data.archived &&
                 data.node.createdBy === userId)) && (
-              <DocumentHistoryDialog key={id} nodeId={id} />
+              <HistoryDialog key={id} node={data.node} role={data.role} />
             )}
           <NodeSettings
             node={data.node}
