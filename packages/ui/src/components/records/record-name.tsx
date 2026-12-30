@@ -1,4 +1,4 @@
-import { debounceStrategy, usePacedMutations } from '@tanstack/react-db';
+import { usePacedMutations } from '@tanstack/react-db';
 import { useEffect, useRef } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
@@ -7,6 +7,7 @@ import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useTextBox } from '@colanode/ui/hooks/use-text-box';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
+import { saveWhileTyping } from '@colanode/ui/lib/typing-saves';
 
 export const RecordName = () => {
   const workspace = useWorkspace();
@@ -37,7 +38,7 @@ export const RecordName = () => {
     mutationFn: async ({ transaction }) => {
       await applyNodeTransaction(workspace.userId, transaction);
     },
-    strategy: debounceStrategy({ wait: 500 }),
+    strategy: saveWhileTyping(),
   });
 
   const box = useTextBox({ value: record.name ?? '', onEdit: mutate });

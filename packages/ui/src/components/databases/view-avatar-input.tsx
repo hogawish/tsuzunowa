@@ -1,4 +1,4 @@
-import { debounceStrategy, usePacedMutations } from '@tanstack/react-db';
+import { usePacedMutations } from '@tanstack/react-db';
 
 import { LocalNode } from '@colanode/client/types';
 import { DatabaseViewLayout } from '@colanode/core';
@@ -7,6 +7,7 @@ import { ViewIcon } from '@colanode/ui/components/databases/view-icon';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
+import { saveWhileTyping } from '@colanode/ui/lib/typing-saves';
 
 interface ViewAvatarInputProps {
   id: string;
@@ -38,7 +39,7 @@ export const ViewAvatarInput = ({
     mutationFn: async ({ transaction }) => {
       await applyNodeTransaction(workspace.userId, transaction);
     },
-    strategy: debounceStrategy({ wait: 500 }),
+    strategy: saveWhileTyping(),
   });
 
   if (readOnly) {

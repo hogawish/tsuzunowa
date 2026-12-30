@@ -1,4 +1,4 @@
-import { debounceStrategy, usePacedMutations } from '@tanstack/react-db';
+import { usePacedMutations } from '@tanstack/react-db';
 import { useCallback, useMemo } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
@@ -6,6 +6,7 @@ import { clearCell, FieldAttributes, FieldValue } from '@colanode/core';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
+import { saveWhileTyping } from '@colanode/ui/lib/typing-saves';
 
 interface Options {
   field: FieldAttributes;
@@ -37,7 +38,7 @@ export const useRecordField = <T extends FieldValue>({ field }: Options) => {
     mutationFn: async ({ transaction }) => {
       await applyNodeTransaction(workspace.userId, transaction);
     },
-    strategy: debounceStrategy({ wait: 500 }),
+    strategy: saveWhileTyping(),
   });
 
   const value = useMemo(() => {
