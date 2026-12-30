@@ -141,6 +141,7 @@ export class SyncService {
       event.accountId === this.workspace.accountId
     ) {
       void this.workspace.nodes.restoreMissedDeletions();
+      this.workspace.syncRepair?.retry();
       this.readRootsAhead();
     }
     if (

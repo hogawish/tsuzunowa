@@ -2,6 +2,7 @@ import { sha256 } from 'js-sha256';
 import { sql } from 'kysely';
 
 import { filesOnOpenCursorKey } from '@colanode/client/services/workspaces/file-ahead-service';
+import { UnsavedNodesError } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   createDebugger,
@@ -19,17 +20,29 @@ const debug = createDebugger('desktop:service:sync-repair');
 /** Kept with the cursors, so that it goes away with them. */
 const WORKSPACE_KEY = 'repair';
 const rootKey = (rootId: string) => `${rootId}.repair`;
+/**
+ * What is left once a space has been compared, a row for each node. While
+ * there are any, only these are asked for.
+ */
+const unsavedKey = (rootId: string, nodeId = '') =>
+  `${rootKey(rootId)}.${nodeId}`;
 const REREAD = '1';
 const DONE = '2';
 
 // Everybody gets the new version at about the same time.
 const LONGEST_DELAY_MS = 2 * 60_000;
+// The stream of a space comes to its end with every change in it.
+const RETRY_AFTER_MS = 10 * 60_000;
+// With more than this, nothing can be stored, and going on is no use.
+const UNSAVED_LIMIT = 500;
 
 type LocalNode = { id: string; revision: string };
 type Check = {
   active: boolean;
   filesAfter: string | undefined;
   timer?: ReturnType<typeof setTimeout>;
+  /** It ended without having everything. Before this it is not repeated. */
+  retryAt?: number;
   /** What is being written of an answer. */
   writing: Promise<void>;
 };
@@ -139,7 +152,9 @@ export class SyncRepairService {
    * the server says what it can do.
    */
   public checkLater(rootId: string, filesAfter: string | undefined): void {
-    if (this.closed || !this.isSupported || this.checks.has(rootId)) return;
+    if (this.closed || !this.isSupported) return;
+    const earlier = this.checks.get(rootId);
+    if (earlier && Date.now() < (earlier.retryAt ?? Infinity)) return;
     const check: Check = {
       active: true,
       filesAfter,
@@ -158,6 +173,12 @@ export class SyncRepairService {
         this.queue = this.queue.then(() => this.run(rootId, check));
       }, Math.random() * LONGEST_DELAY_MS);
     });
+  }
+
+  /** After a new connection, what did not work before is worth another try. */
+  public retry(): void {
+    for (const check of this.checks.values())
+      if (check.retryAt !== undefined) check.retryAt = 0;
   }
 
   /** A page of this space is in front of the reader. */
@@ -203,18 +224,84 @@ export class SyncRepairService {
     };
     if (!canContinue()) return;
     try {
-      await this.compare(rootId, check.filesAfter, check, canContinue);
+      const left = await this.readUnsaved(rootId);
+      const unsaved =
+        left.length > 0
+          ? await this.fetch(left, check, canContinue)
+          : await this.compare(rootId, check.filesAfter, check, canContinue);
       if (!canContinue()) return;
-      await this.workspace.database
-        .updateTable('cursors')
-        .set({ value: DONE, updated_at: new Date().toISOString() })
-        .where('key', '=', rootKey(rootId))
-        .execute();
+      await this.finish(rootId, unsaved);
+      if (unsaved.length > 0) check.retryAt = Date.now() + RETRY_AFTER_MS;
     } catch (error) {
       debug(`Could not check ${rootId}: ${error}`);
-      // The next time that the stream comes to its end, or the next start.
-      if (this.checks.get(rootId) === check) this.checks.delete(rootId);
+      check.retryAt = Date.now() + RETRY_AFTER_MS;
     }
+  }
+
+  private async readUnsaved(rootId: string): Promise<string[]> {
+    const prefix = unsavedKey(rootId);
+    const rows = await this.workspace.database
+      .selectFrom('cursors')
+      .select('key')
+      .where('key', 'like', `${prefix}%`)
+      .execute();
+    return rows.map(({ key }) => key.slice(prefix.length));
+  }
+
+  private async finish(rootId: string, unsaved: string[]): Promise<void> {
+    const now = new Date().toISOString();
+    await this.workspace.database.transaction().execute(async (trx) => {
+      await trx
+        .deleteFrom('cursors')
+        .where('key', 'like', `${unsavedKey(rootId)}%`)
+        .execute();
+      if (unsaved.length > 0)
+        await trx
+          .insertInto('cursors')
+          .values(
+            unsaved.map((id) => ({
+              key: unsavedKey(rootId, id),
+              value: REREAD,
+              created_at: now,
+            }))
+          )
+          .execute();
+      else
+        await trx
+          .updateTable('cursors')
+          .set({ value: DONE, updated_at: now })
+          .where('key', '=', rootKey(rootId))
+          .execute();
+    });
+  }
+
+  /** Returns those that the server handed over and could not be stored. */
+  private async fetch(
+    ids: string[],
+    check: Check,
+    canContinue: () => boolean
+  ): Promise<string[]> {
+    const unsaved: string[] = [];
+    for (
+      let index = 0;
+      index < ids.length && canContinue();
+      index += nodeCatchUpPageSize
+    )
+      try {
+        await this.workspace.nodes.readNodesNow(
+          ids.slice(index, index + nodeCatchUpPageSize),
+          canContinue,
+          (writing) => {
+            // How it ends is for this check. Others only wait for the end.
+            check.writing = writing.catch(() => {});
+          }
+        );
+      } catch (error) {
+        if (!(error instanceof UnsavedNodesError)) throw error;
+        unsaved.push(...error.nodeIds);
+        if (unsaved.length > UNSAVED_LIMIT) throw error;
+      }
+    return unsaved;
   }
 
   private async compare(
@@ -222,7 +309,8 @@ export class SyncRepairService {
     filesAfter: string | undefined,
     check: Check,
     canContinue: () => boolean
-  ): Promise<void> {
+  ): Promise<string[]> {
+    const unsaved: string[] = [];
     let ranges: { from: string; nodes: LocalNode[] }[] = [];
     let from = '';
     for (let isLast = false; !isLast; ) {
@@ -231,7 +319,7 @@ export class SyncRepairService {
       const following = nodes[nodeCheckRangeSize]?.id;
       ranges.push({ from, nodes: nodes.slice(0, nodeCheckRangeSize) });
       from = following ?? from;
-      if (!canContinue()) return;
+      if (!canContinue()) break;
       if (isLast || ranges.length === nodeCheckRangeLimit) {
         const missing = await this.findMissing(
           rootId,
@@ -239,22 +327,13 @@ export class SyncRepairService {
           ranges,
           following
         );
-        for (
-          let index = 0;
-          index < missing.length && canContinue();
-          index += nodeCatchUpPageSize
-        )
-          await this.workspace.nodes.readNodesNow(
-            missing.slice(index, index + nodeCatchUpPageSize),
-            canContinue,
-            (writing) => {
-              // How it ends is for this check. Others only wait for the end.
-              check.writing = writing.catch(() => {});
-            }
-          );
+        unsaved.push(...(await this.fetch(missing, check, canContinue)));
+        if (unsaved.length > UNSAVED_LIMIT)
+          throw new UnsavedNodesError(unsaved);
         ranges = [];
       }
     }
+    return unsaved;
   }
 
   private readNodes(
