@@ -450,23 +450,28 @@ it('changes nothing on a server without operators', async () => {
   ).toMatchObject({ type: 'success' });
 });
 
-/** Starts the changes so that all of them wait for each other's lock. */
+const waitingChanges = async () => {
+  const { rows } = await sql<{ waiting: number }>`
+    select count(*)::int as waiting from pg_locks
+    where locktype = 'advisory' and not granted
+      and classid = 743128 and objid = 94
+      and database = (select oid from pg_database
+        where datname = current_database())`.execute(database);
+  return rows[0]!.waiting;
+};
+
+/**
+ * Runs the changes at the same time, in the given order: each starts once the
+ * one before it waits for the lock, which is given in the order of asking.
+ */
 const together = async (changes: (() => Promise<unknown>)[]) => {
-  let started: Promise<unknown>[] = [];
+  const started: Promise<unknown>[] = [];
   await database.transaction().execute(async (tx) => {
     await lockServerOperators(tx);
-    started = changes.map((change) => change());
-    await expect
-      .poll(async () => {
-        const { rows } = await sql<{ waiting: number }>`
-          select count(*)::int as waiting from pg_locks
-          where locktype = 'advisory' and not granted
-            and classid = 743128 and objid = 94
-            and database = (select oid from pg_database
-              where datname = current_database())`.execute(database);
-        return rows[0]!.waiting;
-      })
-      .toBe(changes.length);
+    for (const change of changes) {
+      started.push(change());
+      await expect.poll(waitingChanges).toBe(started.length);
+    }
   });
   return Promise.all(started);
 };
@@ -478,6 +483,7 @@ it.each([
       () => removeServerOperator({ accountId: ben.id, actorId: ada.id }),
       () => removeServerOperator({ accountId: ada.id, actorId: ben.id }),
     ],
+    results: ['removed', 'denied'],
   },
   {
     name: 'both step down',
@@ -485,6 +491,7 @@ it.each([
       () => removeServerOperator({ accountId: ada.id, actorId: ada.id }),
       () => removeServerOperator({ accountId: ben.id, actorId: ben.id }),
     ],
+    results: ['removed', 'last-operator'],
   },
   {
     name: 'one steps down while the other is suspended',
@@ -492,6 +499,7 @@ it.each([
       () => removeServerOperator({ accountId: ada.id, actorId: ada.id }),
       () => suspendAccount({ accountId: ben.id, actorId: null }),
     ],
+    results: ['removed', { type: 'last-operator' }],
   },
   {
     name: 'one is suspended while the other steps down',
@@ -499,23 +507,38 @@ it.each([
       () => suspendAccount({ accountId: ben.id, actorId: null }),
       () => removeServerOperator({ accountId: ada.id, actorId: ada.id }),
     ],
+    results: [expect.objectContaining({ type: 'success' }), 'last-operator'],
   },
-])('keeps one operator when $name', async ({ changes }) => {
+])('keeps one operator when $name', async ({ changes, results }) => {
   await appoint(ben.id);
-  await together(changes());
+  expect(await together(changes())).toEqual(results);
   expect(await activeOperators()).toHaveLength(1);
 });
 
 it('refuses somebody who was removed while they were adding another', async () => {
   await appoint(ben.id);
   const target = await createAccount();
-  const [, added] = await together([
-    () => removeServerOperator({ accountId: ben.id, actorId: ada.id }),
-    () => appoint(target.id, ben.id),
-  ]);
-  // Locks are given in the order in which they were asked for.
-  expect(added).toBe('denied');
+  expect(
+    await together([
+      () => removeServerOperator({ accountId: ben.id, actorId: ada.id }),
+      () => appoint(target.id, ben.id),
+    ])
+  ).toEqual(['removed', 'denied']);
   expect(await readServerOperatorIds()).toEqual([ada.id]);
+});
+
+it('keeps somebody who was added just before the one who added them was removed', async () => {
+  await appoint(ben.id);
+  const target = await createAccount();
+  expect(
+    await together([
+      () => appoint(target.id, ben.id),
+      () => removeServerOperator({ accountId: ben.id, actorId: ada.id }),
+    ])
+  ).toEqual(['added', 'removed']);
+  expect((await readServerOperatorIds()).sort()).toEqual(
+    [ada.id, target.id].sort()
+  );
 });
 
 it('adds an operator from the command line of the server', async () => {
