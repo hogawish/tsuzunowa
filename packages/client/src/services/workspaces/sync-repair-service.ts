@@ -28,6 +28,7 @@ const LONGEST_DELAY_MS = 2 * 60_000;
 type LocalNode = { id: string; revision: string };
 type Check = {
   active: boolean;
+  filesAfter: string | undefined;
   timer?: ReturnType<typeof setTimeout>;
   /** What is being written of an answer. */
   writing: Promise<void>;
@@ -40,11 +41,13 @@ type Check = {
  *
  * Streams that hold little are read again from the start. Nodes are compared
  * with those on the server, and only what differs is asked for. What was
- * written here and not sent yet stays as it is.
+ * written here and not sent yet stays as it is. The space of the page that is
+ * open comes first, and the others take their time.
  */
 export class SyncRepairService {
   private readonly checks = new Map<string, Check>();
   private queue: Promise<void> = Promise.resolve();
+  private openRootId: string | undefined;
   private closed = false;
 
   constructor(private readonly workspace: WorkspaceService) {}
@@ -134,15 +137,34 @@ export class SyncRepairService {
   /** Once the stream of a space has nothing left to read. */
   public checkLater(rootId: string, filesAfter: string | undefined): void {
     if (this.closed || !this.isSupported || this.checks.has(rootId)) return;
-    const check: Check = { active: true, writing: Promise.resolve() };
+    const check: Check = {
+      active: true,
+      filesAfter,
+      writing: Promise.resolve(),
+    };
     this.checks.set(rootId, check);
     void this.isWaiting(rootId).then((isWaiting) => {
       if (!isWaiting || !check.active) return;
+      if (rootId === this.openRootId) {
+        void this.run(rootId, check);
+        return;
+      }
       check.timer = setTimeout(() => {
+        check.timer = undefined;
         // One space at a time.
-        this.queue = this.queue.then(() => this.run(rootId, filesAfter, check));
+        this.queue = this.queue.then(() => this.run(rootId, check));
       }, Math.random() * LONGEST_DELAY_MS);
     });
+  }
+
+  /** A page of this space is in front of the reader. */
+  public open(rootId: string | undefined): void {
+    this.openRootId = rootId;
+    const check = rootId && this.checks.get(rootId);
+    if (!check || !check.timer) return;
+    clearTimeout(check.timer);
+    check.timer = undefined;
+    void this.run(rootId, check);
   }
 
   /** Resolves once nothing more of an answer is written. */
@@ -169,18 +191,14 @@ export class SyncRepairService {
     return String(row?.value) === REREAD;
   }
 
-  private async run(
-    rootId: string,
-    filesAfter: string | undefined,
-    check: Check
-  ): Promise<void> {
+  private async run(rootId: string, check: Check): Promise<void> {
     const canContinue = () => {
       const membership = this.workspace.collaborations.getCollaboration(rootId);
       return check.active && !!membership && !membership.deleted_at;
     };
     if (!canContinue()) return;
     try {
-      await this.compare(rootId, filesAfter, check, canContinue);
+      await this.compare(rootId, check.filesAfter, check, canContinue);
       if (!canContinue()) return;
       await this.workspace.database
         .updateTable('cursors')

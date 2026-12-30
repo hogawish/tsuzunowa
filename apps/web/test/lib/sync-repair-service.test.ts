@@ -243,6 +243,30 @@ it('brings what was passed over, and asks for nothing else', async () => {
   expect(f.asked).toEqual([]);
 });
 
+it('begins at once with the space of the open page', async () => {
+  vi.mocked(Math.random).mockReturnValue(0.5);
+  const missing = buildPage(1);
+  f.pages.push(missing);
+  await f.setCursor(`${rootId}.node.updates`, '9');
+  await f.service.prepareRoot(rootId);
+  f.service.checkLater(rootId, undefined);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(f.asked).toEqual([]);
+
+  f.service.open(rootId);
+  await isChecked();
+  expect(await f.readNames()).toEqual({ [missing.id]: 'First' });
+});
+
+it('begins at once when the page was open before', async () => {
+  vi.mocked(Math.random).mockReturnValue(0.5);
+  await f.setCursor(`${rootId}.node.updates`, '9');
+  await f.service.prepareRoot(rootId);
+  f.service.open(rootId);
+  f.service.checkLater(rootId, undefined);
+  await isChecked();
+});
+
 it('keeps what was written here and not sent yet', async () => {
   const page = buildPage(1);
   f.pages.push(page);

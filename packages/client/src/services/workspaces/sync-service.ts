@@ -394,6 +394,7 @@ export class SyncService {
   private prioritizeRoot(rootId: string | undefined): void {
     if (this.activeRootId === rootId) return;
     this.activeRootId = rootId;
+    this.workspace.syncRepair?.open(rootId);
     this.stopPriorityWatch();
     const active = rootId && this.rootSynchronizers.get(rootId);
     if (!active || active.nodeUpdates.caughtUp) {

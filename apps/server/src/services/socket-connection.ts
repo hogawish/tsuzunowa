@@ -93,7 +93,7 @@ const isRevision = (value: unknown): value is string =>
   /^[0-9]{1,19}$/.test(value) &&
   BigInt(value) <= 9223372036854775807n;
 
-const firstRereadDelay = 50;
+const firstRereadDelay = 5;
 const longestRereadDelay = 2000;
 
 const logger = createLogger('server:service:socket-connection');
