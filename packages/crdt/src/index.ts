@@ -6,13 +6,24 @@ import * as Y from 'yjs';
 import { z } from 'zod/v4';
 
 import {
-  ZOD_BLOCKS_DESCRIPTION,
-  ZOD_LEAVES_DESCRIPTION,
+  blockLeafSchema,
+  blockSchema,
+  databaseViewSortAttributesSchema,
+  richTextContentSchema,
   ZOD_TEXT_DESCRIPTION,
 } from '@colanode/core';
 
-import { isRemoved, prepareBlockText, readBody, removeBlock, writtenByOthers } from './blocks';
 import { writeLeaves } from './block-text';
+import {
+  prepareBlockText,
+  readBody,
+  removeBlock,
+  writtenByOthers,
+} from './blocks';
+import { isContainer, makeContainer } from './containers';
+import { applyOlderEdit, type EditResult } from './older-edits';
+
+export { holdsBlockText } from './older-edits';
 
 export const encodeState = (state: Uint8Array) => {
   return fromUint8Array(state);
@@ -28,14 +39,23 @@ export const mergeUpdates = (updates: Uint8Array[]) => {
 
 const ORIGIN = 'this';
 
+// Each gets a new id from the one person who makes it. Undoing that takes a
+// block away, and sorts apply in the order in which they were made.
+const MADE_BY_ONE = new Set<unknown>([
+  blockSchema,
+  databaseViewSortAttributesSchema,
+]);
+
 export class YDoc {
   private readonly doc: Y.Doc;
   private readonly undoManager: Y.UndoManager;
+  /** Whether what is being written is a body, whose blocks hold texts. */
+  private isBody = false;
 
   constructor(state?: Uint8Array | string | Uint8Array[] | string[]) {
     this.doc = new Y.Doc();
-    // Yjs tidies up the marks in a text after a change is received, and expects
-    // that to be sent on. Here it would only make this device differ.
+    // Yjs tidies up the marks in a text after it received a change, and expects
+    // that to be sent on. Here it is not, and this device would differ.
     this.doc.on('afterTransaction', (transaction) => {
       transaction._needFormattingCleanup = false;
     });
@@ -84,8 +104,21 @@ export class YDoc {
     this.doc.on('update', onUpdateCallback);
 
     const objectMap = this.doc.getMap('object');
-    if (objectSchema.shape.blocks?.description === ZOD_BLOCKS_DESCRIPTION)
-      prepareBlockText(this.doc, objectMap, object as never);
+    this.isBody = objectSchema === richTextContentSchema;
+    // Not part of what can be undone: others may have written in them since.
+    this.doc.transact(() => {
+      this.makeContainers(
+        objectSchema,
+        object as Record<string, unknown>,
+        objectMap
+      );
+      if (this.isBody)
+        prepareBlockText(
+          this.doc,
+          objectMap.get('blocks') as Y.Map<any>,
+          (object as any).blocks
+        );
+    });
     this.doc.transact(
       () => {
         this.applyObjectChanges(objectSchema, object, objectMap);
@@ -104,7 +137,7 @@ export class YDoc {
       return null;
     }
 
-    return updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates);
+    return updates.length === 1 ? updates[0]! : mergeUpdates(updates);
   }
 
   /** The next update is undone by itself, not together with the last one. */
@@ -171,8 +204,19 @@ export class YDoc {
   public getObject<T>(): T {
     const objectMap = this.doc.getMap('object');
     return (
-      objectMap.get('type') === 'rich_text' ? readBody(objectMap) : objectMap.toJSON()
+      objectMap.get('type') === 'rich_text'
+        ? readBody(objectMap)
+        : objectMap.toJSON()
     ) as T;
+  }
+
+  /**
+   * Applies an edit of a body made by an app that knows what `form` says, unless
+   * it would change what that app cannot show. Then this document is not to be
+   * used any more. See `BODY_FORM`.
+   */
+  public applyEdit(update: Uint8Array, form = 0): EditResult {
+    return applyOlderEdit(this.doc, update, form);
   }
 
   public applyUpdate(update: Uint8Array | string) {
@@ -190,22 +234,61 @@ export class YDoc {
     return fromUint8Array(this.getState());
   }
 
+  /** Makes what will hold the values, where nothing holds them yet. */
+  private makeContainers(
+    schema: z.ZodObject | z.ZodRecord<any, any>,
+    values: Record<string, any>,
+    yMap: Y.Map<any>
+  ) {
+    const recordValue =
+      schema instanceof z.ZodRecord &&
+      this.extractType(schema.valueType, values);
+    for (const [key, value] of Object.entries(values)) {
+      if (value === null || value === undefined) continue;
+
+      const valueSchema =
+        schema instanceof z.ZodObject
+          ? this.extractType(schema.shape[key], value)
+          : recordValue;
+      if (
+        valueSchema instanceof z.ZodObject ||
+        valueSchema instanceof z.ZodRecord
+      ) {
+        if (!isContainer(yMap.get(key), 'map')) {
+          if (MADE_BY_ONE.has(valueSchema)) continue;
+          makeContainer(this.doc, yMap, key, 'map');
+        }
+        this.makeContainers(valueSchema, value, yMap.get(key));
+      } else if (
+        // Any other list is one value, and the last one written is kept.
+        valueSchema instanceof z.ZodArray &&
+        valueSchema.element === blockLeafSchema &&
+        !this.isBody
+      ) {
+        if (!isContainer(yMap.get(key), 'array'))
+          makeContainer(this.doc, yMap, key, 'array');
+      } else if (
+        valueSchema instanceof z.ZodString &&
+        valueSchema.description === ZOD_TEXT_DESCRIPTION
+      ) {
+        if (!isContainer(yMap.get(key), 'text'))
+          makeContainer(this.doc, yMap, key, 'text');
+      }
+    }
+  }
+
   private applyObjectChanges(
     schema: z.ZodObject,
     attributes: any,
     yMap: Y.Map<any>
   ) {
+    const isBlock = this.isBody && schema === blockSchema;
     for (const [key, value] of Object.entries(attributes)) {
-      if (schema.shape[key] && this.extractType(schema.shape[key], value).description === ZOD_LEAVES_DESCRIPTION) {
-        const current = yMap.get(key);
-        if (current instanceof Y.Text) writeLeaves(current, (value as never) ?? []);
-        else if ((value as unknown[] | null)?.length && !(current instanceof Y.Array)) {
-          const text = new Y.Text();
-          yMap.set(key, text);
-          writeLeaves(text, value as never);
-        }
+      if (isBlock && key === 'content') {
+        this.writeBlockText(yMap, value as any);
         continue;
       }
+
       if (value === null || value === undefined) {
         if (yMap.has(key)) {
           yMap.delete(key);
@@ -280,9 +363,8 @@ export class YDoc {
     );
 
     for (const key of deletedKeys) {
-      const current = yMap.get(key);
-      if (current instanceof Y.Text && key === 'content') {
-        writeLeaves(current, []);
+      if (isBlock && key === 'content') {
+        this.writeBlockText(yMap, null);
         continue;
       }
       yMap.delete(key);
@@ -455,12 +537,21 @@ export class YDoc {
     );
 
     for (const key of deletedKeys) {
-      if (schemaField.description === ZOD_BLOCKS_DESCRIPTION) {
-        const block = yMap.get(key);
-        if (!isRemoved(block)) removeBlock(block);
-        continue;
-      }
-      yMap.delete(key);
+      if (this.isBody && schemaField.valueType === blockSchema)
+        removeBlock(yMap, key);
+      else yMap.delete(key);
+    }
+  }
+
+  /** What was a list is a text by now, unless nothing in it changes. */
+  private writeBlockText(block: Y.Map<any>, leaves: any[] | null | undefined) {
+    const stored = block.get('content');
+    if (stored instanceof Y.Text) {
+      writeLeaves(stored, leaves ?? []);
+    } else if (!stored && leaves?.length) {
+      const text = new Y.Text();
+      block.set('content', text);
+      writeLeaves(text, leaves);
     }
   }
 

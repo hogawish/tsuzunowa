@@ -2,56 +2,36 @@
 import { isEqual } from 'lodash-es';
 import * as Y from 'yjs';
 
-import { type Leaf, normalizeLeaves, readLeaves, writeLeaves } from './block-text';
+import {
+  type Leaf,
+  normalizeLeaves,
+  readLeaves,
+  writeLeaves,
+} from './block-text';
+import { place, writeAlike } from './containers';
 
 type Block = { content?: Leaf[] | null; [key: string]: any };
 type Body = { type: string; blocks?: Record<string, Block> | null };
 
-const REMOVED = 'removed';
-// Part of what the ids below are made of. What is written under an id must
-// never change: raise this when it has to.
-const FORM = 1;
-
-/** 53 bits, so that it is never the id Yjs gives a device, which has 32. */
-const hash = (text: string) => {
-  let a = 0xdeadbeef;
-  let b = 0x41c6ce57;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    a = Math.imul(a ^ code, 2654435761);
-    b = Math.imul(b ^ code, 1597334677);
-  }
-  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
-  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
-  return 2 ** 32 * (1 + (b & 0xfffff)) + (a >>> 0);
-};
-
-/**
- * Writes what every device that starts from the same place writes alike. Done
- * by two of them at once, it is the same change, and is made once.
- */
-const writeAlike = (doc: Y.Doc, from: unknown, write: () => void) => {
-  const own = doc.clientID;
-  doc.clientID = hash(JSON.stringify([FORM, from]));
-  try {
-    doc.transact(write);
-  } finally {
-    doc.clientID = own;
-  }
-};
-
-const place = (item: Y.Item | null | undefined) =>
-  item ? [item.id.client, item.id.clock] : null;
+export const REMOVED = 'removed';
 
 export const isRemoved = (block: unknown) =>
   block instanceof Y.Map && block.get(REMOVED) === true;
 
+/** What a text is made from must never lead to anything else: see `writeAlike`. */
 const toText = (doc: Y.Doc, block: Y.Map<any>) => {
   const stored = block.get('content');
-  const leaves: Leaf[] = stored instanceof Y.Array ? stored.toJSON() : [];
+  const leaves = normalizeLeaves(
+    stored instanceof Y.Array ? stored.toJSON() : []
+  );
   writeAlike(
     doc,
-    [place(block._item), place(block._map.get('content')), leaves],
+    [
+      'block-text',
+      place(block._item),
+      place(block._map.get('content')),
+      leaves,
+    ],
     () => {
       const text = new Y.Text();
       block.set('content', text);
@@ -60,22 +40,24 @@ const toText = (doc: Y.Doc, block: Y.Map<any>) => {
   );
 };
 
-/** Makes the body, and one text of what is about to change in it. */
-export const prepareBlockText = (doc: Y.Doc, root: Y.Map<any>, body: Body) => {
-  if (!(root.get('blocks') instanceof Y.Map))
-    writeAlike(doc, ['body', place(root._map.get('blocks'))], () => {
-      root.set('type', 'rich_text');
-      root.set('blocks', new Y.Map());
-    });
-  const blocks = root.get('blocks') as Y.Map<any>;
+/**
+ * Older versions store what is in a block as a list, of which one person's edit
+ * replaced another's. A block becomes one text when it is about to change.
+ */
+export const prepareBlockText = (
+  doc: Y.Doc,
+  blocks: Y.Map<any>,
+  next: Record<string, Block>
+) => {
   blocks.forEach((block, id) => {
     if (!(block instanceof Y.Map)) return;
     const stored = block.get('content');
     if (stored instanceof Y.Text) return;
-    const next = body.blocks?.[id]?.content ?? [];
-    const now = stored instanceof Y.Array ? stored.toJSON() : [];
-    if (now.length === 0 && next.length === 0) return;
-    if (!isEqual(normalizeLeaves(now), normalizeLeaves(next))) toText(doc, block);
+    const before = stored instanceof Y.Array ? stored.toJSON() : [];
+    const after = next[id]?.content ?? [];
+    if (before.length === 0 && after.length === 0) return;
+    if (!isEqual(normalizeLeaves(before), normalizeLeaves(after)))
+      toText(doc, block);
   });
 };
 
@@ -83,23 +65,31 @@ export const prepareBlockText = (doc: Y.Doc, root: Y.Map<any>, body: Body) => {
  * Takes a block away with the text it has now. What someone else is writing in
  * it at this moment is not part of that text, and shows the block again.
  */
-export const removeBlock = (block: Y.Map<any>) => {
+export const removeBlock = (blocks: Y.Map<any>, id: string) => {
+  const block = blocks.get(id);
+  if (!(block instanceof Y.Map)) {
+    blocks.delete(id);
+    return;
+  }
+  if (isRemoved(block)) return;
   const text = block.get('content');
   if (text instanceof Y.Text) text.delete(0, text.length);
   block.set(REMOVED, true);
 };
 
+const toJSON = (value: unknown) =>
+  value instanceof Y.AbstractType ? value.toJSON() : value;
+
 export const readBody = (root: Y.Map<any>): Body => {
+  const body: Record<string, unknown> = {};
+  root.forEach((value, key) => {
+    if (key !== 'blocks') body[key] = toJSON(value);
+  });
+  const stored = root.get('blocks');
+  if (!(stored instanceof Y.Map)) return body as Body;
+
   const blocks: Record<string, Block> = {};
   const removed = new Map<string, Block>();
-  const { blocks: _, ...rest } = Object.fromEntries(
-    [...root.entries()].map(([key, value]) => [
-      key,
-      value instanceof Y.AbstractType && key !== 'blocks' ? value.toJSON() : value,
-    ])
-  );
-  const stored = root.get('blocks');
-  if (!(stored instanceof Y.Map)) return rest as Body;
   stored.forEach((map, id) => {
     if (!(map instanceof Y.Map)) return;
     const block: Block = {};
@@ -109,23 +99,23 @@ export const readBody = (root: Y.Map<any>): Body => {
         const leaves = readLeaves(value);
         if (leaves.length > 0) block[key] = leaves;
       } else {
-        block[key] = value instanceof Y.AbstractType ? value.toJSON() : value;
+        block[key] = toJSON(value);
       }
     });
     if (isRemoved(map) && !block.content?.length) removed.set(id, block);
     else blocks[id] = block;
   });
   // What holds a block that is there has to be there too.
-  if (removed.size > 0)
-    for (const block of Object.values(blocks)) {
-      let parentId = block.parentId as string;
-      while (removed.has(parentId)) {
-        blocks[parentId] = removed.get(parentId)!;
-        removed.delete(parentId);
-        parentId = blocks[parentId]!.parentId;
-      }
+  for (const block of removed.size > 0 ? Object.values(blocks) : []) {
+    let parentId = block.parentId as string;
+    while (removed.has(parentId)) {
+      const parent = removed.get(parentId)!;
+      blocks[parentId] = parent;
+      removed.delete(parentId);
+      parentId = parent.parentId;
     }
-  return { ...rest, blocks } as Body;
+  }
+  return { ...body, blocks } as Body;
 };
 
 const holdsOthers = (item: Y.Item, own: number): boolean => {
@@ -134,7 +124,8 @@ const holdsOthers = (item: Y.Item, own: number): boolean => {
     return [...type._map.values()].some((child) => holdsOthers(child, own));
   if (!(type instanceof Y.Text)) return false;
   for (let child = type._start; child; child = child.right)
-    if (!child.deleted && child.countable && child.id.client !== own) return true;
+    if (!child.deleted && child.countable && child.id.client !== own)
+      return true;
   return false;
 };
 

@@ -21,9 +21,14 @@ type Run = {
 
 // Stands for a mention or a line break while two texts are compared.
 const OBJECT = '\uFFFC';
+// Two long texts with little in common take seconds to compare. Past this many
+// changes the part that differs is replaced as a whole.
+const CHANGES_LIMIT = 1000;
 
 const toAttributes = (marks: Mark[] | null | undefined): Attributes =>
-  Object.fromEntries((marks ?? []).map(({ type, attrs }) => [type, attrs ?? true]));
+  Object.fromEntries(
+    (marks ?? []).map(({ type, attrs }) => [type, attrs ?? true])
+  );
 
 const toRuns = (leaves: Leaf[]): Run[] => {
   const runs: Run[] = [];
@@ -97,8 +102,23 @@ const toLeaves = (runs: Run[]): Leaf[] =>
 
 export const readLeaves = (text: Y.Text): Leaf[] => toLeaves(readRuns(text));
 
-/** The same leaves, in the one form in which they are read back. */
-export const normalizeLeaves = (leaves: Leaf[]) => toLeaves(toRuns(leaves));
+const ordered = (value: unknown): unknown =>
+  Array.isArray(value)
+    ? value.map(ordered)
+    : value && typeof value === 'object'
+      ? Object.fromEntries(
+          Object.entries(value)
+            .sort(([a], [b]) => (a < b ? -1 : 1))
+            .map(([key, item]) => [key, ordered(item)])
+        )
+      : value;
+
+/**
+ * The same leaves, in the one form in which they are read back. The order of
+ * the keys can differ from device to device, and is made the same too.
+ */
+export const normalizeLeaves = (leaves: Leaf[]) =>
+  ordered(toLeaves(toRuns(leaves))) as Leaf[];
 
 const isLowSurrogate = (text: string, index: number) => {
   const code = text.charCodeAt(index);
@@ -126,7 +146,11 @@ const compare = (before: string, after: string) => {
     if (from) parts.push({ kind: 'delete', length: from.length });
     if (to) parts.push({ kind: 'insert', length: to.length });
   } else {
-    for (const part of diffChars(from, to))
+    const changes = diffChars(from, to, { maxEditLength: CHANGES_LIMIT }) ?? [
+      { removed: true, added: false, value: from },
+      { removed: false, added: true, value: to },
+    ];
+    for (const part of changes)
       parts.push({
         kind: part.added ? 'insert' : part.removed ? 'delete' : 'keep',
         length: part.value.length,
