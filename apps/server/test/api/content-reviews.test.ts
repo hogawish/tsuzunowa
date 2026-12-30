@@ -1,15 +1,27 @@
-import { afterAll, expect, it } from 'vitest';
+import { sql } from 'kysely';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import {
   generateId,
   getNodeModel,
   IdType,
+  MutationStatus,
   type DocumentContent,
   type NodeAttributes,
+  type NodeRole,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
+import { workspaceCleanHandler } from '@colanode/server/jobs/workspace-clean';
 import { createDocument, updateDocument } from '@colanode/server/lib/documents';
-import { createNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
+import {
+  createNode,
+  deleteNodeFromMutation,
+  fetchNodeTree,
+  mapNode,
+  updateNode,
+} from '@colanode/server/lib/nodes';
+import { jobService } from '@colanode/server/services/job-service';
 
 import { buildTestApp } from '../helpers/app';
 import {
@@ -118,9 +130,80 @@ async function fixture(record = false, groupOnly = false) {
     content: content(nodeId, 'Reviewed body'),
   });
   const url = `/client/v1/workspaces/${ws.id}/content-reviews/${nodeId}`;
+  const list = (i: number) =>
+    app.inject({ method: 'GET', url, headers: headers[i] });
   const action = (i: number, body: unknown) =>
     app.inject({ method: 'POST', url, headers: headers[i], payload: body });
-  return { ws, users, headers, source, target, nodeId, url, action };
+  /** Approves the current draft, and publishes it if asked to. */
+  const approve = async (publish: boolean, targetSpaceId = target) => {
+    const submitted = await action(1, { action: 'submit', targetSpaceId });
+    expect(submitted.statusCode, submitted.body).toBe(200);
+    const reviewId: string = submitted.json().reviews[0].id;
+    let last = await action(0, { action: 'approve', reviewId });
+    if (publish) last = await action(1, { action: 'publish', reviewId });
+    expect(last.statusCode, last.body).toBe(200);
+    const publishedNodeId: string | null =
+      last.json().reviews[0].publishedNodeId;
+    return { reviewId, publishedNodeId };
+  };
+  /** Deletes as a device does, then does the work that this leaves behind. */
+  const remove = async (id: string) => {
+    const user = users[0]!;
+    const job = vi.spyOn(jobService, 'addJob').mockResolvedValue(undefined);
+    const status = await deleteNodeFromMutation(
+      {
+        id: ws.id,
+        status: ws.status,
+        user: { id: user.id, accountId: user.account_id, role: user.role },
+      },
+      { nodeId: id, rootId: id, deletedAt: new Date().toISOString() }
+    );
+    expect(status).toBe(MutationStatus.OK);
+    const input = job.mock.calls[0]![0];
+    job.mockRestore();
+    if (input.type !== 'node.clean') throw new Error('Nothing was cleaned.');
+    await nodeCleanHandler(input);
+  };
+  /** Changes what the editor may do in a Space. Null takes them out of it. */
+  const setRole = async (spaceId: string, role: NodeRole | null) => {
+    const updated = await updateNode({
+      nodeId: spaceId,
+      userId: users[0]!.id,
+      workspaceId: ws.id,
+      updater: (attributes) => {
+        if (attributes.type !== 'space') return null;
+        const { [users[1]!.id]: _, ...others } = attributes.collaborators;
+        return {
+          ...attributes,
+          collaborators: role ? { ...others, [users[1]!.id]: role } : others,
+        };
+      },
+    });
+    expect(updated).toBe(true);
+  };
+  const stored = () =>
+    database
+      .selectFrom('content_reviews')
+      .selectAll()
+      .where('workspace_id', '=', ws.id)
+      .orderBy('version')
+      .execute();
+  return {
+    ws,
+    users,
+    headers,
+    source,
+    target,
+    nodeId,
+    url,
+    action,
+    list,
+    make,
+    approve,
+    remove,
+    setRole,
+    stored,
+  };
 }
 
 it('allows group-only editors to submit and publish, and checks group revocation on the next request', async () => {
@@ -447,4 +530,244 @@ it('rejects same-Space publication, unreadable destinations, and embedded files 
       await app.inject({ method: 'GET', url: f.url, headers: f.headers[1] })
     ).json().reviews
   ).toEqual([]);
+});
+
+it('lets any admin of the draft decide, also on their own version, and no one else', async () => {
+  const f = await fixture();
+  const submit = async () =>
+    (await f.action(1, { action: 'submit', targetSpaceId: f.target })).json()
+      .reviews[0].id;
+  const approve = async (i: number, reviewId: string) =>
+    (await f.action(i, { action: 'approve', reviewId })).statusCode;
+  expect(await approve(1, await submit())).toBe(403);
+  await f.setRole(f.source, 'admin');
+  expect(await approve(1, await submit())).toBe(200);
+  expect((await f.list(1)).json().reviews[0]).toMatchObject({
+    status: 'approved',
+    submittedBy: f.users[1]!.name,
+    decidedBy: f.users[1]!.name,
+  });
+});
+
+describe('a destination that is no longer available', () => {
+  it('lists the other versions, and says nothing about where that one went', async () => {
+    const f = await fixture();
+    const hidden = await f.approve(true);
+    const other = generateId(IdType.Space);
+    await f.make(other, other, {
+      type: 'space',
+      name: 'Second destination',
+      visibility: 'private',
+      collaborators: {
+        [f.users[0]!.id]: 'admin',
+        [f.users[1]!.id]: 'editor',
+      },
+    });
+    await f.approve(false, other);
+    await f.setRole(f.target, null);
+
+    const response = await f.list(1);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json().reviews).toMatchObject([
+      {
+        version: 2,
+        status: 'approved',
+        targetSpaceId: other,
+        targetSpaceName: 'Second destination',
+        canPublish: true,
+      },
+      {
+        version: 1,
+        status: 'published',
+        preview: expect.stringContaining('Reviewed body'),
+        targetSpaceId: null,
+        targetSpaceName: null,
+        canPublish: false,
+        publishedNodeId: null,
+      },
+    ]);
+    for (const secret of [f.target, 'Published', hidden.publishedNodeId!])
+      expect(response.body).not.toContain(secret);
+
+    // Someone who can open it still sees all of it.
+    expect((await f.list(0)).json().reviews[1]).toMatchObject({
+      targetSpaceId: f.target,
+      targetSpaceName: 'Published',
+      canPublish: true,
+      publishedNodeId: hidden.publishedNodeId,
+    });
+  });
+
+  it('refuses to publish there, as before', async () => {
+    const f = await fixture();
+    const { reviewId } = await f.approve(false);
+    for (const role of ['viewer', null] as const) {
+      await f.setRole(f.target, role);
+      expect((await f.list(1)).json().reviews[0]).toMatchObject({
+        status: 'approved',
+        targetSpaceName: role ? 'Published' : null,
+        canPublish: false,
+      });
+      expect(
+        (await f.action(1, { action: 'publish', reviewId })).statusCode
+      ).toBe(403);
+    }
+    await f.setRole(f.target, 'editor');
+    expect(
+      (await f.action(1, { action: 'publish', reviewId })).statusCode
+    ).toBe(200);
+  });
+
+  it('keeps the versions after the Space is deleted, and never publishes them to a new one with its id', async () => {
+    const f = await fixture();
+    await f.approve(true);
+    const { reviewId } = await f.approve(false);
+    await f.remove(f.target);
+    const unavailable = {
+      targetSpaceId: null,
+      targetSpaceName: null,
+      canPublish: false,
+      publishedNodeId: null,
+    };
+    const check = async () => {
+      const response = await f.list(0);
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().reviews).toMatchObject([
+        { version: 2, status: 'approved', ...unavailable },
+        { version: 1, status: 'published', ...unavailable },
+      ]);
+      expect(
+        (await f.action(0, { action: 'publish', reviewId })).statusCode
+      ).toBe(403);
+    };
+    await check();
+    await f.make(f.target, f.target, {
+      type: 'space',
+      name: 'Made later',
+      visibility: 'private',
+      collaborators: { [f.users[0]!.id]: 'admin' },
+    });
+    await check();
+  });
+});
+
+describe('the record of an approval', () => {
+  it.each(['page', 'record', 'Space'] as const)(
+    'outlives the deleted draft while its published copy is there (%s)',
+    async (deleted) => {
+      const f = await fixture(deleted === 'record');
+      const { reviewId, publishedNodeId } = await f.approve(true);
+      await f.approve(false);
+      await f.remove(deleted === 'Space' ? f.source : f.nodeId);
+
+      // The version that was never published was only a copy of the draft.
+      expect(await f.stored()).toMatchObject([
+        {
+          id: reviewId,
+          status: 'published',
+          submitted_by: f.users[1]!.id,
+          decided_by: f.users[0]!.id,
+          decided_at: expect.any(Date),
+          published_node_id: publishedNodeId,
+          source_deleted_at: expect.any(Date),
+          target_deleted_at: null,
+        },
+      ]);
+      expect((await fetchNodeTree(publishedNodeId!)).at(-1)?.id).toBe(
+        publishedNodeId
+      );
+      for (const i of [0, 1, 2]) expect((await f.list(i)).statusCode).toBe(404);
+
+      await f.remove(f.target);
+      expect(await f.stored()).toEqual([]);
+    }
+  );
+
+  it('is not handed to a new page with the id of the deleted draft', async () => {
+    const f = await fixture();
+    const { reviewId } = await f.approve(true);
+    await f.remove(f.nodeId);
+    const own = generateId(IdType.Space);
+    await f.make(own, own, {
+      type: 'space',
+      name: 'Own Space',
+      visibility: 'private',
+      collaborators: { [f.users[2]!.id]: 'admin' },
+    });
+    await f.make(f.nodeId, own, {
+      type: 'page',
+      name: 'Made later',
+      parentId: own,
+    });
+    const response = await f.list(2);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json().reviews).toEqual([]);
+    for (const action of ['approve', 'publish'])
+      expect((await f.action(2, { action, reviewId })).statusCode).toBe(404);
+  });
+
+  it('is removed with the workspace', async () => {
+    const f = await fixture();
+    await f.approve(true);
+    await f.approve(false);
+    await f.remove(f.nodeId);
+    expect(await f.stored()).toHaveLength(1);
+    await database.deleteFrom('workspaces').where('id', '=', f.ws.id).execute();
+    expect(await f.stored()).toEqual([]);
+    await workspaceCleanHandler({
+      type: 'workspace.clean',
+      workspaceId: f.ws.id,
+    });
+    expect(await f.stored()).toEqual([]);
+  });
+
+  it('is kept when the draft is deleted while the version is being published', async () => {
+    const f = await fixture();
+    const { reviewId } = await f.approve(false);
+    // Publishing holds the version until the copy is saved.
+    let removed: Promise<void> | undefined;
+    const copy = generateId(IdType.Page);
+    await database.transaction().execute(async (trx) => {
+      await trx
+        .selectFrom('content_reviews')
+        .select('id')
+        .where('id', '=', reviewId)
+        .forUpdate()
+        .execute();
+      removed = f.remove(f.nodeId);
+      await vi.waitFor(async () => {
+        const waiting = await sql<{ n: number }>`
+          SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE wait_event_type = 'Lock' AND query ILIKE '%delete from "nodes"%'
+        `.execute(database);
+        expect(waiting.rows[0]!.n).toBeGreaterThan(0);
+      });
+      await trx
+        .insertInto('nodes')
+        .values({
+          id: copy,
+          root_id: f.target,
+          workspace_id: f.ws.id,
+          attributes: JSON.stringify({
+            type: 'page',
+            name: 'Approved page · v1',
+            parentId: f.target,
+            publicationId: reviewId,
+          }),
+          revision: 1,
+          created_at: new Date(),
+          created_by: f.users[1]!.id,
+        })
+        .execute();
+      await trx
+        .updateTable('content_reviews')
+        .set({ status: 'published', published_node_id: copy })
+        .where('id', '=', reviewId)
+        .execute();
+    });
+    await removed;
+    expect(await f.stored()).toMatchObject([
+      { id: reviewId, status: 'published', published_node_id: copy },
+    ]);
+  });
 });
