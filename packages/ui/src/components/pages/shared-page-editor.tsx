@@ -58,6 +58,7 @@ import {
   Heading3Node,
   HighlightMark,
   IdExtension,
+  KeptAttrsExtension,
   ItalicMark,
   LinkMark,
   ListItemNode,
@@ -84,6 +85,7 @@ import {
 } from '@colanode/ui/editor/extensions';
 import { sharedPageReferenceNodes } from '@colanode/ui/editor/extensions/shared-page-reference';
 import { ActionMenu, ToolbarMenu } from '@colanode/ui/editor/menus';
+import { keepUnknownAttrs } from '@colanode/ui/lib/kept-attrs';
 
 interface SharedPageEditorProps {
   pageId: string;
@@ -128,6 +130,7 @@ export const SharedPageEditor = ({
       IdExtension,
       BlockIndentExtension,
       TextAlignExtension,
+      KeptAttrsExtension,
       BlockSelectionExtension.configure({ keepsReferences: true }),
       ParserExtension,
       Markdown,
@@ -195,7 +198,15 @@ export const SharedPageEditor = ({
       HighlightMark,
       ColorMark,
     ],
-    content: buildEditorContent(pageId, content),
+    // The body is read once the editor knows which attributes there are.
+    onBeforeCreate: ({ editor }) => {
+      const body = buildEditorContent(pageId, content);
+      try {
+        editor.options.content = keepUnknownAttrs(editor.schema, body);
+      } catch {
+        setUnsupported(true);
+      }
+    },
     enableContentCheck: true,
     onContentError: () => setUnsupported(true),
     onCreate: ({ editor }) => {
