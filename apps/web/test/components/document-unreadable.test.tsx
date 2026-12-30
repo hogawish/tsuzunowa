@@ -8,10 +8,12 @@ import {
 } from '@testing-library/react';
 import type { Editor } from '@tiptap/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { z } from 'zod/v4';
 
 import type { DocumentUpdate, LocalNode } from '@colanode/client/types';
 import {
   type Block,
+  blockSchema,
   type RichTextContent,
   richTextContentSchema,
 } from '@colanode/core';
@@ -74,6 +76,18 @@ const emptyText = block('odd', 'a1', [
   ...text('Middle'),
 ]);
 
+// A newer version may keep the text of a paragraph in another form.
+const textAsString = (id: string, index: string, value: string) =>
+  ({ ...block(id, index, []), content: value }) as unknown as Block;
+const newerSchema = richTextContentSchema.extend({
+  blocks: z.record(
+    z.string(),
+    blockSchema.extend({
+      content: z.union([z.string(), blockSchema.shape.content]),
+    })
+  ),
+}) as unknown as typeof richTextContentSchema;
+
 const body = (...blocks: Block[]): RichTextContent => ({
   type: 'rich_text',
   blocks: Object.fromEntries(blocks.map((each) => [each.id, each])),
@@ -83,7 +97,7 @@ const open = async (blocks: Block[], type: 'web' | 'desktop' = 'web') => {
   // What everyone has: edits of others are made here, and what is saved ends
   // up here.
   const server = new YDoc();
-  server.update(richTextContentSchema, body(...blocks));
+  server.update(newerSchema, body(...blocks));
   const state = {
     id: 'page',
     revision: '1',
@@ -154,7 +168,7 @@ const open = async (blocks: Block[], type: 'web' | 'desktop' = 'web') => {
       rendered.rerender(view());
     },
     changeElsewhere: (...next: Block[]) => {
-      server.update(richTextContentSchema, body(...next));
+      server.update(newerSchema, body(...next));
     },
   };
 };
@@ -187,6 +201,37 @@ it.each([
     await page.settle();
     expect(page.executeMutation).not.toHaveBeenCalled();
     expect(page.blocks()).toEqual(before);
+  }
+);
+
+it.each(['hello', ''])(
+  'saves nothing when a paragraph holds its text as a string (%j)',
+  async (value) => {
+    const odd = textAsString('odd', 'a1', value);
+    const page = await open([first, odd, last]);
+    const before = page.blocks();
+    expect(before.odd!.content).toBe(value);
+    expect(page.editor.getText()).toContain('First');
+    expect(page.editor.getText()).toContain(value);
+    expect(page.editor.isEditable).toBe(false);
+    expect(notice()).toHaveLength(1);
+    page.type('k');
+    await page.settle();
+    expect(page.executeMutation).not.toHaveBeenCalled();
+    expect(page.blocks()).toEqual(before);
+    cleanup();
+    vi.useRealTimers();
+
+    const other = await open([first, last]);
+    other.changeElsewhere(first, odd, last);
+    other.receive();
+    await other.settle();
+    expect(other.editor.getText()).toContain('First');
+    expect(other.editor.isEditable).toBe(false);
+    other.type('k');
+    await other.settle();
+    expect(other.executeMutation).not.toHaveBeenCalled();
+    expect(other.blocks()).toEqual(before);
   }
 );
 

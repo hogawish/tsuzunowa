@@ -204,8 +204,18 @@ const mapBlockToContent = (block: Block, blocks: Block[]): JSONContent => {
 };
 
 const mapBlockLeafsToContents = (
-  leafs: BlockLeaf[] | null | undefined
+  leafs: BlockLeaf[] | string | null | undefined
 ): JSONContent[] | undefined => {
+  // The form of another version. No editor has a node of this type, so the body
+  // is not taken for one that can be edited, and the text can still be shown.
+  if (typeof leafs === 'string') {
+    return [
+      {
+        type: 'unreadableText',
+        ...(leafs && { content: [{ type: 'text', text: leafs }] }),
+      },
+    ];
+  }
   if (leafs == null || leafs === undefined || leafs.length === 0) {
     return undefined;
   }
