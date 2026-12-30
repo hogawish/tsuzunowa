@@ -236,15 +236,11 @@ cd tsuzunowa
 npm ci
 ```
 
-The monorepo keeps apps under `apps/` and shared code under `packages/`.
-Internal workspace packages currently use `@colanode/*` names.
-
-- `apps/server`: Fastify API, Postgres, Redis-compatible service, and file storage.
-- `apps/web`: browser client.
-- `apps/desktop` and `apps/mobile`: inherited client sources; not part of this
-  preview's validated release targets.
-- `packages/core`, `client`, `crdt`, and `ui`: shared types, local data and sync,
-  Yjs documents, and interface components.
+[Architecture](docs/architecture.md) explains with diagrams what runs, where
+the code lives, how an edit reaches other people, and how data is stored.
+Internal workspace packages currently use `@colanode/*` names. `apps/desktop`
+and `apps/mobile` are inherited client sources and not part of this preview's
+validated release targets.
 
 The inherited client architecture caches data locally and uses Yjs CRDTs for
 collaborative editing. Individual sharing and migration operations also use
