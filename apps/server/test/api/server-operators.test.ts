@@ -48,6 +48,7 @@ import {
   lockServerOperators,
   readServerOperatorIds,
 } from '@colanode/server/lib/server-operators';
+import { jobService } from '@colanode/server/services/job-service';
 
 import { buildTestApp } from '../helpers/app';
 import {
@@ -123,6 +124,7 @@ beforeAll(migrate);
 beforeEach(async () => {
   config.administration.operatorAccountIds = [];
   await database.deleteFrom('server_operators').execute();
+  await database.deleteFrom('server_operator_visits').execute();
   ada = await createAccount({ name: 'Ada' });
   ben = await createAccount({ name: 'Ben' });
   asAda = await auth(ada.id);
@@ -404,6 +406,48 @@ it('ends the keys for the whole server for good', async () => {
   await appoint(ben.id);
   expect(await use(server)).toBe(403);
   expect(await count()).toBe(0);
+});
+
+it('changes nothing on a server without operators', async () => {
+  await database.deleteFrom('server_operators').execute();
+  vi.spyOn(jobService, 'addJob').mockResolvedValue(undefined);
+
+  // People still register, are in at once and make Workspaces.
+  const registered = await call({}, 'POST', '/client/v1/auth/email/register', {
+    name: 'Newcomer',
+    email: 'newcomer@example.com',
+    password: 'ValidPass123!',
+  });
+  expect(registered.json()).toMatchObject({ type: 'success' });
+  const newcomer = buildAuthHeader(registered.json().token);
+  const created = await call(newcomer, 'POST', '/client/v1/workspaces', {
+    name: 'Trial',
+  });
+  expect(created.statusCode).toBe(200);
+
+  // Nobody is offered the menus, and nobody can appoint themselves.
+  for (const headers of [newcomer, asAda]) {
+    const capability = await call(
+      headers,
+      'GET',
+      `/client/v1/accounts/agent-management-keys/capabilities/${created.json().id}`
+    );
+    expect(capability.json()).toMatchObject({ server: false });
+    expect((await call(headers, 'GET', base)).statusCode).toBe(403);
+    expect((await open(headers)).statusCode).toBe(403);
+  }
+  expect((await add(newcomer, registered.json().account.id)).statusCode).toBe(
+    403
+  );
+  expect(await readServerOperatorIds()).toEqual([]);
+  expect(
+    await database.selectFrom('server_operator_visits').selectAll().execute()
+  ).toEqual([]);
+
+  // Suspending from the command line works without an operator, too.
+  expect(
+    await suspendAccount({ accountId: ben.id, actorId: null })
+  ).toMatchObject({ type: 'success' });
 });
 
 /** Starts the changes so that all of them wait for each other's lock. */
