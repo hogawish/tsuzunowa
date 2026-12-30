@@ -67,6 +67,18 @@ const run = async () => {
   await create('来週の予定');
   await create('古い資料');
 
+  await app.click('button', 'Search page and record contents');
+  await visible('[role=dialog] input[aria-label="Text to search for"]');
+  await app.click('[role=dialog] input[aria-label="Text to search for"]');
+  await app.type('予定の本');
+  assert.doesNotMatch(await shown(), /server connection|offline/);
+  await app.click('[role=dialog] button[type=submit]');
+  await visible('[role=dialog] a', '来週の予定来週の予定の本文');
+  await picture('search');
+  await app.click('[role=dialog] a', '来週の予定来週の予定の本文');
+  await gone('[role=dialog]');
+  await open('古い資料');
+
   // Nothing is offered that a server would have to do.
   assert.doesNotMatch(await shown(), /Review & publish|History/);
   await app.click('button', 'Page settings');

@@ -15,6 +15,8 @@ export class BodySearchQueryHandler
   ): Promise<BodySearchPage | null> {
     try {
       const workspace = this.getWorkspace(input.userId);
+      const found = workspace.searchHere(input);
+      if (found) return await found;
       const response = await workspace.account.client
         .post(`v1/workspaces/${workspace.workspaceId}/bodies/search`, {
           json: {

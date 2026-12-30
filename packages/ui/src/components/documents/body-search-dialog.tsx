@@ -13,7 +13,7 @@ import {
   DialogTrigger,
 } from '@colanode/ui/components/ui/dialog';
 import { Input } from '@colanode/ui/components/ui/input';
-import { useServer } from '@colanode/ui/contexts/server';
+import { useHasServer, useServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 const kindLabels = {
@@ -61,12 +61,14 @@ const BodySearchContents = ({
   close: () => void;
 }) => {
   const { userId, workspaceId, accountId } = useWorkspace();
+  const hasServer = useHasServer();
   const request = useRef(0);
   const [query, setQuery] = useState('');
   const [archived, setArchived] = useState(false);
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState<BodySearchPage | null>();
-  const [online, setOnline] = useState(navigator.onLine);
+  const [connected, setConnected] = useState(navigator.onLine);
+  const online = connected || !hasServer;
 
   useEffect(() => {
     const reset = () => {
@@ -76,7 +78,7 @@ const BodySearchContents = ({
     };
     const onConnectivityChange = () => {
       reset();
-      setOnline(navigator.onLine);
+      setConnected(navigator.onLine);
     };
     window.addEventListener('online', onConnectivityChange);
     window.addEventListener('offline', onConnectivityChange);
@@ -136,9 +138,10 @@ const BodySearchContents = ({
       <DialogHeader>
         <DialogTitle>Search</DialogTitle>
         <DialogDescription>
-          Search this workspace by the names of pages, databases and rows, and
-          by the text inside them. A single character searches names only.
-          Requires a server connection.
+          Search this {hasServer ? 'workspace' : 'library'} by the names of
+          pages, databases and rows, and by the text inside them. A single
+          character searches names only.
+          {hasServer && ' Requires a server connection.'}
         </DialogDescription>
       </DialogHeader>
       <form onSubmit={submit} className="flex gap-2">

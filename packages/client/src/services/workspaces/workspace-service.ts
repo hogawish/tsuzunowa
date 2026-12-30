@@ -9,6 +9,10 @@ import {
 import { cachedNodeOutsideChat } from '@colanode/client/lib/chat-policy';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMetadata } from '@colanode/client/lib/mappers';
+import type {
+  BodySearchPage,
+  BodySearchQueryInput,
+} from '@colanode/client/queries';
 import { WorkspaceAccount } from '@colanode/client/services/accounts/workspace-account';
 import { PathService } from '@colanode/client/services/path-service';
 import { ArchiveService } from '@colanode/client/services/workspaces/archive-service';
@@ -146,6 +150,13 @@ export class WorkspaceService {
    */
   public get holdsEverything(): boolean {
     return false;
+  }
+
+  /** Searches where no server does it. Null: ask the server. */
+  public searchHere(
+    _input: BodySearchQueryInput
+  ): Promise<BodySearchPage> | null {
+    return null;
   }
 
   /**

@@ -46,7 +46,7 @@ export const createLibraryAccount = (
         domain,
         name: manifest.name,
         avatar: '',
-        attributes: { chatEnabled: false },
+        attributes: { chatEnabled: false, bodySearch: true },
         version: '',
         createdAt: new Date(manifest.createdAt),
         syncedAt: null,

@@ -873,3 +873,78 @@ it('is not cleared together with what a browser keeps', async () => {
   expect(await readBody(library, page)).not.toBeNull();
   expect(fs.readFileSync(file.path, 'utf8')).toBe('hello');
 });
+
+it('finds pages by name and by the text inside them', async () => {
+  const library = await device.libraries.create('Notes');
+  const home = await homeOf(library);
+  const search = async (query: string, cursor?: string) =>
+    (await device.app.mediator.executeQuery({
+      type: 'body.search',
+      userId: library.userId,
+      query,
+      cursor,
+    }))!;
+  const ids = async (query: string) =>
+    (await search(query)).results.map(({ id }) => id);
+
+  const named = await addPage(library, home, '来週の予定');
+  const page = await addPage(library, named, 'Minutes');
+  const type = await openEditor(library, page);
+  await type('one', '来週の会議は "10%" 早く始まる\\');
+  await type('two', 'ÉCOLE and Paragraph');
+  expect(await search('来週')).toEqual({
+    results: [
+      { id: named, kind: 'page', name: '来週の予定', snippet: '' },
+      {
+        id: page,
+        kind: 'page',
+        name: 'Minutes',
+        snippet: '来週の会議は "10%" 早く始まる\\',
+      },
+    ],
+    nextCursor: null,
+  });
+  // Found before the change is final, in any case, and character by character.
+  for (const query of ['école', 'AND para', '"10%"', '始まる\\', 'minutes'])
+    expect(await ids(query)).toEqual([page]);
+  // What only the file says is not text of the page.
+  for (const query of ['rich_text', 'parentId', '10_', '週'])
+    expect(await ids(query)).toEqual(query === '週' ? [named] : []);
+
+  // A word that is bold in part is still one word.
+  const content = (await readBody(library, page))!;
+  content.blocks.one!.content = [
+    { type: 'text', text: 'Tsu' },
+    { type: 'text', text: 'zunowa', marks: [{ type: 'bold' }] },
+  ];
+  // Nothing shows a block whose parent is gone.
+  content.blocks.lost = {
+    ...content.blocks.two!,
+    id: 'lost',
+    parentId: 'gone',
+    content: [{ type: 'text', text: 'Unreachable' }],
+  };
+  await library.database
+    .updateTable('documents')
+    .set({ content: JSON.stringify(content) })
+    .where('id', '=', page)
+    .execute();
+  expect(await ids('tsuzuno')).toEqual([page]);
+  expect(await ids('unreachable')).toEqual([]);
+
+  // Deleted pages are not found, and are again once they are back.
+  await library.nodes.deleteNode(named);
+  expect(await ids('tsuzuno')).toEqual([]);
+  await library.trash.restore(named);
+  expect(await ids('tsuzuno')).toEqual([page]);
+
+  for (let count = 0; count < 25; count++)
+    await addPage(library, home, `Batch ${count}`);
+  const first = await search('batch');
+  const rest = await search('batch', first.nextCursor!);
+  expect(first.results).toHaveLength(20);
+  expect(rest.nextCursor).toBeNull();
+  expect(
+    new Set([...first.results, ...rest.results].map(({ id }) => id)).size
+  ).toBe(25);
+});

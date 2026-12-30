@@ -4,6 +4,10 @@ import type {
   NodeMoveMutationInput,
   NodeMoveMutationOutput,
 } from '@colanode/client/mutations';
+import type {
+  BodySearchPage,
+  BodySearchQueryInput,
+} from '@colanode/client/queries';
 import { AppService } from '@colanode/client/services/app-service';
 import { createLibraryAccount } from '@colanode/client/services/libraries/library-account';
 import {
@@ -16,6 +20,7 @@ import {
 } from '@colanode/client/services/libraries/library-database';
 import { LibraryFileService } from '@colanode/client/services/libraries/library-file-service';
 import { moveInLibrary } from '@colanode/client/services/libraries/library-move';
+import { searchLibrary } from '@colanode/client/services/libraries/library-search';
 import { LibraryTrash } from '@colanode/client/services/libraries/library-trash';
 import { LibraryManifest } from '@colanode/client/services/libraries/library-types';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
@@ -91,6 +96,12 @@ export class LibraryWorkspace extends WorkspaceService {
 
   public override get holdsEverything(): boolean {
     return true;
+  }
+
+  public override searchHere(
+    input: BodySearchQueryInput
+  ): Promise<BodySearchPage> {
+    return searchLibrary(this, input);
   }
 
   public override get fetchesNodeStates(): boolean {
