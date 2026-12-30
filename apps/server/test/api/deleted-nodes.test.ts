@@ -10,7 +10,7 @@ import {
 import { database } from '@colanode/server/data/database';
 import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
 import { nodeCleanScanHandler } from '@colanode/server/jobs/node-clean-scan';
-import { createDocument } from '@colanode/server/lib/documents';
+import { createDocument, updateDocument } from '@colanode/server/lib/documents';
 import { fetchNode, persistNodeCreation } from '@colanode/server/lib/nodes';
 import * as uploadCleanup from '@colanode/server/lib/storage/upload-cleanup';
 import { jobService } from '@colanode/server/services/job-service';
@@ -260,6 +260,52 @@ describe('the cleanup of a deleted node', () => {
     expect(body.content).toMatchObject({ blocks: {} });
     expect(Object.keys((body.content as { blocks: object }).blocks)).toEqual(
       []
+    );
+  });
+
+  it('keeps what others write in the page above at the same time', async () => {
+    const f = await createFixture();
+    const above = await addPage(f);
+    const id = await addPage(f, above);
+    await addBody(f, above, id);
+    await f.remove(id);
+
+    const written = Array.from({ length: 3 }, () => generateId(IdType.Block));
+    await Promise.all([
+      nodeCleanHandler({
+        type: 'node.clean',
+        nodeId: id,
+        parentId: above,
+        workspaceId: f.workspace.id,
+        userId: f.user.id,
+      }),
+      ...written.map((blockId, index) =>
+        updateDocument({
+          documentId: above,
+          userId: f.user.id,
+          workspaceId: f.workspace.id,
+          updater: (content) => {
+            content.blocks[blockId] = {
+              id: blockId,
+              type: 'paragraph',
+              parentId: above,
+              index: `b${index}`,
+              content: [{ type: 'text', text: 'Written', marks: null }],
+              attrs: null,
+            };
+            return content;
+          },
+        })
+      ),
+    ]);
+
+    const { content } = await database
+      .selectFrom('documents')
+      .select('content')
+      .where('id', '=', above)
+      .executeTakeFirstOrThrow();
+    expect(Object.keys((content as { blocks: object }).blocks).sort()).toEqual(
+      [...written].sort()
     );
   });
 
