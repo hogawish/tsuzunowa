@@ -19,7 +19,7 @@ export * from './changes/undone-changes-list';
 export * from './documents/document-get';
 export * from './documents/body-search';
 export * from './documents/source-search';
-export * from './documents/document-history';
+export * from './documents/change-history';
 export * from './documents/document-presence';
 export * from './documents/document-state-get';
 export * from './documents/document-outbox-get';

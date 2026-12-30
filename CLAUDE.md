@@ -70,131 +70,14 @@ Note: Generated emoji and icon assets are git-ignored. These are regenerated on 
 
 ## Architecture
 
-### Monorepo Structure
+Read [docs/architecture.md](docs/architecture.md) before you change how parts fit together. It covers the packages and their dependencies, the path of an edit, the sync streams, the tables, and the node types. When the structure changes, update it in the same change.
 
-This is a Turborepo monorepo with npm workspaces:
+Keep these points in mind for every change:
 
-- **`packages/core`** - Shared types, validation schemas (Zod), business rules, and node type registry. Foundation for all other packages.
-- **`packages/crdt`** - CRDT implementation wrapping Yjs. Provides type-safe document updates and conflict-free merging.
-- **`packages/client`** - Client-side services, local SQLite database schema, and API communication layer. Handles mutations, synchronizers, and offline support.
-- **`packages/ui`** - React components using TailwindCSS, Radix UI primitives, and TipTap editor. Shared between web and desktop apps.
-- **`apps/server`** - Fastify-based API server with WebSocket support. Manages Postgres database, Redis events, and background jobs.
-- **`apps/web`** - Web application (Vite + React + TanStack Router).
-- **`apps/desktop`** - Electron desktop application.
-- **`apps/mobile`** - React Native mobile app (experimental, not production-ready).
-- **`scripts/`** - Utility scripts for generating emojis, icons, and seed data.
-
-### Local-First Architecture
-
-**Core Principle:** All data operations happen locally first, then sync to the server in the background.
-
-**Client Write Path:**
-
-1. User makes a change (e.g., edits a document)
-2. Change is immediately applied to local SQLite database
-3. CRDT update is generated using Yjs (as binary `Uint8Array`)
-4. Update is stored in `mutations` table as a pending operation
-5. `MutationService` batches and sends mutations to server via HTTP POST
-6. Server validates, applies updates, and stores in Postgres
-7. Server broadcasts changes to other clients via WebSocket
-
-**Client Read Path:**
-
-- All reads happen from local SQLite (instant response)
-- `Synchronizer` services pull updates from server via WebSocket
-- Updates are applied to local database in background
-- UI reactively updates when local data changes
-
-**Key Files:**
-
-- `packages/client/src/services/workspaces/mutation-service.ts` - Mutation batching/syncing
-- `packages/client/src/services/workspaces/synchronizer.ts` - Real-time sync via WebSocket
-- `packages/client/src/databases/workspace/schema.ts` - Local SQLite schema
-- `apps/server/src/api/client/routes/workspaces/mutations/mutations-sync.ts` - Server mutation endpoint
-- `apps/server/src/services/socket-connection.ts` - WebSocket connection handler
-
-### CRDT Integration (Yjs)
-
-**Purpose:** Enable conflict-free collaborative editing with automatic merge resolution.
-
-**Implementation:**
-
-- `packages/crdt/src/index.ts` contains the `YDoc` class wrapping Yjs documents
-- Each node (page, database record, etc.) has a corresponding Yjs document
-- Updates are encoded as binary blobs (Base64 for storage, Uint8Array for processing)
-- Server merges concurrent updates automatically using Yjs CRDT semantics
-
-**Storage Strategy:**
-Client storage maintains multiple layers:
-
-1. **Current State** - JSON representation of latest merged state (for querying/UI)
-2. **Merged CRDT State** - Binary Yjs state in `node_states` / `document_states`
-3. **Pending Updates** - Local, unsynced CRDT updates in `node_updates` / `document_updates` kept separately so they can be reverted; once synced they are merged into `*_states` and removed
-
-Server storage keeps current JSON state (`nodes` / `documents`) plus CRDT update history (`node_updates` / `document_updates`); background jobs merge older updates.
-
-**Tables:**
-
-- `nodes` / `documents` - Current state as JSON/JSONB
-- `node_states` / `document_states` - Merged CRDT state (client-side)
-- `node_updates` / `document_updates` - Pending local CRDT updates (client-side) and CRDT update history (server-side)
-
-**Background Merging:**
-Server jobs periodically merge old updates to reduce storage (`apps/server/src/jobs/node-updates-merge.ts`).
-
-### Database Synchronization
-
-**Local (SQLite) ↔ Server (Postgres):**
-
-Cursor-based streaming synchronization:
-
-- Each data stream (users, nodes, documents, collaborations, etc.) has a `Synchronizer`
-- Synchronizers track a cursor (last synced revision number)
-- Client requests updates via WebSocket: `synchronizer.input { cursor: 12345 }`
-- Server responds with batch: `synchronizer.output { updates: [...], cursor: 12350 }`
-- Client applies updates to local database and persists new cursor
-
-**Synchronizer Types:**
-
-- `users` - User list changes
-- `collaborations` - Access control updates
-- `node.updates` - Node CRDT updates (per workspace root)
-- `document.updates` - Document CRDT updates (per workspace root)
-- `node.reactions` - Emoji reactions
-- `node.interactions` - Read receipts and activity tracking
-
-**Key Files:**
-
-- `packages/client/src/services/workspaces/synchronizer.ts`
-- `apps/server/src/synchronizers/*` - Server-side data fetchers
-- `apps/server/src/lib/event-bus.ts` - Event system for triggering syncs
-
-### Node Type Registry
-
-**Location:** `packages/core/src/registry/nodes/`
-
-Each node type (space, page, database, message, etc.) defines:
-
-- **Attribute Schema** - Zod schema for node metadata
-- **Document Schema** (optional) - Zod schema for collaborative content
-- **Permission Checks** - `canCreate`, `canUpdate`, `canDelete`, `canRead`
-- **Text Extraction** - For search indexing
-- **Mention Extraction** - For @mentions and notifications
-
-**Example Node Types:**
-
-- `space` - Top-level container
-- `page` - Rich text document
-- `database` - Structured data with custom fields and views
-- `record` - Database row
-- `database_view` - Saved database view
-- `chat` - Chat container
-- `channel` - Chat channel
-- `message` - Chat message
-- `file` - File attachment
-- `folder` - Organizational container
-
-**Important:** When adding a new node type, register it in the appropriate registry file and ensure both client and server import it.
+- Clients read and write the local SQLite database first. `MutationService` sends queued changes over HTTP, and synchronizers receive changes over WebSocket.
+- `apps/web`, `apps/desktop`, and `apps/mobile` are thin. Shared client logic belongs in `packages/client`, and components in `packages/ui`.
+- `packages/core` and `packages/crdt` are used by the server and the clients, so a change there affects both.
+- Node types and their permission checks live in `packages/core/src/registry/nodes/`.
 
 ### Configuration System
 
@@ -308,7 +191,7 @@ When modifying node or document schemas:
 **Client (SQLite):**
 
 - Schema versioning handled in `packages/client/src/databases/workspace/schema.ts`
-- Migration logic in `packages/client/src/databases/workspace/migrations.ts`
+- Migrations live in `packages/client/src/databases/workspace/migrations` and run via `packages/client/src/databases/workspace/migrate.ts`
 - Migrations run automatically on app startup
 
 ### Adding a New Node Type
@@ -392,43 +275,9 @@ Configure via `storage.provider.type` in your config file. Examples:
 
 See `apps/server/src/lib/storage/` for implementations and `apps/server/src/lib/config/storage.ts` for full schema.
 
-## Common Patterns
-
-### Service Layer Pattern
-
-Services encapsulate business logic and coordinate between database and API:
-
-- `packages/client/src/services/` - Client-side services
-- `apps/server/src/services/` - Server-side services
-
-### Repository Pattern
-
-Database access abstracted through clear interfaces:
-
-- `packages/client/src/databases/` - Client database layer
-- `apps/server/src/data/` - Server database layer
-
-### Event-Driven Updates
-
-- Client: Uses TanStack DB for reactive data fetching alongside TanStack Query
-- Server: Uses EventBus (Redis-backed) for cross-instance communication
-- Background jobs via BullMQ for asynchronous processing
-
-### Optimistic Updates
-
-All mutations are optimistic:
-
-1. Update local state immediately
-2. Show UI change instantly
-3. Send mutation to server in background
-4. On failure (after 10 retries), show error and optionally revert
-5. CRDT ensures eventual consistency even if server order differs
-
 ## Important Considerations
 
 - **Generated Assets:** Emoji and icon files are generated during `npm install`. Don't commit these to git.
-- **TypeScript Source Imports:** Packages use TypeScript source directly (not compiled outputs) during development for faster iteration.
 - **Local-First Mindset:** Always assume network can fail. Design features to work offline first.
-- **CRDT Limitations:** Not all data types use CRDTs (e.g., messages and files use simpler database tables).
 - **Mobile App:** The `apps/mobile` is experimental and not production-ready.
 - **Performance:** For large workspaces, synchronizers per root node can cause memory pressure. Monitor closely.

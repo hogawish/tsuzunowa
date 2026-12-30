@@ -1,6 +1,7 @@
 import { sql, type Transaction } from 'kysely';
 
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { holdSyncPosition } from '@colanode/server/lib/sync-position';
 
 /**
  * Gives the history of these nodes new revisions, in the order of the old
@@ -17,19 +18,33 @@ export const renewHistory = async (
   for (const [table, owner, sequence] of [
     ['node_updates', 'node_id', 'node_updates_revision_sequence'],
     ['document_updates', 'document_id', 'document_updates_revision_sequence'],
-  ] as const)
+  ] as const) {
+    await holdSyncPosition(trx, table, rootId);
+    // The copies of a body say which of its updates they were taken at.
     await sql`
-      UPDATE ${sql.table(table)} AS target
-      SET root_id = ${rootId}, revision = renumbered.revision
-      FROM (
-        SELECT id, nextval(${sequence}::regclass) AS revision FROM (
-          SELECT id FROM ${sql.table(table)}
-          WHERE ${sql.ref(owner)} = any(${ids}::varchar[])
-          ORDER BY revision
-        ) AS ordered
-      ) AS renumbered
-      WHERE target.id = renumbered.id
+      WITH moved AS (
+        UPDATE ${sql.table(table)} AS target
+        SET root_id = ${rootId}, revision = renumbered.revision
+        FROM (
+          SELECT id, former, nextval(${sequence}::regclass) AS revision FROM (
+            SELECT id, revision AS former FROM ${sql.table(table)}
+            WHERE ${sql.ref(owner)} = any(${ids}::varchar[])
+            ORDER BY revision
+          ) AS ordered
+        ) AS renumbered
+        WHERE target.id = renumbered.id
+        RETURNING target.${sql.ref(owner)} AS owner, former, target.revision
+      )
+      ${
+        table === 'document_updates'
+          ? sql`
+            UPDATE document_history SET revision = moved.revision FROM moved
+            WHERE document_id = moved.owner
+              AND document_history.revision = moved.former`
+          : sql`SELECT count(*) FROM moved`
+      }
     `.execute(trx);
+  }
 
   // A writer that read a row before this finds its revision gone, and looks
   // up again what the person may do.

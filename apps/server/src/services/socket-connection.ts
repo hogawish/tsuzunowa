@@ -70,6 +70,8 @@ type PendingSynchronization = {
   wakeWindows?: DocumentUpdateWindows;
   // Null when there is no event, but the stream is to be read again.
   deferredEvent?: Event | null;
+  rereadTimer?: NodeJS.Timeout;
+  rereadDelay?: number;
   unsubscribe?: () => void;
 };
 
@@ -90,6 +92,9 @@ const isRevision = (value: unknown): value is string =>
   typeof value === 'string' &&
   /^[0-9]{1,19}$/.test(value) &&
   BigInt(value) <= 9223372036854775807n;
+
+const firstRereadDelay = 5;
+const longestRereadDelay = 2000;
 
 const logger = createLogger('server:service:socket-connection');
 
@@ -338,7 +343,11 @@ export class SocketConnection {
     const output = event
       ? await synchronizer.fetchDataFromEvent(event)
       : await synchronizer.fetchData();
-    if (!output || !ownsRequest()) return;
+    if (!ownsRequest()) return;
+    if (!output) {
+      this.rereadIfHeld(user, pending);
+      return;
+    }
     const access = await this.getSynchronizerAccess(user, synchronizer);
     if (!ownsRequest()) return;
     this.removePending(user, synchronizer.id);
@@ -371,6 +380,24 @@ export class SocketConnection {
     } finally {
       pending.fetching = false;
     }
+  }
+
+  // The change that the stream waits for can end without an event.
+  private rereadIfHeld(user: SocketUser, pending: PendingSynchronization) {
+    clearTimeout(pending.rereadTimer);
+    if (!pending.synchronizer.isHeld) {
+      pending.rereadDelay = undefined;
+      return;
+    }
+    const delay = pending.rereadDelay ?? firstRereadDelay;
+    pending.rereadDelay = Math.min(delay * 2, longestRereadDelay);
+    pending.rereadTimer = setTimeout(() => {
+      this.wakePending(user, pending, null).catch((error) => {
+        this.syncLog.failed(error, { stage: 'reread' });
+        this.rereadIfHeld(user, pending);
+      });
+    }, delay);
+    pending.rereadTimer.unref();
   }
 
   private setPending(user: SocketUser, pending: PendingSynchronization) {
@@ -459,7 +486,9 @@ export class SocketConnection {
   }
 
   private removePending(user: SocketUser, id: string) {
-    user.synchronizers.get(id)?.unsubscribe?.();
+    const pending = user.synchronizers.get(id);
+    pending?.unsubscribe?.();
+    clearTimeout(pending?.rereadTimer);
     user.synchronizers.delete(id);
   }
 
@@ -550,6 +579,7 @@ export class SocketConnection {
       if (user.synchronizers.get(synchronizer.id) !== pending) return;
       if (output === null) {
         pending.waitingForEvent = true;
+        this.rereadIfHeld(user, pending);
         if (pending.deferredEvent !== undefined)
           await this.wakePending(user, pending, pending.deferredEvent);
         if (

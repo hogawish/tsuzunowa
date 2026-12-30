@@ -7,9 +7,9 @@ import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 
 import { bodyRoutes } from './bodies';
 import { cachedNodeAccessRoute } from './cached-node-access';
+import { changeHistoryRoutes } from './change-history';
 import { contentReviewsRoutes } from './content-reviews';
 import { databaseAheadRoute } from './database-ahead';
-import { documentHistoryRoutes } from './document-history';
 import { fieldChangeRoutes } from './field-changes';
 import { fileAheadRoutes } from './file-ahead';
 import { fileRoutes } from './files';
@@ -19,6 +19,7 @@ import { mutationsRoutes } from './mutations';
 import { nodeAheadRoute } from './node-ahead';
 import { nodeArchiveRoutes } from './node-archives';
 import { nodeCatchUpRoute } from './node-catch-up';
+import { nodeCheckRoute } from './node-check';
 import { nodeStatesRoute } from './node-states';
 import { notionEnrichmentRoutes } from './notion-enrichment';
 import { notionMigrationRoutes } from './notion-migrations';
@@ -76,8 +77,8 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(workspaceUpdateRoute);
 
       subInstance.register(bodyRoutes, { prefix: '/bodies' });
-      subInstance.register(documentHistoryRoutes, {
-        prefix: '/document-history',
+      subInstance.register(changeHistoryRoutes, {
+        prefix: '/change-history',
       });
       subInstance.register(cachedNodeAccessRoute);
       subInstance.register(groupRoutes, { prefix: '/groups' });
@@ -108,6 +109,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(browseRoutes, { prefix: '/browse' });
       subInstance.register(workspaceRootHeadersRoute);
       subInstance.register(nodeCatchUpRoute);
+      subInstance.register(nodeCheckRoute);
       subInstance.register(databaseAheadRoute);
       subInstance.register(nodeAheadRoute);
       subInstance.register(nodeStatesRoute);

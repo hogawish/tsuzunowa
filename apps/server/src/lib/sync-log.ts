@@ -116,7 +116,7 @@ export class SyncLog {
   public failed(error: unknown, detail: DropDetail & { stage: string }) {
     if (this.failures++ >= MAX_REPORTED_FAILURES) return;
     logger.error(
-      { ...this.base, ...this.safeDetail(detail), stage: ['parse-message', 'handle-message', 'watch-workspace', 'scoped-document-fetch', 'event'].includes(detail.stage) ? detail.stage : 'unknown', errorType: safeErrorType(error) },
+      { ...this.base, ...this.safeDetail(detail), stage: ['parse-message', 'handle-message', 'watch-workspace', 'scoped-document-fetch', 'event', 'reread'].includes(detail.stage) ? detail.stage : 'unknown', errorType: safeErrorType(error) },
       'sync.failed'
     );
   }

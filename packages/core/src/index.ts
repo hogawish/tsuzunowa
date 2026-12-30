@@ -60,6 +60,7 @@ export * from './types/notion-migration';
 export * from './types/notion-page-transfer';
 export * from './types/notion-sync';
 export * from './types/node-catch-up';
+export * from './types/node-check';
 export * from './types/database-ahead';
 export * from './types/node-ahead';
 export * from './types/file-ahead';
@@ -80,7 +81,7 @@ export * from './lib/formula-changes';
 
 export * from './registry/nodes/database-canvas';
 export * from './registry/content-review';
-export * from './registry/document-history';
+export * from './registry/change-history';
 export * from './types/server-storage';
 export * from './types/server-usage';
 export * from './lib/record-sorting';

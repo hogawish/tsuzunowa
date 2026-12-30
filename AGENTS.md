@@ -1,14 +1,10 @@
 # Repository Guidelines
 
-## Architecture Overview
-Colanode is a local-first collaboration workspace. Clients keep a local SQLite cache and sync to the server (Fastify + Postgres + Redis) in the background for offline-first behavior. Real-time editing uses CRDTs (Yjs) to merge concurrent changes. Shared packages provide core types, sync logic, and UI; see `README.md` for product and hosting context.
+## Architecture
+Tsuzunowa is a local-first workspace built on Colanode. Clients read and write a local SQLite database and sync with the server in the background; Yjs merges concurrent edits. Apps are in `apps/`, shared code in `packages/`, and deployment files in `hosting/`.
 
-## Project Structure & Module Organization
-- `apps/`: client and server apps (`server`, `web`, `desktop`, `mobile`).
-- `packages/`: shared libraries (`core`, `client`, `ui`, `crdt`).
-- `scripts/`: asset and seed tooling (postinstall runs from here).
-- `hosting/`: Docker Compose and Kubernetes (Helm) deploy configs.
-- `assets/`: repository images used in docs.
+- Read [docs/architecture.md](docs/architecture.md) for the packages, the path of an edit, and the tables.
+- When you change the structure, update `docs/architecture.md` in the same change.
 
 ## Development Guide (Quick Start)
 - Install dependencies: `npm install`.
