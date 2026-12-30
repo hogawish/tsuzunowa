@@ -211,6 +211,8 @@ const mapBlockLeafsToContents = (
   }
   const contents: JSONContent[] = [];
   for (const leaf of leafs) {
+    // An editor cannot hold a text without any, and would refuse the whole body.
+    if (leaf.type === 'text' && !leaf.text) continue;
     contents.push({
       type: leaf.type,
       ...(leaf.text && { text: leaf.text }),
