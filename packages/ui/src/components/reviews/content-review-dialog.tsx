@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 
 import type {
   ContentReviewAction,
+  ContentReviewItem,
   ContentReviewResponse,
 } from '@colanode/core';
 import { Button } from '@colanode/ui/components/ui/button';
@@ -16,6 +17,11 @@ import {
 import { Input } from '@colanode/ui/components/ui/input';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+
+// A server from before `canPublish` lists only destinations that can be read,
+// and answers when one is not enough.
+const canPublish = (review: ContentReviewItem) =>
+  review.status === 'approved' && review.canPublish !== false;
 
 export const ContentReviewDialog = ({
   nodeId,
@@ -152,7 +158,9 @@ export const ContentReviewDialog = ({
                 v{review.version} · {review.name}
               </h3>
               <p className="text-sm">
-                Status: {review.status} · Destination: {review.targetSpaceName}
+                Status: {review.status} · Destination:{' '}
+                {review.targetSpaceName ??
+                  'a Space that you cannot open, or that was deleted'}
               </p>
               <p className="text-xs text-muted-foreground">
                 Submitted by {review.submittedBy} ·{' '}
@@ -166,6 +174,13 @@ export const ContentReviewDialog = ({
               </pre>
               {review.comment && (
                 <p className="text-sm">Comment: {review.comment}</p>
+              )}
+              {review.status === 'approved' && !canPublish(review) && (
+                <p className="text-sm text-muted-foreground">
+                  {review.targetSpaceId === null
+                    ? 'You cannot publish this version, because its destination is not available to you.'
+                    : 'Only someone who can edit the destination can publish this version.'}
+                </p>
               )}
               <div className="flex flex-wrap gap-2">
                 {review.status === 'in_review' && data.canApprove && (
@@ -197,7 +212,7 @@ export const ContentReviewDialog = ({
                     </Button>
                   </>
                 )}
-                {review.status === 'approved' && (
+                {canPublish(review) && (
                   <Button
                     disabled={busy}
                     onClick={() =>

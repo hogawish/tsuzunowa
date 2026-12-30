@@ -6,6 +6,8 @@ import { useRegisterSW } from 'virtual:pwa-register/react';
 
 import { App } from '@colanode/ui';
 
+const UPDATE_CHECK_INTERVAL = 10 * 60_000;
+
 export const Root = () => {
   const approved = useRef(false);
   const activated = useRef(false);
@@ -55,6 +57,28 @@ export const Root = () => {
     navigator.serviceWorker.addEventListener('controllerchange', changed);
     return () =>
       navigator.serviceWorker.removeEventListener('controllerchange', changed);
+  }, []);
+
+  // A browser looks for a new version only when a page loads, and a tab can
+  // stay open for days.
+  useEffect(() => {
+    let checkedAt = Date.now();
+    const check = () => {
+      if (
+        document.visibilityState === 'hidden' ||
+        Date.now() - checkedAt < UPDATE_CHECK_INTERVAL
+      )
+        return;
+      checkedAt = Date.now();
+      // Without a connection this fails, and the next check tries again.
+      registration.current?.update().catch(() => undefined);
+    };
+    const timer = setInterval(check, 60_000);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
   }, []);
 
   const sendApproval = () => {

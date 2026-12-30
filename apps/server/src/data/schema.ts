@@ -447,6 +447,9 @@ interface ContentReviewTable {
   decided_at: Date | null;
   comment: string;
   published_node_id: string | null;
+  // Set by a trigger on `nodes`. See migration 00092.
+  source_deleted_at: ColumnType<Date | null, never, never>;
+  target_deleted_at: ColumnType<Date | null, never, never>;
 }
 
 interface PageShareScopePreviewTable {
