@@ -27,6 +27,7 @@ import { RichTextContent, richTextContentSchema } from '@colanode/core';
 import { mergeUpdates, YDoc } from '@colanode/crdt';
 import { ContainerIcons } from '@colanode/ui/components/documents/container-icons';
 import { DocumentBlockMenu } from '@colanode/ui/components/documents/document-block-menu';
+import { ForeignEditsNotice } from '@colanode/ui/components/documents/foreign-edits-notice';
 import {
   forgetUnreadableBody,
   UnreadableBodyNotice,
@@ -120,6 +121,10 @@ import {
   Markdown,
 } from '@colanode/ui/editor/extensions';
 import { COLUMNS_RESIZED } from '@colanode/ui/editor/extensions/column-resize';
+import {
+  ForeignEditsExtension,
+  redrawText,
+} from '@colanode/ui/editor/extensions/foreign-edits';
 import { PageClipboardExtension } from '@colanode/ui/editor/extensions/page-clipboard';
 import { ToolbarMenu, ActionMenu } from '@colanode/ui/editor/menus';
 import { BEGUN_EARLIER } from '@colanode/ui/editor/unsaved-block';
@@ -220,6 +225,8 @@ export const DocumentEditor = ({
   // them, and what is typed on top of them would be lost with them.
   const undoneUpdates = useRef(new Set<string>());
   const [undoneCount, setUndoneCount] = useState(0);
+  // Something else in the browser keeps changing the text.
+  const [paused, setPaused] = useState(false);
   // What others write meanwhile waits until nothing is typed or composed. An
   // edit that is stored comes back and shows it. This is for when none does.
   const [settledCount, setSettledCount] = useState(0);
@@ -364,6 +371,7 @@ export const DocumentEditor = ({
           getNode: (id) => workspace.collections.nodes.get(id),
         }),
         ParserExtension,
+        ForeignEditsExtension.configure({ onPause: () => setPaused(true) }),
         Markdown,
         DocumentNode,
         PageNode,
@@ -590,13 +598,14 @@ export const DocumentEditor = ({
 
   useEffect(() => {
     if (!editor) return;
+    setPaused(false);
     setUnreadable(isUnreadable.current);
     if (!isUnreadable.current) forgetUnreadableBody(node.id);
   }, [editor, node.id]);
 
   useEffect(() => {
     if (canEdit && locked) return;
-    const editable = canEdit && !isUnreadable.current;
+    const editable = canEdit && !isUnreadable.current && !paused;
     if (editor && editor.isEditable !== editable) {
       editor.setEditable(editable, false);
       // Has the handles in the text look at it again.
@@ -609,7 +618,7 @@ export const DocumentEditor = ({
         hasPendingChanges.current = false;
       }
     }
-  }, [editor, canEdit, locked, unreadable, debouncedSave]);
+  }, [editor, canEdit, locked, unreadable, paused, debouncedSave]);
 
   useEffect(() => {
     if (!editor?.isEditable || !canEdit || !locked) return;
@@ -778,7 +787,15 @@ export const DocumentEditor = ({
   return (
     <>
       {unreadable && <UnreadableBodyNotice documentId={node.id} />}
-      {editor && canEdit && !locked && !unreadable && (
+      {editor && canEdit && !locked && paused && (
+        <ForeignEditsNotice
+          onResume={() => {
+            redrawText(editor);
+            setPaused(false);
+          }}
+        />
+      )}
+      {editor && canEdit && !locked && !unreadable && !paused && (
         <Fragment>
           <ToolbarMenu editor={editor} />
           <ActionMenu editor={editor} documentId={node.id} />
