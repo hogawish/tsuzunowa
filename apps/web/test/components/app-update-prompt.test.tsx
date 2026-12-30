@@ -1,15 +1,18 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
-  callbacks: [] as { onNeedReload: () => void }[],
+  callbacks: [] as {
+    onNeedReload: () => void;
+    onRegisteredSW: (url: string, registered: unknown) => void;
+  }[],
   needRefresh: false,
   setNeedRefresh: vi.fn(),
   updateServiceWorker: vi.fn(),
 }));
 
 vi.mock('virtual:pwa-register/react', () => ({
-  useRegisterSW: (options: { onNeedReload: () => void }) => {
+  useRegisterSW: (options: (typeof state.callbacks)[number]) => {
     state.callbacks.push(options);
     return {
       needRefresh: [state.needRefresh, state.setNeedRefresh],
@@ -26,6 +29,11 @@ beforeEach(() => {
   state.needRefresh = false;
   state.setNeedRefresh.mockReset();
   state.updateServiceWorker.mockReset();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 it('keeps the open page while a new version waits', async () => {
@@ -72,4 +80,41 @@ it('keeps a deferred tab available without forwarding another tab’s approval',
   ).toBeVisible();
   expect(within(second.container).getByText('Workspace')).toBeVisible();
   expect(state.updateServiceWorker).toHaveBeenCalledTimes(1);
+});
+
+it('looks for a new version while a tab stays open', async () => {
+  vi.useFakeTimers();
+  const { Root } = await import('@colanode/web/root');
+  const { unmount } = render(<Root />);
+  const update = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+  state.callbacks[0]!.onRegisteredSW('/service.js', { update });
+
+  await vi.advanceTimersByTimeAsync(9 * 60_000);
+  expect(update).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(update).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(update).toHaveBeenCalledTimes(2);
+
+  unmount();
+  await vi.advanceTimersByTimeAsync(60 * 60_000);
+  expect(update).toHaveBeenCalledTimes(2);
+});
+
+it('waits with looking until someone comes back to the tab', async () => {
+  vi.useFakeTimers();
+  const visible = vi.spyOn(document, 'visibilityState', 'get');
+  visible.mockReturnValue('hidden');
+  const { Root } = await import('@colanode/web/root');
+  render(<Root />);
+  const update = vi.fn().mockResolvedValue(undefined);
+  state.callbacks[0]!.onRegisteredSW('/service.js', { update });
+
+  await vi.advanceTimersByTimeAsync(60 * 60_000);
+  expect(update).not.toHaveBeenCalled();
+  visible.mockReturnValue('visible');
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(update).toHaveBeenCalledTimes(1);
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(update).toHaveBeenCalledTimes(1);
 });
