@@ -511,9 +511,9 @@ const stateText = (
   if (state.downloads)
     parts.push(
       state.downloads === 'admins'
-        ? 'only administrators download'
+        ? 'only space admins download'
         : state.downloads === 'editors'
-          ? 'editors and administrators download'
+          ? 'editors and space admins download'
           : 'everyone who can see a file downloads it'
     );
   if (state.parentId) parts.push(`in ${text(state.parentId)}`);

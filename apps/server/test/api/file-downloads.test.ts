@@ -862,6 +862,62 @@ it('asks who may download for every move to another space, and for none within o
   expect((await preview(there, 200)).json().status).toBe('ready');
 });
 
+it('lets only administrators of the space choose who may download', async () => {
+  const s = await setup(names);
+  const url = `${s.base}/space-downloads/${s.spaceId}`;
+  for (const [name, { headers }] of s.members) {
+    const status = name === 'administrator' ? undefined : 403;
+    await request(headers, 'GET', url, undefined, status);
+    await request(headers, 'PUT', url, { downloads: 'admins' }, status ?? 204);
+  }
+  await request(s.owner.headers, 'PUT', url, { downloads: 'nobody' }, 400);
+  const other = await setup(['administrator']);
+  await request(other.owner.headers, 'GET', url, undefined, 403);
+
+  const { headers } = s.members.get('viewer')!;
+  expect((await s.read(headers, s.files.zip, 'save')).statusCode).toBe(403);
+  const changes = await recordedBy(async () => {
+    for (const downloads of ['editors', 'editors', 'everyone', 'everyone'])
+      await request(s.owner.headers, 'PUT', url, { downloads }, 204);
+  });
+  expect(changes).toMatchObject([
+    {
+      actor_account_id: s.owner.account.id,
+      before: { downloads: 'admins' },
+      after: { downloads: 'editors' },
+    },
+    { after: { downloads: 'everyone' } },
+  ]);
+  expect(changes).toHaveLength(2);
+  expect((await s.read(headers, s.files.zip, 'save')).statusCode).toBe(200);
+});
+
+it('counts the people that each level lets download', async () => {
+  const s = await setup(names);
+  const count = async () => {
+    const url = `${s.base}/space-downloads/${s.spaceId}`;
+    return (await request(s.owner.headers, 'GET', url)).json().people;
+  };
+  // The 14 people and the owner. Three of them only hold the page.
+  expect(await count()).toEqual({
+    everyone: { total: 15, throughPages: 3 },
+    // A viewer of the space who can edit the page is let in by the page.
+    editors: { total: 8, throughPages: 3 },
+    admins: { total: 2, throughPages: 0 },
+  });
+
+  // Somebody who left the workspace is not counted.
+  await database
+    .updateTable('users')
+    .set({ role: 'none' })
+    .where('id', '=', s.members.get('editor')!.id)
+    .execute();
+  expect(await count()).toMatchObject({
+    everyone: { total: 14 },
+    editors: { total: 7 },
+  });
+});
+
 it('records who changed the level, and nothing when the space is deleted', async () => {
   const s = await setup([]);
   const changes = await recordedBy(async () => {

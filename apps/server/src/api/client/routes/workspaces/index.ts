@@ -32,6 +32,7 @@ import { workspaceRootHeadersRoute } from './root-headers';
 import { spaceAdminRoutes } from './space-admins';
 import { spaceCreationRoutes } from './space-creation';
 import { spaceCreationPolicyRoutes } from './space-creation-policy';
+import { spaceDownloadsRoutes } from './space-downloads';
 import {
   spaceInvitationAcceptRoute,
   spaceInvitationRoutes,
@@ -90,6 +91,9 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
         prefix: '/space-invitations',
       });
       subInstance.register(spaceAdminRoutes, { prefix: '/space-admins' });
+      subInstance.register(spaceDownloadsRoutes, {
+        prefix: '/space-downloads',
+      });
       subInstance.register(inviteeSearchRoute);
       subInstance.register(recordRoutes, { prefix: '/records' });
       subInstance.register(notionEnrichmentRoutes, {

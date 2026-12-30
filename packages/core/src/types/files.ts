@@ -29,6 +29,30 @@ export const spaceDownloadsSchema = z.enum(['everyone', 'editors', 'admins']);
 
 export type SpaceDownloads = z.infer<typeof spaceDownloadsSchema>;
 
+export const spaceDownloadsInputSchema = z.object({
+  downloads: spaceDownloadsSchema,
+});
+
+const downloadPeopleSchema = z.object({
+  total: z.number(),
+  /** Those among them who are only given pages of the space. */
+  throughPages: z.number(),
+});
+
+/** For administrators of the space. People are counted for each choice. */
+export const spaceDownloadsSettingsSchema = z.object({
+  downloads: spaceDownloadsSchema,
+  people: z.object({
+    everyone: downloadPeopleSchema,
+    editors: downloadPeopleSchema,
+    admins: downloadPeopleSchema,
+  }),
+});
+
+export type SpaceDownloadsSettings = z.infer<
+  typeof spaceDownloadsSettingsSchema
+>;
+
 /** The spaces of a workspace that do not let everyone download. */
 export const spaceDownloadLimitsOutputSchema = z.object({
   spaces: z.array(

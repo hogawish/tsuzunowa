@@ -82,6 +82,7 @@ import { UserPreviousAccessQueryHandler } from './users/user-previous-access';
 import { UserSearchQueryHandler } from './users/user-search';
 import { SpaceAdminRecordsQueryHandler } from './workspaces/space-admin-records';
 import { SpaceCreationQueryHandler } from './workspaces/space-creation';
+import { SpaceDownloadsQueryHandler } from './workspaces/space-downloads';
 import {
   WorkspaceBrowseQueryHandler,
   WorkspaceReadModeQueryHandler,
@@ -107,6 +108,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'creation.capability': new CreationCapabilityQueryHandler(app),
     'access.monitor': new AccessMonitorQueryHandler(app),
     'space.admin.records': new SpaceAdminRecordsQueryHandler(app),
+    'space.downloads': new SpaceDownloadsQueryHandler(app),
     'account.approvals': new AccountApprovalsQueryHandler(app),
     'account.suspensions': new AccountSuspensionsQueryHandler(app),
     'user.previous-access': new UserPreviousAccessQueryHandler(app),
