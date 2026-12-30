@@ -25,6 +25,7 @@ import {
   LocalRecordNode,
 } from '@colanode/client/types/nodes';
 import {
+  BODY_FORM,
   compareString,
   createDebugger,
   FileAttributes,
@@ -437,7 +438,8 @@ export class NodeDuplicateService {
             body.id,
             body.content,
             body.update,
-            mutationIds[copy.nodes.length + index]
+            mutationIds[copy.nodes.length + index],
+            BODY_FORM
           )
         );
       return { createdNodes, createdFiles, createdDocuments };

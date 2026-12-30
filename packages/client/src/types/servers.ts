@@ -32,6 +32,8 @@ export type ServerAttributes = {
   /** A first sync can leave out files, and hand them over on request. */
   filesOnOpen?: boolean;
   archives?: boolean;
+  /** Which form of bodies the server can work with. See `BODY_FORM`. */
+  bodyForm?: number;
 };
 
 export type ServerState = {

@@ -363,6 +363,7 @@ export class AppService {
       nodeStates: config.nodeStates,
       filesOnOpen: config.filesOnOpen,
       archives: config.archives,
+      bodyForm: config.bodyForm,
       chatEnabled: config.chatEnabled,
       appearance: serverAppearanceSchema.safeParse(config.appearance).data,
       browserStorage: serverBrowserStorageSchema.safeParse(

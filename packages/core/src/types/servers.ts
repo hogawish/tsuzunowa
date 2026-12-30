@@ -115,6 +115,8 @@ export const serverConfigSchema = z.object({
   filesOnOpen: z.boolean().optional(),
   /** What is archived is left out of the sync, and handed over on request. */
   archives: z.boolean().optional(),
+  /** Which form of bodies the server can work with. See `BODY_FORM`. */
+  bodyForm: z.number().optional(),
 });
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;

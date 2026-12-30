@@ -56,7 +56,13 @@ export const prepareBlockText = (
     const before = stored instanceof Y.Array ? stored.toJSON() : [];
     const after = next[id]?.content ?? [];
     if (before.length === 0 && after.length === 0) return;
-    if (!isEqual(normalizeLeaves(before), normalizeLeaves(after)))
+    // An empty run of text shows as nothing, and leaves with the next save.
+    const hasEmptyText = before.some((leaf) => leaf.text === '');
+    if (
+      hasEmptyText
+        ? !isEqual(before, after)
+        : !isEqual(normalizeLeaves(before), normalizeLeaves(after))
+    )
       toText(doc, block);
   });
 };

@@ -4,6 +4,7 @@ import { mapNodeAttributes } from '@colanode/client/lib';
 import type { MutationInput } from '@colanode/client/mutations';
 import type { LocalNode, StoredUndoneChange } from '@colanode/client/types';
 import {
+  BODY_FORM,
   type DocumentContent,
   extractBlockTexts,
   extractDocumentText,
@@ -291,6 +292,7 @@ export const tryRefusedAgain = async (
           userId,
           documentId: node.id,
           update: encodeState(update),
+          form: BODY_FORM,
         });
     }
   } catch {

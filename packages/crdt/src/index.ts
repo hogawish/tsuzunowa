@@ -211,6 +211,29 @@ export class YDoc {
   }
 
   /**
+   * Remembers a place in the text of a block by the character before it, to find
+   * it again after others have written there. Null when the block has no text
+   * that several people can write in yet.
+   */
+  public trackPlace(blockId: string, offset: number): (() => number) | null {
+    const read = () => {
+      const blocks = this.doc.getMap<any>('object').get('blocks');
+      const block = blocks instanceof Y.Map ? blocks.get(blockId) : null;
+      return block instanceof Y.Map ? block.get('content') : null;
+    };
+    const text = read();
+    if (!(text instanceof Y.Text) || offset > text.length) return null;
+    const place = Y.createRelativePositionFromTypeIndex(text, offset, -1);
+    return () => {
+      const found = Y.createAbsolutePositionFromRelativePosition(
+        place,
+        this.doc
+      );
+      return found?.type === text ? found.index : offset;
+    };
+  }
+
+  /**
    * Applies an edit of a body made by an app that knows what `form` says, unless
    * it would change what that app cannot show. Then this document is not to be
    * used any more. See `BODY_FORM`.

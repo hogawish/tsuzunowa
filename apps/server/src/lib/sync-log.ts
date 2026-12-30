@@ -12,15 +12,38 @@ const PROGRESS_INTERVAL_MS = 30_000;
 // distinct reasons a single connection can report is bounded.
 const MAX_REPORTED_DROPS = 50;
 const MAX_REPORTED_FAILURES = 10;
-const SAFE_ID = /^[0-9a-hjkmnp-tv-z]{26}(?:ac|wc|us|sp|pg|ch|ct|nd|ms|db|rc|de|sk|fi)$/;
+const SAFE_ID =
+  /^[0-9a-hjkmnp-tv-z]{26}(?:ac|wc|us|sp|pg|ch|ct|nd|ms|db|rc|de|sk|fi)$/;
 const safeId = (value: unknown): string | undefined =>
   typeof value === 'string' && SAFE_ID.test(value) ? value : undefined;
-const INPUT_TYPES = new Set(['node.reactions', 'node.interactions', 'collaborations', 'document.updates', 'document.scoped.updates', 'record.activity', 'record.results', 'node.tombstones', 'node.archives', 'node.updates', 'users']);
+const INPUT_TYPES = new Set([
+  'node.reactions',
+  'node.interactions',
+  'collaborations',
+  'document.updates',
+  'document.scoped.updates',
+  'document.updates.text',
+  'document.scoped.updates.text',
+  'record.activity',
+  'record.results',
+  'node.tombstones',
+  'node.archives',
+  'node.updates',
+  'users',
+]);
 export const safeSyncInputType = (value: unknown): string | undefined =>
   typeof value === 'string' && INPUT_TYPES.has(value) ? value : undefined;
-const ERROR_TYPES = new Set(['Error', 'TypeError', 'SyntaxError', 'RangeError', 'ReferenceError']);
+const ERROR_TYPES = new Set([
+  'Error',
+  'TypeError',
+  'SyntaxError',
+  'RangeError',
+  'ReferenceError',
+]);
 const safeErrorType = (error: unknown): string =>
-  error instanceof Error && ERROR_TYPES.has(error.name) ? error.name : 'unknown';
+  error instanceof Error && ERROR_TYPES.has(error.name)
+    ? error.name
+    : 'unknown';
 
 export type SyncDropReason =
   | 'chat-disabled'
@@ -61,9 +84,22 @@ export class SyncLog {
       socketId: safeId(context.id),
       accountId: safeId(context.accountId),
       deviceId: safeId(context.deviceId),
-      clientType: ['web', 'desktop'].includes(context.client.type) ? context.client.type : 'unknown',
-      clientPlatform: ['web', 'win32', 'darwin', 'linux'].includes(context.client.platform) ? context.client.platform : 'unknown',
-      clientVersion: typeof context.client.version === 'string' && (/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,32})?$/.test(context.client.version) || /^ci-[0-9a-f]{40}$/.test(context.client.version)) ? context.client.version : undefined,
+      clientType: ['web', 'desktop'].includes(context.client.type)
+        ? context.client.type
+        : 'unknown',
+      clientPlatform: ['web', 'win32', 'darwin', 'linux'].includes(
+        context.client.platform
+      )
+        ? context.client.platform
+        : 'unknown',
+      clientVersion:
+        typeof context.client.version === 'string' &&
+        (/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,32})?$/.test(
+          context.client.version
+        ) ||
+          /^ci-[0-9a-f]{40}$/.test(context.client.version))
+          ? context.client.version
+          : undefined,
     };
 
     logger.info(this.base, 'sync.connection.opened');
@@ -82,7 +118,12 @@ export class SyncLog {
 
     this.users.add(userId);
     logger.info(
-      { ...this.base, userId: safeId(userId), workspaceId: safeId(workspaceId), sharedRootCount },
+      {
+        ...this.base,
+        userId: safeId(userId),
+        workspaceId: safeId(workspaceId),
+        sharedRootCount,
+      },
       'sync.user.attached'
     );
   }
@@ -116,7 +157,20 @@ export class SyncLog {
   public failed(error: unknown, detail: DropDetail & { stage: string }) {
     if (this.failures++ >= MAX_REPORTED_FAILURES) return;
     logger.error(
-      { ...this.base, ...this.safeDetail(detail), stage: ['parse-message', 'handle-message', 'watch-workspace', 'scoped-document-fetch', 'event'].includes(detail.stage) ? detail.stage : 'unknown', errorType: safeErrorType(error) },
+      {
+        ...this.base,
+        ...this.safeDetail(detail),
+        stage: [
+          'parse-message',
+          'handle-message',
+          'watch-workspace',
+          'scoped-document-fetch',
+          'event',
+        ].includes(detail.stage)
+          ? detail.stage
+          : 'unknown',
+        errorType: safeErrorType(error),
+      },
       'sync.failed'
     );
   }

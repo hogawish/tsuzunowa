@@ -4,6 +4,7 @@ import { WebSocket } from 'ws';
 
 import {
   isChatScopedSync,
+  isOpenDocumentInput,
   Message,
   SynchronizerInput,
   SynchronizerInputMessage,
@@ -257,7 +258,7 @@ export class SocketConnection {
         const user = await this.getOrCreateUser(message.userId);
         if (traffic) traffic.workspaceId = user?.user.workspaceId;
         const input = user?.synchronizers.get(message.id)?.synchronizer.input;
-        if (user && input?.type === 'document.scoped.updates') {
+        if (user && input && isOpenDocumentInput(input)) {
           this.removePending(user, message.id);
         }
       } else if (
@@ -378,7 +379,7 @@ export class SocketConnection {
       user.user.workspaceId,
       synchronizer.input,
       async (event, windows) => {
-        if (synchronizer.input.type !== 'document.scoped.updates') {
+        if (!isOpenDocumentInput(synchronizer.input)) {
           await this.wakePending(user, pending, event);
         } else if (pending.fetching) {
           pending.wakeWindows = windows;
@@ -456,7 +457,7 @@ export class SocketConnection {
       waitingForEvent: false,
     };
     const input = synchronizer.input;
-    if (input.type === 'document.scoped.updates') {
+    if (isOpenDocumentInput(input)) {
       this.setPending(user, pending);
       await this.fetchScopedDocument(user, pending, undefined, traffic);
       return;
@@ -592,7 +593,7 @@ export class SocketConnection {
     synchronizer: BaseSynchronizer<SynchronizerInput>
   ) {
     const input = synchronizer.input;
-    if (input.type === 'document.scoped.updates') {
+    if (isOpenDocumentInput(input)) {
       return getDocumentSyncAccess(
         user.user.workspaceId,
         user.user.userId,
@@ -632,7 +633,7 @@ export class SocketConnection {
     if (
       (message.input.type === 'record.activity' ||
         message.input.type === 'record.results' ||
-        message.input.type === 'document.scoped.updates') &&
+        isOpenDocumentInput(message.input)) &&
       !isRevision(cursor)
     )
       return { reason: 'invalid-input' };
@@ -736,7 +737,7 @@ export class SocketConnection {
           cursor
         )
       );
-    } else if (message.input.type === 'document.scoped.updates') {
+    } else if (isOpenDocumentInput(message.input)) {
       if (
         typeof message.input.documentId !== 'string' ||
         !/^[A-Za-z0-9_-]{1,30}$/.test(message.input.documentId)
@@ -750,7 +751,10 @@ export class SocketConnection {
           cursor
         )
       );
-    } else if (message.input.type === 'document.updates') {
+    } else if (
+      message.input.type === 'document.updates' ||
+      message.input.type === 'document.updates.text'
+    ) {
       if (!user.rootIds.has(message.input.rootId))
         return { reason: 'root-not-shared' };
       return built(

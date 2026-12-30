@@ -15,6 +15,7 @@ import { NodeDuplicateService } from '@colanode/client/services/workspaces/node-
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
+  BODY_FORM,
   type Block,
   FileStatus,
   generateId,
@@ -82,7 +83,7 @@ const setup = async (role: NodeRole = 'editor') => {
   const bodies = new Map<string, { revision: string; state: string }>();
   const remoteFiles = new Map<string, Uint8Array | Error>();
   const bytes = new Map<string, Uint8Array>();
-  const server = { isAvailable: true };
+  const server = { isAvailable: true, takesBodies: true };
   // Whether this device has received every node of the space.
   const synced = { all: true };
 
@@ -454,7 +455,7 @@ it('keeps the two bodies apart when either is edited', async () => {
     richTextContentSchema,
     content({ ...line, content: text('Changed later') })
   )!;
-  await env.documents.updateDocument(page, edit);
+  await env.documents.updateDocument(page, edit, BODY_FORM);
   expect((await env.body(page))!.blocks[line.id]!.content![0]!.text).toBe(
     'Changed later'
   );
@@ -467,7 +468,8 @@ it('keeps the two bodies apart when either is edited', async () => {
   const copy = new YDoc(state!.data.data);
   await env.documents.updateDocument(
     nodeId,
-    copy.update(richTextContentSchema, { type: 'rich_text', blocks: {} })!
+    copy.update(richTextContentSchema, { type: 'rich_text', blocks: {} })!,
+    BODY_FORM
   );
   expect((await env.body(nodeId))!.blocks).toEqual({});
   expect(original.getObject<RichTextContent>().blocks[line.id]).toBeDefined();
@@ -1161,7 +1163,8 @@ it('adds edits that have not been sent yet to what the server holds', async () =
   const base = env.bodies.get(page)!.state;
   await env.documents.updateDocument(
     page,
-    edit(base, 'a2', 'Not sent yet').update
+    edit(base, 'a2', 'Not sent yet').update,
+    BODY_FORM
   );
   env.bodies.set(page, {
     revision: '4',

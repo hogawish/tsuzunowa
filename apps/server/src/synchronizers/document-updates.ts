@@ -1,12 +1,14 @@
 import { sql } from 'kysely';
 
 import {
+  isOpenDocumentInput,
+  readsBlockText,
   SynchronizerOutputMessage,
   SyncDocumentUpdatesInput,
   SyncOpenDocumentUpdatesInput,
   SyncDocumentUpdateData,
 } from '@colanode/core';
-import { encodeState, mergeUpdates } from '@colanode/crdt';
+import { encodeState, holdsBlockText, mergeUpdates } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { SelectDocumentUpdate } from '@colanode/server/data/schema';
 import { isInsideArchive } from '@colanode/server/lib/archive-filter';
@@ -30,9 +32,7 @@ export class DocumentUpdateSynchronizer<
   T extends SyncDocumentUpdatesInput | SyncOpenDocumentUpdatesInput,
 > extends BaseSynchronizer<T> {
   private get documentId() {
-    return this.input.type === 'document.scoped.updates'
-      ? this.input.documentId
-      : undefined;
+    return isOpenDocumentInput(this.input) ? this.input.documentId : undefined;
   }
 
   public async fetchData(
@@ -73,6 +73,7 @@ export class DocumentUpdateSynchronizer<
       this.input.rootId,
       documentId,
       this.cursor,
+      readsBlockText(this.input),
     ]);
     const windows = eventWindows ?? pendingDocumentWindows;
     const pending = windows.get(key);
@@ -126,10 +127,10 @@ export class DocumentUpdateSynchronizer<
         );
       }
       if (!documentId || this.cursor !== '0')
-        return await query.limit(100).execute();
+        return this.untilUnreadable(await query.limit(100).execute());
 
       // The initial CRDT state and its delta cursor share the same SQL snapshot.
-      const updates = await query.execute();
+      const updates = this.untilUnreadable(await query.execute());
       const latest = updates.at(-1);
       if (!latest || updates.length === 1) return updates;
       return [
@@ -162,6 +163,16 @@ export class DocumentUpdateSynchronizer<
     }
 
     return [];
+  }
+
+  /**
+   * An app that cannot read what comes next is not told that it has it: once it
+   * is a newer one it goes on from there.
+   */
+  private untilUnreadable(updates: SelectDocumentUpdate[]) {
+    if (readsBlockText(this.input)) return updates;
+    const end = updates.findIndex(({ data }) => holdsBlockText(data));
+    return end === -1 ? updates : updates.slice(0, end);
   }
 
   private async readItems(): Promise<SyncDocumentUpdateData[]> {

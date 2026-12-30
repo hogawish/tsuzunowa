@@ -391,9 +391,9 @@ export const getRelativeSelection = (
   }
 
   if (selection instanceof TextSelection) {
-    const { $from, $head } = selection;
+    const { $anchor, $head } = selection;
 
-    const anchor = findBlockFromPos($from);
+    const anchor = findBlockFromPos($anchor);
     const head = findBlockFromPos($head);
 
     if (anchor && head) {
@@ -446,11 +446,9 @@ export const restoreRelativeSelection = (
       return;
     }
 
-    const anchorTextSize = anchorNode.textContent?.length ?? 0;
-    const headTextSize = headNode.textContent?.length ?? 0;
-
-    const anchorOffset = Math.min(anchor.offset, anchorTextSize);
-    const headOffset = Math.min(head.offset, headTextSize);
+    // A line break or a mention takes up a place as well.
+    const anchorOffset = Math.min(anchor.offset, anchorNode.content.size);
+    const headOffset = Math.min(head.offset, headNode.content.size);
 
     const anchorAbsolutePos = anchorNodePos + 1 + anchorOffset;
     const headAbsolutePos = headNodePos + 1 + headOffset;

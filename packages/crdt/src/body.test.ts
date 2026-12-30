@@ -207,6 +207,17 @@ describe('a body', () => {
     expect(read(b)).toEqual(read(a));
   });
 
+  it('finds the place of the caret after others wrote and deleted', () => {
+    const state = fresh(body(block('a', 'hello world')));
+    const [a, b] = [new YDoc(state), new YDoc(state)];
+    const caret = a.trackPlace('a', 5)!;
+    const start = a.trackPlace('a', 0)!;
+    a.applyUpdate(b.update(schema, body(block('a', 'XX hello! world')))!);
+    expect([start(), caret()]).toEqual([0, 8]);
+    a.applyUpdate(b.update(schema, body(block('a', 'XX world')))!);
+    expect(caret()).toBe(3);
+  });
+
   // Yjs would otherwise change a received text here and tell nobody. This fails
   // when an update of Yjs renames what `YDoc` sets to prevent it.
   it('writes nothing of its own when it receives marks', () => {
