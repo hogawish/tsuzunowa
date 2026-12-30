@@ -5,7 +5,14 @@ import { isEqual } from 'lodash-es';
 import * as Y from 'yjs';
 import { z } from 'zod/v4';
 
-import { ZOD_TEXT_DESCRIPTION } from '@colanode/core';
+import {
+  ZOD_BLOCKS_DESCRIPTION,
+  ZOD_LEAVES_DESCRIPTION,
+  ZOD_TEXT_DESCRIPTION,
+} from '@colanode/core';
+
+import { isRemoved, prepareBlockText, readBody, removeBlock, writtenByOthers } from './blocks';
+import { writeLeaves } from './block-text';
 
 export const encodeState = (state: Uint8Array) => {
   return fromUint8Array(state);
@@ -27,7 +34,13 @@ export class YDoc {
 
   constructor(state?: Uint8Array | string | Uint8Array[] | string[]) {
     this.doc = new Y.Doc();
+    // Yjs tidies up the marks in a text after a change is received, and expects
+    // that to be sent on. Here it would only make this device differ.
+    this.doc.on('afterTransaction', (transaction) => {
+      transaction._needFormattingCleanup = false;
+    });
     this.undoManager = new Y.UndoManager(this.doc.getMap('object'), {
+      deleteFilter: (item) => !writtenByOthers(item, this.doc.clientID),
       trackedOrigins: new Set([ORIGIN]),
     });
 
@@ -71,11 +84,13 @@ export class YDoc {
     this.doc.on('update', onUpdateCallback);
 
     const objectMap = this.doc.getMap('object');
+    if (objectSchema.shape.blocks?.description === ZOD_BLOCKS_DESCRIPTION)
+      prepareBlockText(this.doc, objectMap, object as never);
     this.doc.transact(
       () => {
         this.applyObjectChanges(objectSchema, object, objectMap);
 
-        const parseResult = schema.safeParse(objectMap.toJSON());
+        const parseResult = schema.safeParse(this.getObject());
         if (!parseResult.success) {
           throw new Error('Invalid object', parseResult.error);
         }
@@ -89,16 +104,7 @@ export class YDoc {
       return null;
     }
 
-    if (updates.length > 1) {
-      throw new Error('Invalid number of updates');
-    }
-
-    const update = updates[0];
-    if (!update) {
-      throw new Error('No update found');
-    }
-
-    return update;
+    return updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates);
   }
 
   /** The next update is undone by itself, not together with the last one. */
@@ -164,8 +170,9 @@ export class YDoc {
 
   public getObject<T>(): T {
     const objectMap = this.doc.getMap('object');
-    const object = objectMap.toJSON() as T;
-    return object;
+    return (
+      objectMap.get('type') === 'rich_text' ? readBody(objectMap) : objectMap.toJSON()
+    ) as T;
   }
 
   public applyUpdate(update: Uint8Array | string) {
@@ -189,6 +196,16 @@ export class YDoc {
     yMap: Y.Map<any>
   ) {
     for (const [key, value] of Object.entries(attributes)) {
+      if (schema.shape[key] && this.extractType(schema.shape[key], value).description === ZOD_LEAVES_DESCRIPTION) {
+        const current = yMap.get(key);
+        if (current instanceof Y.Text) writeLeaves(current, (value as never) ?? []);
+        else if ((value as unknown[] | null)?.length && !(current instanceof Y.Array)) {
+          const text = new Y.Text();
+          yMap.set(key, text);
+          writeLeaves(text, value as never);
+        }
+        continue;
+      }
       if (value === null || value === undefined) {
         if (yMap.has(key)) {
           yMap.delete(key);
@@ -263,6 +280,11 @@ export class YDoc {
     );
 
     for (const key of deletedKeys) {
+      const current = yMap.get(key);
+      if (current instanceof Y.Text && key === 'content') {
+        writeLeaves(current, []);
+        continue;
+      }
       yMap.delete(key);
     }
   }
@@ -433,6 +455,11 @@ export class YDoc {
     );
 
     for (const key of deletedKeys) {
+      if (schemaField.description === ZOD_BLOCKS_DESCRIPTION) {
+        const block = yMap.get(key);
+        if (!isRemoved(block)) removeBlock(block);
+        continue;
+      }
       yMap.delete(key);
     }
   }

@@ -45,3 +45,8 @@ export const getBlockIndent = (
 export type SortDirection = 'asc' | 'desc';
 
 export const ZOD_TEXT_DESCRIPTION = 'text';
+
+/** Runs of a block's text, stored as one text that several people can write in. */
+export const ZOD_LEAVES_DESCRIPTION = 'leaves';
+/** Blocks by id. One that is removed stays for what others are writing in it. */
+export const ZOD_BLOCKS_DESCRIPTION = 'blocks';
