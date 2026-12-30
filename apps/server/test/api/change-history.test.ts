@@ -1,0 +1,839 @@
+import { sql } from 'kysely';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+
+import {
+  generateId,
+  getNodeModel,
+  IdType,
+  MutationStatus,
+  readFieldCell,
+  richTextContentSchema,
+  writeCell,
+  type Block,
+  type DatabaseAttributes,
+  type DocumentContent,
+  type FieldAttributes,
+  type FieldValue,
+  type HistoryBodyResponse,
+  type HistoryEntry,
+  type HistoryResponse,
+  type NodeAttributes,
+  type RecordAttributes,
+} from '@colanode/core';
+import { encodeState, YDoc } from '@colanode/crdt';
+import { database } from '@colanode/server/data/database';
+import { initRedis, redis } from '@colanode/server/data/redis';
+import { documentUpdatesMergeHandler } from '@colanode/server/jobs/document-updates-merge';
+import { nodeUpdatesMergeHandler } from '@colanode/server/jobs/node-updates-merge';
+import { config } from '@colanode/server/lib/config';
+import { setCounter } from '@colanode/server/lib/counters';
+import { expireDocumentHistory } from '@colanode/server/lib/document-history-retention';
+import { createDocument } from '@colanode/server/lib/documents';
+import {
+  runFieldChange,
+  type FieldChangeJob,
+} from '@colanode/server/lib/field-changes';
+import { renewHistory } from '@colanode/server/lib/node-history';
+import { createNode } from '@colanode/server/lib/nodes';
+import { jobService } from '@colanode/server/services/job-service';
+
+import { buildTestApp } from '../helpers/app';
+import {
+  buildAuthHeader,
+  createAccount,
+  createDevice,
+  createUser,
+  createWorkspace,
+} from '../helpers/seed';
+
+const app = buildTestApp();
+const jobs: FieldChangeJob[] = [];
+beforeAll(async () => {
+  if (!redis.isOpen) await initRedis();
+  vi.spyOn(jobService, 'addJob').mockImplementation(async (job) => {
+    if (job.type === 'field.change') jobs.push(job);
+  });
+  await app.ready();
+});
+afterAll(() => app.close());
+
+const minute = 60_000;
+const day = 24 * 60 * minute;
+const text = (value: string): FieldValue => ({ type: 'text', value });
+const field = (
+  type: string,
+  name: string,
+  more: object = {}
+): FieldAttributes =>
+  ({
+    id: generateId(IdType.Field),
+    type,
+    name,
+    index: 'a0',
+    ...more,
+  }) as FieldAttributes;
+
+const setUp = async (fields: FieldAttributes[] = []) => {
+  const accounts = [];
+  for (let at = 0; at < 3; at += 1) accounts.push(await createAccount());
+  const workspace = await createWorkspace({ createdBy: accounts[0]!.id });
+  const people = [];
+  for (const [at, account] of accounts.entries()) {
+    const user = await createUser({
+      account,
+      role: at ? 'collaborator' : 'owner',
+      workspaceId: workspace.id,
+    });
+    const { token } = await createDevice({ accountId: account.id });
+    people.push({ id: user.id, token });
+  }
+  const [owner, editor, viewer] = people as [Person, Person, Person];
+  const spaceId = generateId(IdType.Space);
+  const add = async (type: IdType, attributes: NodeAttributes) => {
+    const nodeId = type === IdType.Space ? spaceId : generateId(type);
+    const created = await createNode({
+      nodeId,
+      rootId: spaceId,
+      userId: owner.id,
+      workspaceId: workspace.id,
+      attributes,
+    });
+    expect(created).toBe(true);
+    // Made before anything the tests do to it.
+    await sql`update node_updates set created_at = now() - interval '29 days'
+      where node_id = ${nodeId}`.execute(database);
+    return nodeId;
+  };
+  const space = {
+    type: 'space',
+    name: 'Studio',
+    visibility: 'private',
+    collaborators: {
+      [owner.id]: 'admin',
+      [editor.id]: 'editor',
+      [viewer.id]: 'viewer',
+    },
+  } as const;
+  await add(IdType.Space, space);
+  const databaseId = await add(IdType.Database, {
+    type: 'database',
+    name: 'Shots',
+    parentId: spaceId,
+    fields: Object.fromEntries(fields.map((one) => [one.id, one])),
+  });
+  const recordId = await add(IdType.Record, {
+    type: 'record',
+    name: 'cut_010',
+    parentId: databaseId,
+    databaseId,
+    fields: {},
+  });
+
+  const url = `/client/v1/workspaces/${workspace.id}`;
+  const request = (person: Person, path: string, payload?: object) =>
+    app.inject({
+      method: payload ? 'POST' : 'GET',
+      url: `${url}/${path}`,
+      headers: buildAuthHeader(person.token),
+      payload,
+    });
+  const list = async (person = editor, nodeId = recordId, before?: string) => {
+    const response = await request(
+      person,
+      `change-history/${nodeId}${before ? `?before=${before}` : ''}`
+    );
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<HistoryResponse>();
+  };
+
+  const readDoc = async (
+    table: 'node_updates' | 'document_updates',
+    id: string
+  ) => {
+    const rows =
+      table === 'node_updates'
+        ? await database
+            .selectFrom('node_updates')
+            .select('data')
+            .where('node_id', '=', id)
+            .execute()
+        : await database
+            .selectFrom('document_updates')
+            .select('data')
+            .where('document_id', '=', id)
+            .execute();
+    return new YDoc(rows.map(({ data }) => data));
+  };
+  const send = async (person: Person, mutation: object) => {
+    const response = await request(person, 'mutations', {
+      mutations: [mutation],
+    });
+    return response.json<{ results: { status: number }[] }>().results[0]!
+      .status;
+  };
+  /** An edit made `ago` on a device. The answer sends it. */
+  const prepare = async <T extends NodeAttributes>(
+    person: Person,
+    ago: number,
+    change: (attributes: T) => void,
+    nodeId = recordId
+  ) => {
+    const doc = await readDoc('node_updates', nodeId);
+    const attributes = doc.getObject<T>();
+    change(attributes);
+    const data = doc.update(
+      getNodeModel(attributes.type).attributesSchema,
+      attributes
+    )!;
+    const createdAt = new Date(Date.now() - ago).toISOString();
+    return async () =>
+      expect(
+        await send(person, {
+          id: generateId(IdType.Mutation),
+          createdAt,
+          type: 'node.update',
+          data: {
+            nodeId,
+            updateId: generateId(IdType.Update),
+            createdAt,
+            data: encodeState(data),
+          },
+        })
+      ).toBe(MutationStatus.OK);
+  };
+  const edit = async <T extends NodeAttributes = RecordAttributes>(
+    person: Person,
+    ago: number,
+    change: (attributes: T) => void,
+    nodeId?: string
+  ) => (await prepare<T>(person, ago, change, nodeId))();
+  const set = (
+    person: Person,
+    ago: number,
+    { id }: FieldAttributes,
+    value: FieldValue | null
+  ) =>
+    edit(person, ago, ({ fields }) => {
+      if (value) fields[id] = value;
+      else delete fields[id];
+    });
+
+  /** Writes the body on a device. The answer sends it. */
+  const prepareBody = async (
+    person: Person,
+    change: (blocks: Record<string, Block>) => void,
+    nodeId = recordId
+  ) => {
+    const doc = await readDoc('document_updates', nodeId);
+    const content = doc.getObject<DocumentContent>();
+    change(content.blocks);
+    const data = doc.update(richTextContentSchema, content)!;
+    const createdAt = new Date().toISOString();
+    return async () =>
+      expect(
+        await send(person, {
+          id: generateId(IdType.Mutation),
+          createdAt,
+          type: 'document.update',
+          data: {
+            documentId: nodeId,
+            updateId: generateId(IdType.Update),
+            createdAt,
+            data: encodeState(data),
+          },
+        })
+      ).toBe(MutationStatus.OK);
+  };
+  const write = async (
+    person: Person,
+    change: (blocks: Record<string, Block>) => void,
+    nodeId?: string
+  ) => (await prepareBody(person, change, nodeId))();
+  const createBody = async (nodeId = recordId) => {
+    await createDocument({
+      nodeId,
+      userId: owner.id,
+      workspaceId: workspace.id,
+      content: {
+        type: 'rich_text',
+        blocks: {
+          one: line('one', nodeId, 'a0', 'first'),
+          two: line('two', nodeId, 'a1', 'second'),
+        },
+      },
+    });
+  };
+  /** Lets the time pass that a copy of the body is kept for. */
+  const passTime = (ago = 10 * minute) =>
+    sql`update document_history
+      set captured_at = captured_at - ${ago} * interval '1 ms'
+      where document_id = ${recordId}`.execute(database);
+  const body = async (nodeId = recordId) => {
+    const { content } = await database
+      .selectFrom('documents')
+      .select('content')
+      .where('id', '=', nodeId)
+      .executeTakeFirstOrThrow();
+    // Devices build the same from the updates.
+    const doc = await readDoc('document_updates', nodeId);
+    expect(doc.getObject()).toEqual(content);
+    return Object.values(content.blocks)
+      .sort((a, b) => (a.index < b.index ? -1 : 1))
+      .map(({ content }) => content?.map((leaf) => leaf.text).join('') ?? '');
+  };
+  const bodies = async (nodeId?: string) =>
+    (await list(editor, nodeId)).entries.filter(
+      (entry): entry is Extract<HistoryEntry, { kind: 'body' }> =>
+        entry.kind === 'body'
+    );
+  const restoreBody = (
+    entry: Extract<HistoryEntry, { kind: 'body' }>,
+    person = editor,
+    nodeId = recordId
+  ) => request(person, `change-history/${nodeId}/body/restore`, entry.range);
+
+  const setSpace = (role: 'editor' | 'viewer' | null) => {
+    const collaborators: Record<string, string> = { [owner.id]: 'admin' };
+    if (role) collaborators[editor.id] = role;
+    return database
+      .updateTable('nodes')
+      .set({ attributes: JSON.stringify({ ...space, collaborators }) })
+      .where('id', '=', spaceId)
+      .execute();
+  };
+  return {
+    owner,
+    editor,
+    viewer,
+    spaceId,
+    databaseId,
+    recordId,
+    add,
+    request,
+    list,
+    prepare,
+    edit,
+    set,
+    prepareBody,
+    write,
+    createBody,
+    passTime,
+    body,
+    bodies,
+    restoreBody,
+    setSpace,
+    readDoc,
+  };
+};
+type Person = { id: string; token: string };
+
+const line = (id: string, parentId: string, index: string, value: string) => ({
+  id,
+  type: 'paragraph',
+  parentId,
+  index,
+  content: [{ type: 'text', text: value }],
+});
+
+/** The changes without what is different in every run. */
+const shorten = (entries: HistoryEntry[]) =>
+  entries.map((entry) => {
+    if (entry.kind === 'body') return ['body', entry.changes, entry.userIds];
+    const plain = (value: typeof entry.before) =>
+      typeof value === 'string'
+        ? value
+        : (Object.values(value)[0]?.value ?? null);
+    return [
+      entry.kind,
+      plain(entry.before),
+      plain(entry.after),
+      entry.userIds[0],
+    ];
+  });
+
+it('lists who changed which value and when, the newest first', async () => {
+  const note = field('text', 'Note');
+  const status = field('select', 'Status');
+  const t = await setUp([note, status]);
+  await t.set(t.editor, 60 * minute, note, text('sky'));
+  await t.set(t.owner, 50 * minute, status, { type: 'string', value: 'open' });
+  await t.set(t.owner, 40 * minute, note, null);
+  const at = Date.now() - 30 * minute;
+  await t.edit(t.editor, 30 * minute, (record) => {
+    record.name = 'cut_010_v2';
+  });
+
+  const { entries, nextCursor } = await t.list();
+  expect(shorten(entries)).toEqual([
+    ['name', 'cut_010', 'cut_010_v2', t.editor.id],
+    ['field', 'sky', null, t.owner.id],
+    ['field', null, 'open', t.owner.id],
+    ['field', null, 'sky', t.editor.id],
+  ]);
+  expect(Math.abs(Date.parse(entries[0]!.at) - at)).toBeLessThan(5_000);
+  expect(nextCursor).toBeNull();
+});
+
+it('shows what one person wrote in one go as one change', async () => {
+  const note = field('text', 'Note');
+  const t = await setUp([note]);
+  await t.set(t.editor, 40 * minute, note, text('a'));
+  await t.set(t.editor, 39 * minute, note, text('a bl'));
+  await t.set(t.editor, 38 * minute, note, text('a blue sky'));
+  await t.set(t.owner, 37 * minute, note, text('a red sky'));
+  await t.set(t.editor, 36 * minute, note, text('a red sea'));
+  await t.set(t.editor, 20 * minute, note, text('the sea'));
+  // Going back right after is not hidden, and neither is what it undid.
+  await t.set(t.editor, 19 * minute, note, text('a red sea'));
+  expect(shorten((await t.list()).entries)).toEqual([
+    ['field', 'the sea', 'a red sea', t.editor.id],
+    ['field', 'a red sea', 'the sea', t.editor.id],
+    ['field', 'a red sky', 'a red sea', t.editor.id],
+    ['field', 'a blue sky', 'a red sky', t.owner.id],
+    ['field', null, 'a blue sky', t.editor.id],
+  ]);
+});
+
+it('says what an edit did when two were made at once or one offline', async () => {
+  const take = field('number', 'Take');
+  const note = field('text', 'Note');
+  const t = await setUp([take, note]);
+  await t.set(t.owner, 300 * minute, take, { type: 'number', value: 1 });
+  const offline = await t.prepare<RecordAttributes>(
+    t.editor,
+    200 * minute,
+    ({ fields }) => {
+      fields[note.id] = text('from the train');
+    }
+  );
+  const one = await t.prepare<RecordAttributes>(
+    t.owner,
+    100 * minute,
+    ({ fields }) => {
+      fields[take.id] = { type: 'number', value: 2 };
+    }
+  );
+  const other = await t.prepare<RecordAttributes>(
+    t.editor,
+    99 * minute,
+    ({ fields }) => {
+      fields[take.id] = { type: 'number', value: 3 };
+    }
+  );
+  await one();
+  await other();
+  await offline();
+
+  const { entries } = await t.list();
+  const doc = await t.readDoc('node_updates', t.recordId);
+  const { fields } = doc.getObject<RecordAttributes>();
+  const takes = entries.filter(
+    (entry) => entry.kind === 'field' && entry.fieldId === take.id
+  );
+  // The value there is now is the one the newest change ends with.
+  expect(takes[0]).toMatchObject({ after: { [take.id]: fields[take.id] } });
+  // An edit from offline stands at the time it was made.
+  expect(shorten(entries).at(-2)).toEqual([
+    'field',
+    null,
+    'from the train',
+    t.editor.id,
+  ]);
+});
+
+it('goes on after the first fifty', async () => {
+  const take = field('number', 'Take');
+  const t = await setUp([take]);
+  for (let value = 1; value <= 53; value += 1)
+    await t.set(t.editor, (60 - value) * 10 * minute, take, {
+      type: 'number',
+      value,
+    });
+  const first = await t.list();
+  expect(first.entries).toHaveLength(50);
+  // Something new in the meantime does not shift the rest.
+  await t.set(t.owner, 0, take, null);
+  const rest = await t.list(t.editor, t.recordId, first.nextCursor!);
+  expect(shorten(rest.entries).map((entry) => entry[2])).toEqual([3, 2, 1]);
+  expect(rest.nextCursor).toBeNull();
+});
+
+it('shows nothing to people who cannot edit, or not any more', async () => {
+  const note = field('text', 'Note');
+  const t = await setUp([note]);
+  await t.set(t.editor, 5 * minute, note, text('sky'));
+  await t.createBody();
+  await t.write(t.editor, (blocks) => {
+    blocks.one!.content = [{ type: 'text', text: 'changed' }];
+  });
+  const [entry] = await t.bodies();
+  const { from, to } = entry!.range;
+  const refused = async (person: Person) => {
+    for (const response of [
+      await t.request(person, `change-history/${t.recordId}`),
+      await t.request(
+        person,
+        `change-history/${t.recordId}/body?from=${from}&to=${to}`
+      ),
+      await t.restoreBody(entry!, person),
+    ]) {
+      // 403 is for somebody outside of the workspace.
+      expect([403, 404]).toContain(response.statusCode);
+      expect(response.body).not.toContain('sky');
+      expect(response.body).not.toContain('first');
+    }
+  };
+  await refused(t.viewer);
+  const stranger = await setUp();
+  await refused(stranger.owner);
+
+  await t.setSpace('viewer');
+  await refused(t.editor);
+  await t.setSpace(null);
+  await refused(t.editor);
+  expect(await t.body()).toEqual(['changed', 'second']);
+
+  await t.setSpace('editor');
+  const response = await t.request(t.editor, `change-history/${t.recordId}`);
+  expect(response.statusCode).toBe(200);
+  expect(response.headers['cache-control']).toBe('private, no-store');
+});
+
+it('keeps the changes from before the type of a column was changed', async () => {
+  const price = field('text', 'Price');
+  const note = field('text', 'Note');
+  const t = await setUp([price, note]);
+  await t.set(t.editor, 90 * minute, price, text('1,300'));
+  await t.set(t.owner, 80 * minute, price, text('about 90'));
+  await t.set(t.editor, 70 * minute, price, text('1,500'));
+  await t.set(t.owner, 60 * minute, note, text('checked'));
+
+  const started = await t.request(t.owner, 'field-changes/start', {
+    databaseId: t.databaseId,
+    fieldId: price.id,
+    type: 'number',
+  });
+  expect(started.statusCode, started.body).toBe(200);
+  for (let job = jobs.shift(); job; job = jobs.shift())
+    await runFieldChange(job);
+
+  const { entries } = await t.list();
+  // The change of type itself is not in the list.
+  expect(shorten(entries)).toEqual([
+    ['field', null, 'checked', t.owner.id],
+    ['field', 'about 90', 1500, t.editor.id],
+    ['field', 1300, 'about 90', t.owner.id],
+    ['field', null, 1300, t.editor.id],
+  ]);
+
+  const { fields } = (
+    await t.readDoc('node_updates', t.databaseId)
+  ).getObject<DatabaseAttributes>();
+  const now = Object.values(fields).find(({ name }) => name === 'Price')!;
+  const read = async () =>
+    readFieldCell(
+      (
+        await t.readDoc('node_updates', t.recordId)
+      ).getObject<RecordAttributes>().fields,
+      now
+    );
+  const restore = (entry: HistoryEntry) =>
+    t.edit(t.editor, 0, (record) => {
+      if (entry.kind === 'field') writeCell(record.fields, now, entry.before);
+    });
+  await restore(entries[1]!);
+  expect(await read()).toMatchObject({ original: 'about 90' });
+  await restore(entries[2]!);
+  expect(await read()).toMatchObject({ text: '1300', original: null });
+  await restore(entries[3]!);
+  expect(await read()).toMatchObject({ text: null, original: null });
+  expect(shorten((await t.list()).entries).slice(0, 3)).toEqual([
+    ['field', 1300, null, t.editor.id],
+    ['field', 'about 90', 1300, t.editor.id],
+    ['field', 1500, 'about 90', t.editor.id],
+  ]);
+});
+
+it('gives back the values of rows and people as they were', async () => {
+  const cast = field('relation', 'Cast', { databaseId: 'other' });
+  const artist = field('collaborator', 'Artist');
+  const t = await setUp([cast, artist]);
+  const ids = (...value: string[]): FieldValue => ({
+    type: 'string_array',
+    value,
+  });
+  await t.set(t.owner, 90 * minute, cast, ids('hero', 'rival'));
+  await t.set(t.owner, 80 * minute, artist, ids(t.editor.id));
+  await t.set(t.editor, 70 * minute, cast, ids('rival'));
+  await t.set(t.editor, 60 * minute, artist, null);
+  const { entries } = await t.list();
+  expect(shorten(entries).map((entry) => entry[1])).toEqual([
+    [t.editor.id],
+    ['hero', 'rival'],
+    null,
+    null,
+  ]);
+  await t.edit(t.owner, 0, (record) => {
+    for (const entry of entries.slice(0, 2))
+      if (entry.kind === 'field')
+        writeCell(
+          record.fields,
+          entry.fieldId === cast.id ? cast : artist,
+          entry.before
+        );
+  });
+  const doc = await t.readDoc('node_updates', t.recordId);
+  expect(doc.getObject<RecordAttributes>().fields).toEqual({
+    [cast.id]: ids('hero', 'rival'),
+    [artist.id]: ids(t.editor.id),
+  });
+});
+
+it('leaves out what is older than 30 days and columns that are gone', async () => {
+  const note = field('text', 'Note');
+  const gone = field('text', 'Gone');
+  const t = await setUp([note]);
+  await t.set(t.editor, 5 * minute, note, text('old'));
+  await sql`update node_updates set created_at = now() - interval '31 days'
+    where node_id = ${t.recordId}`.execute(database);
+  await t.set(t.editor, 4 * minute, gone, text('gone'));
+  await t.set(t.editor, 3 * minute, note, text('new'));
+  expect(shorten((await t.list()).entries)).toEqual([
+    ['field', 'old', 'new', t.editor.id],
+  ]);
+});
+
+it('puts back only the paragraphs one change was about', async () => {
+  const t = await setUp();
+  await t.createBody();
+  await t.write(t.editor, (blocks) => {
+    blocks.one!.content = [
+      { type: 'text', text: 'rewritten', marks: [{ type: 'bold' }] },
+    ];
+    delete blocks.two;
+    blocks.new = line('new', t.recordId, 'a2', 'added');
+  });
+  await t.passTime();
+  await t.write(t.owner, (blocks) => {
+    blocks.later = line('later', t.recordId, 'a3', 'by somebody else');
+  });
+
+  const [newest, entry] = await t.bodies();
+  expect(shorten([newest!, entry!])).toEqual([
+    ['body', 1, [t.owner.id]],
+    ['body', 3, [t.editor.id]],
+  ]);
+  const { from, to } = entry!.range;
+  const details = await t.request(
+    t.editor,
+    `change-history/${t.recordId}/body?from=${from}&to=${to}`
+  );
+  expect(details.json<HistoryBodyResponse>().changes).toEqual([
+    {
+      id: 'one',
+      kind: 'changed',
+      before: { type: 'paragraph', text: 'first' },
+      after: { type: 'paragraph', text: 'rewritten' },
+    },
+    {
+      id: 'new',
+      kind: 'added',
+      before: null,
+      after: { type: 'paragraph', text: 'added' },
+    },
+    {
+      id: 'two',
+      kind: 'removed',
+      before: { type: 'paragraph', text: 'second' },
+      after: null,
+    },
+  ]);
+
+  expect((await t.restoreBody(entry!)).statusCode).toBe(200);
+  expect(await t.body()).toEqual(['first', 'second', 'by somebody else']);
+
+  // Less than five minutes later there is a way back all the same.
+  const [undo] = await t.bodies();
+  expect(shorten([undo!])).toEqual([['body', 3, [t.editor.id]]]);
+  expect((await t.restoreBody(undo!)).statusCode).toBe(200);
+  expect(await t.body()).toEqual(['rewritten', 'added', 'by somebody else']);
+});
+
+it('keeps what others write while a body is restored', async () => {
+  const t = await setUp();
+  await t.createBody();
+  await t.write(t.editor, (blocks) => {
+    blocks.one!.content = [{ type: 'text', text: 'rewritten' }];
+  });
+  const [entry] = await t.bodies();
+  // Written after the list was read, less than five minutes after the change.
+  await t.write(t.owner, (blocks) => {
+    blocks.three = line('three', t.recordId, 'a2', 'since the list');
+  });
+  // On a device that does not know of the restore, and at the same moment.
+  const offline = await t.prepareBody(t.owner, (blocks) => {
+    blocks.four = line('four', t.recordId, 'a3', 'offline');
+  });
+  const during = await Promise.all(
+    [0, 1, 2, 3].map((at) =>
+      t.prepareBody(t.owner, (blocks) => {
+        blocks[`at${at}`] = line(`at${at}`, t.recordId, `a${5 + at}`, `${at}`);
+      })
+    )
+  );
+  const [restored] = await Promise.all([
+    t.restoreBody(entry!),
+    ...during.map((send) => send()),
+  ]);
+  expect(restored!.statusCode, restored!.body).toBe(200);
+  await offline();
+  expect(await t.body()).toEqual([
+    'first',
+    'second',
+    'since the list',
+    'offline',
+    ...['0', '1', '2', '3'],
+  ]);
+});
+
+it('does not write into a locked page', async () => {
+  const t = await setUp();
+  const pageId = await t.add(IdType.Page, {
+    type: 'page',
+    name: 'Rules',
+    parentId: t.spaceId,
+  });
+  await t.createBody(pageId);
+  await t.write(
+    t.editor,
+    (blocks) => {
+      delete blocks.two;
+    },
+    pageId
+  );
+  await t.edit<NodeAttributes>(
+    t.editor,
+    0,
+    (page) => {
+      if (page.type === 'page') page.locked = true;
+    },
+    pageId
+  );
+  const [entry] = await t.bodies(pageId);
+  const response = await t.restoreBody(entry!, t.editor, pageId);
+  expect(response.statusCode).toBe(409);
+  expect(await t.body(pageId)).toEqual(['first']);
+});
+
+it('stays the same when updates are merged or numbered again', async () => {
+  const note = field('text', 'Note');
+  const t = await setUp([note]);
+  await t.set(t.owner, 9 * minute, note, text('a'));
+  await t.set(t.owner, 8 * minute, note, text('ab'));
+  await t.createBody();
+  await sql`update node_updates set created_at = created_at - interval '40 days'
+    where node_id = ${t.recordId}`.execute(database);
+  await sql`update document_updates
+    set created_at = created_at - interval '40 days'
+    where document_id = ${t.recordId}`.execute(database);
+  await t.set(t.editor, 5 * 60 * minute, note, text('abc'));
+  await t.set(t.owner, 270 * minute, note, text('abcd'));
+  await t.write(t.editor, (blocks) => {
+    delete blocks.two;
+  });
+  await t.passTime();
+  await t.write(t.owner, (blocks) => {
+    delete blocks.one;
+  });
+  const count = async () => {
+    const { rows } = await sql<{ count: string }>`
+      select count(*) from node_updates where node_id = ${t.recordId}
+    `.execute(database);
+    return Number(rows[0]!.count);
+  };
+  const expected = [
+    ['body', 1, [t.owner.id]],
+    ['body', 1, [t.editor.id]],
+    ['field', 'abc', 'abcd', t.owner.id],
+    ['field', 'ab', 'abc', t.editor.id],
+  ];
+  expect(shorten((await t.list()).entries)).toEqual(expected);
+
+  const merge = {
+    enabled: true,
+    cron: '',
+    batchSize: 500,
+    mergeWindow: 3600,
+    cutoffWindow: 7200,
+  } as const;
+  const { nodeUpdatesMerge, documentUpdatesMerge } = config.jobs;
+  Object.assign(config.jobs, {
+    nodeUpdatesMerge: merge,
+    documentUpdatesMerge: merge,
+  });
+  try {
+    // The rows of the other tests are too new to be merged.
+    for (const [table, owner, cursor] of [
+      ['node_updates', 'node_id', 'node.updates.merge.cursor'],
+      ['document_updates', 'document_id', 'document.updates.merge.cursor'],
+    ] as const) {
+      const { rows } = await sql<{ first: string }>`
+        select min(revision) as first from ${sql.table(table)}
+        where ${sql.ref(owner)} = ${t.recordId}`.execute(database);
+      await setCounter(database, cursor, BigInt(rows[0]!.first) - 1n);
+    }
+    const all = await count();
+    await nodeUpdatesMergeHandler({ type: 'node.updates.merge' });
+    await documentUpdatesMergeHandler({ type: 'document.updates.merge' });
+    // Those of 40 days ago are one now, and the others are left.
+    expect(await count()).toBeLessThan(all);
+    expect(shorten((await t.list()).entries)).toEqual(expected);
+
+    // Once they are old enough, the job comes back to those it left.
+    await sql`update node_updates set created_at = created_at - interval '40 days'
+      where node_id = ${t.recordId}`.execute(database);
+    const left = await count();
+    await nodeUpdatesMergeHandler({ type: 'node.updates.merge' });
+    expect(await count()).toBeLessThan(left);
+  } finally {
+    Object.assign(config.jobs, { nodeUpdatesMerge, documentUpdatesMerge });
+  }
+
+  // A move to another Space and the way out of the archive do this.
+  await database
+    .transaction()
+    .execute((trx) => renewHistory(trx, [t.recordId], t.spaceId));
+  const moved = await t.bodies();
+  expect(shorten(moved)).toEqual(expected.slice(0, 2));
+  expect((await t.restoreBody(moved[1]!)).statusCode).toBe(200);
+  expect(await t.body()).toEqual(['second']);
+});
+
+it('forgets copies of a body after 30 days', async () => {
+  const t = await setUp();
+  await t.createBody();
+  await t.write(t.editor, (blocks) => {
+    delete blocks.two;
+  });
+  await t.passTime(29 * day);
+  await t.write(t.editor, (blocks) => {
+    delete blocks.one;
+  });
+  const [recent, older] = await t.bodies();
+  expect(older).toBeDefined();
+  await t.passTime(2 * day);
+  expect(await t.bodies()).toEqual([
+    expect.objectContaining({ range: recent!.range }),
+  ]);
+  expect((await t.restoreBody(older!)).statusCode).toBe(200);
+
+  await expireDocumentHistory();
+  const stored = await database
+    .selectFrom('document_history')
+    .select('revision')
+    .where('document_id', '=', t.recordId)
+    .execute();
+  expect(stored.map(({ revision }) => revision)).not.toContain(
+    older!.range.from
+  );
+});
