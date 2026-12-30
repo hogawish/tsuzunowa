@@ -55,6 +55,7 @@ export * from './types/static-site';
 export * from './types/page-share-scope';
 export * from './types/access-monitor';
 export * from './types/ip-restriction';
+export * from './types/server-operators';
 export * from './types/space-admins';
 export * from './types/notion-migration';
 export * from './types/notion-page-transfer';
@@ -80,7 +81,7 @@ export * from './lib/formula-changes';
 
 export * from './registry/nodes/database-canvas';
 export * from './registry/content-review';
-export * from './registry/document-history';
+export * from './registry/change-history';
 export * from './types/server-storage';
 export * from './types/server-usage';
 export * from './lib/record-sorting';

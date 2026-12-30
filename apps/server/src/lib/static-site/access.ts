@@ -7,6 +7,11 @@ import {
 import { database } from '@colanode/server/data/database';
 import type { AgentScopes } from '@colanode/server/lib/agent-keys';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
+import {
+  canDownloadFile,
+  type FileReader,
+  readSpaceDownloads,
+} from '@colanode/server/lib/file-downloads';
 import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import { mapNode } from '@colanode/server/lib/nodes';
 import { canReadExportTree } from '@colanode/server/lib/page-export';
@@ -25,6 +30,21 @@ export type SiteReader = {
   seesPeople: boolean;
 };
 
+/** What a space allows is looked up once for each export and each fetch. */
+const takesFiles = (reader: FileReader): SiteReader['canTakeFile'] => {
+  const limits = new Map<string, ReturnType<typeof readSpaceDownloads>>();
+  const readLimit = (spaceId: string) => {
+    const limit = limits.get(spaceId) ?? readSpaceDownloads(spaceId);
+    limits.set(spaceId, limit);
+    return limit;
+  };
+  return ({ tree, createdBy }) =>
+    canDownloadFile(
+      { tree, upload: { created_by: createdBy }, reader },
+      readLimit
+    );
+};
+
 /** A signed-in person: whatever is open to them, page by page. */
 export const readAsPerson = async (
   workspaceId: string,
@@ -35,7 +55,7 @@ export const readAsPerson = async (
     canRead: async (tree) =>
       extractNodeRole(tree, userId, groupRoles) !== null ||
       (await canReadExportTree(tree, userId)),
-    canTakeFile: async () => true,
+    canTakeFile: takesFiles({ id: userId, groupRoles }),
     seesPeople: true,
   };
 };
@@ -57,7 +77,7 @@ export const readAsAgent = (
       return role !== null && hasNodeRole(role, 'viewer');
     });
   },
-  canTakeFile: async () => true,
+  canTakeFile: takesFiles(user),
   seesPeople: true,
 });
 

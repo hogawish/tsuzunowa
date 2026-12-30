@@ -873,6 +873,18 @@ describe('an import that does not go through', () => {
     );
   });
 
+  it('leaves out attachments that may not be downloaded, even all of them', async () => {
+    const { source, root } = buildSource();
+    for (const id of source.bytes.keys()) source.refused.add(id);
+    const { bytes, notes } = await source.export(root);
+    expect(notes).toContainEqual(
+      expect.objectContaining({ code: 'file-unavailable', detail: 'photo.png' })
+    );
+    // Older versions can still bring the file back.
+    const { result } = await importInto(emptyWorkspace(), bytes);
+    expect(result.rootId).toBeTruthy();
+  });
+
   it('refuses to export more than one file holds', async () => {
     const { source, root } = buildSource();
     source.connect();

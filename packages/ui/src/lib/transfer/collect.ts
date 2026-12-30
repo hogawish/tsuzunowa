@@ -13,6 +13,7 @@ import {
   type PageExportSnapshot,
   type RichTextContent,
 } from '@colanode/core';
+import { DownloadRefusedError } from '@colanode/ui/lib/download-refused';
 import { RequestLimitError } from '@colanode/ui/lib/request-limit';
 import { sortSpaceChildren } from '@colanode/ui/lib/spaces';
 
@@ -496,11 +497,12 @@ export const writeTransfer = async (
   let done = 0;
   const files: TransferManifest['files'] = [];
   let reason: unknown;
+  let refused = false;
   for (const file of manifest.files) {
     signal?.throwIfAborted();
     try {
       const blob = await options.readFile(file.id, signal).catch((cause) => {
-        if (isOver(cause)) throw cause;
+        if (isOver(cause) || cause instanceof DownloadRefusedError) throw cause;
         return options.readFile(file.id, signal);
       });
       const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -510,7 +512,9 @@ export const writeTransfer = async (
     } catch (cause) {
       if (failure || isOver(cause)) throw cause;
       // One attachment that is gone should not hold back everything else.
-      reason = cause;
+      // Neither should one that may not be downloaded, however many there are.
+      if (cause instanceof DownloadRefusedError) refused = true;
+      else reason = cause;
       manifest.outside.push({ id: file.id, name: file.name, kind: 'file' });
       manifest.notes.push({
         code: 'file-unavailable',
@@ -520,7 +524,7 @@ export const writeTransfer = async (
     }
     options.onProgress?.(++done, total);
   }
-  if (files.length === 0 && manifest.files.length > 0) throw reason;
+  if (files.length === 0 && manifest.files.length > 0 && !refused) throw reason;
   manifest.files = files;
 
   const icons: TransferManifest['icons'] = [];

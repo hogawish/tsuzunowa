@@ -124,6 +124,7 @@ const GalleryCoverImage = ({
       const request = await window.colanode.executeQuery({
         type: 'file.download.request.get',
         id: file.id,
+        purpose: 'view',
         userId,
       });
       if (!request) return;
@@ -164,6 +165,8 @@ const GalleryCoverImage = ({
         <img
           src={url}
           alt=""
+          data-export-file-id={file.id}
+          data-export-image-name={file.name}
           loading="lazy"
           onError={() => {
             URL.revokeObjectURL(url);

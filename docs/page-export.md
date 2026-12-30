@@ -33,6 +33,16 @@ when storage omits the image response Content-Type; untyped non-image responses
 are rejected. Unsupported containers holding images report an error rather than
 silently dropping their contents.
 
+## Attachments that may not be downloaded
+
+A space can limit who may download its attachments. Whoever may not download them
+can still export the page. The attachments are left out, images included, a line
+with the name stands in their place, and the export window lists the names. A
+Tsuzunowa file leaves them out in the same way. Copying directly to Notion
+also leaves them out and says which.
+
+This does not prevent copying. What is shown on the screen can be kept from there.
+
 ## Notion ZIP
 
 Choose **settings gear → Export page → Notion ZIP** and turn off

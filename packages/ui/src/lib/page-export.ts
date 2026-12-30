@@ -2,6 +2,7 @@ import { readContainerImage } from '@colanode/core';
 
 import { containerAttributes } from './container';
 import { loadAllDeferred } from './deferred-loads';
+import { DownloadRefusedError } from './download-refused';
 import {
   applyExportedImageLayout,
   imageLayoutStyle,
@@ -195,6 +196,11 @@ export const buildPageExport = async (
     /** The uploaded icon of a container, or null when there is none. */
     resolveIcon?: (id: string) => Promise<Blob | null>;
     includeAttachments?: boolean;
+    /**
+     * Asked before the copy of an image on the screen is used. Without an
+     * answer, reading the image from the server decides.
+     */
+    canDownload?: (id: string) => Promise<boolean | null>;
   }
 ) => {
   loadAllDeferred();
@@ -217,12 +223,47 @@ export const buildPageExport = async (
       break;
     }
   }
-  const cache = new Map<string, Promise<string>>();
   const icons = new Map<string, Promise<string | null>>();
   // A page is worth more than an icon, so it goes on without one.
   const readIcon = async (id: string) => {
     const blob = await options?.resolveIcon?.(id).catch(() => null);
     return blob ? blobImageData(blob).catch(() => null) : null;
+  };
+  // Null for an image that this person may not download.
+  const cache = new Map<string, Promise<string | null>>();
+  const readImage = async (
+    id: string,
+    shown: string | undefined,
+    { refused, mimeType }: { refused?: string; mimeType?: string } = {}
+  ) => {
+    const load = async () => {
+      if (!options?.resolveImage)
+        throw new Error('A page image could not be loaded for export.');
+      return blobImageData(await options.resolveImage(id), mimeType);
+    };
+    // A shared page comes with the answer.
+    if (refused === 'true') return null;
+    try {
+      if (!shown) return await load();
+      const allowed =
+        refused === 'false' || !options?.canDownload
+          ? true
+          : await options.canDownload(id);
+      if (allowed === false) return null;
+      if (allowed) return await imageData(shown).catch(load);
+      return await load().catch((cause) => {
+        if (cause instanceof DownloadRefusedError) throw cause;
+        return imageData(shown);
+      });
+    } catch (cause) {
+      if (cause instanceof DownloadRefusedError) return null;
+      throw cause;
+    }
+  };
+  const leaveOut = (name = 'Image') => {
+    const note = output.createElement('p');
+    note.textContent = `[Not included: ${name}]`;
+    return note;
   };
   const clone = async (node: Node): Promise<Node | null> => {
     if (node.nodeType === Node.TEXT_NODE)
@@ -273,23 +314,22 @@ export const buildPageExport = async (
     if (imageId) {
       const key = `file:${imageId}`;
       if (!cache.has(key)) {
-        const resolve = () => {
-          if (!options?.resolveImage)
-            throw new Error('A page image could not be loaded for export.');
-          return options
-            .resolveImage(imageId)
-            .then((blob) =>
-              blobImageData(blob, node.dataset.exportAttachmentMime)
-            );
-        };
         const existing = node.querySelector<HTMLImageElement>('img');
         const src = existing?.currentSrc || existing?.src;
-        cache.set(key, src ? imageData(src).catch(resolve) : resolve());
+        cache.set(
+          key,
+          readImage(imageId, src, {
+            refused: node.dataset.exportRefused,
+            mimeType: node.dataset.exportAttachmentMime,
+          })
+        );
       }
+      const data = await cache.get(key)!;
+      if (data === null) return leaveOut(node.dataset.exportImageName);
       const figure = output.createElement('figure');
       figure.id = `block-${imageId}`;
       const image = output.createElement('img');
-      image.src = await cache.get(key)!;
+      image.src = data;
       image.alt = node.dataset.exportImageName ?? 'Page image';
       applyExportedImageLayout(
         image,
@@ -369,8 +409,12 @@ export const buildPageExport = async (
       const src = node.currentSrc || node.src;
       if (!src)
         throw new Error('Load the page images and try exporting again.');
-      if (!cache.has(src)) cache.set(src, imageData(src));
-      element.setAttribute('src', await cache.get(src)!);
+      const fileId = node.dataset.exportFileId;
+      if (!cache.has(src))
+        cache.set(src, fileId ? readImage(fileId, src) : imageData(src));
+      const data = await cache.get(src)!;
+      if (data === null) return leaveOut(node.dataset.exportImageName);
+      element.setAttribute('src', data);
       element.setAttribute('alt', node.alt);
     }
     // Preserve order while image conversion is asynchronous.

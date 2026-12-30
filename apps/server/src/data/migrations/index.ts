@@ -76,6 +76,9 @@ import { createRecordResults } from './00088-create-record-results';
 import { createIpRestriction } from './00089-create-ip-restriction';
 import { indexFormulas } from './00090-index-formulas';
 import { createServerSetup } from './00091-create-server-setup';
+import { keepContentReviews } from './00092-keep-content-reviews';
+import { createSpaceDownloadLimits } from './00093-create-space-download-limits';
+import { createServerOperatorVisits } from './00094-create-server-operator-visits';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -159,4 +162,7 @@ export const databaseMigrations: Record<string, Migration> = {
   '00089_create_ip_restriction': createIpRestriction,
   '00090_index_formulas': indexFormulas,
   '00091_create_server_setup': createServerSetup,
+  '00092_keep_content_reviews': keepContentReviews,
+  '00093_create_space_download_limits': createSpaceDownloadLimits,
+  '00094_create_server_operator_visits': createServerOperatorVisits,
 };
