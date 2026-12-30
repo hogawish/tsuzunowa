@@ -120,12 +120,26 @@ const open = async ({ empty = false } = {}) => {
       act(async () => {
         fireEvent.keyDown(editor.view.dom, { key, ctrlKey: true });
       }),
+    /** Undo or redo in the menu of the browser. Tells whether it is stopped. */
+    choose: async (inputType: 'historyUndo' | 'historyRedo', box?: Element) => {
+      if (box) editor.view.dom.append(box);
+      const event = new InputEvent('beforeinput', {
+        inputType,
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        (box ?? editor.view.dom).dispatchEvent(event);
+        box?.remove();
+      });
+      return event.defaultPrevented;
+    },
     wait: (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms)),
-    /** Someone else writes in the second block. */
-    other: (text: string) => {
+    /** Someone else writes in the second block, or in another one. */
+    other: (text: string, block = 'block1') => {
       const doc = new YDoc(server.getState());
       const now = doc.getObject<RichTextContent>();
-      now.blocks.block1!.content = [{ type: 'text', text }];
+      now.blocks[block]!.content = [{ type: 'text', text }];
       receive(encodeState(doc.update(richTextContentSchema, now)!));
       rendered.rerender(view());
     },
@@ -207,6 +221,47 @@ it('keeps what someone else wrote meanwhile', async () => {
   await press('z');
   expect(lines().slice(0, 2)).toEqual(['Mine', 'Theirs, longer']);
 });
+
+it('undoes and redoes from the menu of the browser as with the keys', async () => {
+  const { type, choose, wait, other, lines, saved } = await open();
+  type('New. ');
+  await wait(2000);
+  other('Theirs, longer');
+  expect(await choose('historyUndo')).toBe(true);
+  await wait(2000);
+  expect(lines().slice(0, 2)).toEqual(['Mine', 'Theirs, longer']);
+  expect(saved()).toEqual(['Mine', 'Theirs, longer']);
+  expect(await choose('historyRedo')).toBe(true);
+  await wait(2000);
+  expect(saved()).toEqual(['New. Mine', 'Theirs, longer']);
+});
+
+it('leaves undo in a box of the page to the browser', async () => {
+  const { type, choose, wait, lines } = await open();
+  type('New. ');
+  await wait(2000);
+  expect(await choose('historyUndo', document.createElement('input'))).toBe(
+    false
+  );
+  await wait(2000);
+  expect(lines()[0]).toBe('New. Mine');
+});
+
+it.each(['key', 'menu'])(
+  'loses no text of others in the same paragraph to an undo (%s)',
+  async (way) => {
+    const { type, press, choose, wait, other, lines, saved } = await open();
+    type('New. ');
+    await wait(2000);
+    other('New. Mine and theirs', 'block0');
+    await wait(2000);
+    if (way === 'key') await press('z');
+    else expect(await choose('historyUndo')).toBe(true);
+    await wait(2000);
+    expect(lines()[0]).toContain('Mine and theirs');
+    expect(saved()[0]).toContain('Mine and theirs');
+  }
+);
 
 it('does not lose what was just typed to a redo', async () => {
   const { type, press, wait, lines } = await open();
