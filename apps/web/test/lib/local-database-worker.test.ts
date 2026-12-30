@@ -482,7 +482,7 @@ it('makes a change made between two owners when it is the next itself', async ()
 });
 
 it.each(['window.closed', 'init_result'])(
-  'says at once that a change is uncertain when its owner went away (%s)',
+  'says soon that a change is uncertain when its owner went away (%s)',
   async (type) => {
     const { api, receive, messages } = await followLeader();
     const writing = expect(api.executeMutation(change)).rejects.toThrow(
@@ -501,3 +501,46 @@ it.each(['window.closed', 'init_result'])(
     expect(sentChanges(messages)).toHaveLength(1);
   }
 );
+
+it.each([true, false])(
+  'takes the last answer of an owner that went away (next is there: %s)',
+  async (isNextThere) => {
+    const { api, receive, messages } = await followLeader();
+    const writing = api.executeMutation(change);
+    receive({ data: { type: 'window.closed', windowId: 'first' } });
+    if (isNextThere)
+      receive({
+        data: { type: 'init_result', leaderId: 'second', result: 'success' },
+      });
+    receive({
+      data: {
+        type: 'mutation_result',
+        leaderId: 'first',
+        mutationId: sentChanges(messages)[0]!.mutationId,
+        result: { success: true, output: null },
+      },
+    });
+    await expect(writing).resolves.toEqual({ success: true, output: null });
+    expect(sentChanges(messages)).toHaveLength(1);
+  }
+);
+
+it('passes on what changes while it opens the database', async () => {
+  const { messages, takeOwnership } = await loadWorker();
+  mocks.initialize.mockImplementation(async () => {
+    for (const [notify] of mocks.subscribe.mock.calls)
+      notify({ type: 'node.updated' });
+  });
+  void takeOwnership();
+  await vi.waitFor(() =>
+    expect(messages).toContainEqual(
+      expect.objectContaining({ type: 'init_result', result: 'success' })
+    )
+  );
+  expect(messages).toContainEqual(
+    expect.objectContaining({
+      type: 'event',
+      event: { type: 'node.updated' },
+    })
+  );
+});

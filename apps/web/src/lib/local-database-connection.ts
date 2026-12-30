@@ -96,11 +96,14 @@ export class LocalDatabaseConnection {
       end = resolve;
     });
     this.frozen = { ended, end };
-    this.collectMissedEvents();
     const { session } = this;
-    if (!session) return;
-    session.suspended = true;
-    this.retire(session);
+    if (session) {
+      session.suspended = true;
+      this.retire(session);
+    }
+    // After the word that this tab lets go: a message to this page makes the
+    // browser drop it, if it was keeping it for the back button.
+    this.collectMissedEvents();
   }
 
   public resume() {

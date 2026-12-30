@@ -97,7 +97,9 @@ const initializeApp = async () => {
     }
   );
   window.addEventListener('pagehide', (event) => {
-    if (!event.persisted) connection.close();
+    // Kept for the back button, the page stops like a frozen one.
+    if (event.persisted) connection.suspend();
+    else connection.close();
   });
   document.addEventListener('freeze', () => connection.suspend());
   document.addEventListener('resume', () => connection.resume());

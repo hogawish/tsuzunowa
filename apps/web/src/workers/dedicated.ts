@@ -55,6 +55,7 @@ let activeRequests = 0;
 let requestedHandoffFor: string | undefined;
 let handoffDeadline = 0;
 const takeoverCooldown = 30_000;
+const lastAnswersWait = 1_000;
 const unknownChange =
   'The result of this change is unknown. Check the data before trying again.';
 
@@ -168,6 +169,14 @@ const initializeOwner = async () => {
   recordStartupStage('migrate-start');
   await candidate.migrate();
   recordStartupStage('migrate-end');
+  // Syncing starts with init, and lists on screen only learn of changes here.
+  eventBus.subscribe((event) => {
+    broadcastMessage({
+      type: 'event',
+      windowId,
+      event,
+    });
+  });
   recordStartupStage('init-start');
   await candidate.init();
   recordStartupStage('init-end');
@@ -193,13 +202,6 @@ const initializeOwner = async () => {
     result: appInitOutput,
   });
 
-  eventBus.subscribe((event) => {
-    broadcastMessage({
-      type: 'event',
-      windowId,
-      event,
-    });
-  });
   restoreSubscriptions();
 
   for (const [id, pending] of pendingPromises)
@@ -348,9 +350,15 @@ const leaderLeft = (id: string) => {
   retiredLeaders.add(id);
   leaderId = undefined;
   isBetweenLeaders = true;
-  for (const [requestId, pending] of pendingPromises)
-    if (pending.type === 'mutation' && !pending.unsent)
+  const unanswered = [...pendingPromises].flatMap(([requestId, pending]) =>
+    pending.type === 'mutation' && !pending.unsent ? [requestId] : []
+  );
+  if (unanswered.length === 0) return;
+  // Its last answers can arrive after the word that it is gone.
+  setTimeout(() => {
+    for (const requestId of unanswered)
       takePending(requestId)?.reject(new Error(unknownChange));
+  }, lastAnswersWait);
 };
 
 const handleMessage = async (message: BroadcastMessage) => {
@@ -372,10 +380,10 @@ const handleMessage = async (message: BroadcastMessage) => {
     }
     return;
   }
+  // A change is only ever given to one owner, so its answer is always right.
   if (
     (message.type === 'query_result' ||
       message.type === 'query_and_subscribe_result' ||
-      message.type === 'mutation_result' ||
       message.type === 'request_error') &&
     message.leaderId &&
     leaderId &&
