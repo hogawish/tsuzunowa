@@ -75,6 +75,7 @@ import { ServerSyncMutationHandler } from './servers/server-sync';
 import { SpaceAdminBecomeHandler } from './spaces/space-admin-become';
 import { SpaceChildArchiveMutationHandler } from './spaces/space-child-archive';
 import { SpaceChildReorderMutationHandler } from './spaces/space-child-reorder';
+import { SpaceDownloadsSetHandler } from './spaces/space-downloads-set';
 import { SpaceInvitationHandler } from './spaces/space-invitation';
 import { InviteeSearchMutationHandler } from './users/invitee-search';
 import { UserRoleUpdateMutationHandler } from './users/user-role-update';
@@ -115,6 +116,7 @@ export const buildMutationHandlerMap = (
     'page.share': new PageShareMutationHandler(app),
     'page.invitation.accept': new PageInvitationAcceptHandler(app),
     'space.admin.become': new SpaceAdminBecomeHandler(app),
+    'space.downloads.set': new SpaceDownloadsSetHandler(app),
     'space.invitation': new SpaceInvitationHandler(app),
     'invitee.search': new InviteeSearchMutationHandler(app),
     'space.invitation.accept': new SpaceInvitationAcceptHandler(app),

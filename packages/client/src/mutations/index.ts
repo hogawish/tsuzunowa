@@ -45,6 +45,7 @@ export * from './nodes/file-ahead-fetch';
 export * from './servers/server-create';
 export * from './servers/server-delete';
 export * from './spaces/space-admin-become';
+export * from './spaces/space-downloads-set';
 export * from './spaces/space-child-archive';
 export * from './spaces/space-invitation';
 export * from './users/invitee-search';

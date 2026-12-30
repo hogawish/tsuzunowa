@@ -23,6 +23,7 @@ itself (sign-in, a background job, or the configuration).
 - Agent keys and management keys, and membership delegation
 - Workspace settings for Agents and space creation, the people who may create
   spaces, permission to create workspaces, and the account verification mode
+- Who may download attachments in a space
 - Pages that move to another place, because that changes what they inherit
 - Server operators: the one who registers with the setup link, and changes to the
   configuration when the server starts with them
