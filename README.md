@@ -240,7 +240,8 @@ npm ci
 the code lives, how an edit reaches other people, and how data is stored.
 Internal workspace packages currently use `@colanode/*` names. `apps/desktop`
 and `apps/mobile` are inherited client sources and not part of this preview's
-validated release targets.
+validated release targets. The Electron app in `apps/desktop` is being phased
+out and gets no new features. The new desktop app is `apps/tauri`.
 
 The inherited client architecture caches data locally and uses Yjs CRDTs for
 collaborative editing. Individual sharing and migration operations also use

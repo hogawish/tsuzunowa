@@ -107,7 +107,7 @@ flowchart LR
 | --------------------------- | --------------------------------------------------------------------------- | ------------------------------------------ |
 | `apps/server`               | API, storage, sync, and background jobs                                     | `src/index.ts`, then `src/app.ts`          |
 | `apps/web`                  | What the browser needs to run the shared code                               | `src/main.tsx`, `src/workers/dedicated.ts` |
-| `apps/desktop`              | The same for Electron                                                       | `src/main.ts`                              |
+| `apps/desktop`              | The same for Electron. It is being phased out                               | `src/main.ts`                              |
 | `apps/mobile`               | The same for Expo, showing the shared interface in a web view               | `src/app.tsx`                              |
 | `apps/tauri`                | A Windows app for [local libraries](#a-library-without-a-server)            | `src/main.tsx`, `src-tauri/src/lib.rs`     |
 | `packages/core`             | Node types, Zod schemas, and the rules for who can do what                  | `src/registry/nodes/`                      |
@@ -116,6 +116,9 @@ flowchart LR
 | `packages/ui`               | React components, the editor, and database views                            | `src/components/`, `src/editor/`           |
 | `packages/notion-migration` | Conversion of Notion pages and databases                                    | `src/`                                     |
 | `scripts/notion-bulk`       | Bulk import of Notion ZIP files                                             | `cli.ts`                                   |
+
+**The new desktop app is `apps/tauri`.** The Electron app still builds and opens
+the workspaces of a server, but gets no new features.
 
 **The client apps are thin; their logic is in `packages`. The server's logic is
 in `apps/server` itself.** For a screen, start in `ui`. For sync, look at `client`
