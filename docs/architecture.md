@@ -264,6 +264,10 @@ Each kind of data has its own stream with its own position. The client sends
 | `record.activity`, `record.results`           | When a record's body last changed, and values the server computes for records |
 | `node.reactions`, `node.interactions`         | Emoji reactions, and what has been seen or opened                             |
 
+Apps that can read the text of a block as one shared text ask for bodies as
+`document.updates.text` and `document.scoped.updates.text`. Under the names in
+the table, older apps get only the changes that they can read.
+
 ## How data is stored
 
 ```mermaid
