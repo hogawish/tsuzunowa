@@ -1,11 +1,4 @@
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import type { Editor } from '@tiptap/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -184,10 +177,8 @@ it('leaves the text being composed alone when another line is changed', async ()
   const composed = text(1);
   composed.data += 'に';
   await settle();
-  for (let round = 0; round < 5; round++) {
-    text(3).data = 'Replaced';
-    await settle();
-  }
+  text(3).data = 'Replaced';
+  await settle();
   expect(text(1)).toBe(composed);
   expect(editor.view.composing).toBe(true);
   expect(editor.isEditable).toBe(true);
@@ -250,35 +241,148 @@ it('takes over a correction in the line with the caret without a sign of input',
   expect(lines()[1]).toBe('Second lines');
 });
 
-it.each(['page', 'shared page'] as const)(
-  'pauses editing of a %s when its text keeps being changed back',
-  async (kind) => {
-    const { editor, dom, text, caret, announce, lines, shown, settle, saves } =
-      await open(kind);
-    let rounds = 0;
-    const replace = () => {
-      if (rounds >= 50 || text(2).data === 'Replaced') return;
+/** Changes a word back each time the editor draws it, as some extensions do. */
+const insist = (dom: HTMLElement, word: string, by: string) => {
+  let rounds = 0;
+  const replace = () => {
+    const walker = document.createTreeWalker(dom, NodeFilter.SHOW_TEXT);
+    while (rounds < 200 && walker.nextNode()) {
+      const text = walker.currentNode as Text;
+      if (!text.data.includes(word)) continue;
       rounds += 1;
-      text(2).data = 'Replaced';
-    };
-    const tool = new MutationObserver(replace);
-    tool.observe(dom, { childList: true, subtree: true, characterData: true });
-    replace();
+      const [before, after] = [text.data.split(word)[0]!, by];
+      const mark = document.createElement('font');
+      mark.textContent = after;
+      const rest = text.splitText(before.length);
+      rest.data = rest.data.slice(word.length);
+      rest.before(mark);
+    }
+  };
+  const tool = new MutationObserver(replace);
+  tool.observe(dom, { childList: true, subtree: true, characterData: true });
+  replace();
+  return { rounds: () => rounds };
+};
+
+it.each(['page', 'shared page'] as const)(
+  'keeps a %s open for typing when its text keeps being changed back',
+  async (kind) => {
+    const { editor, dom, caret, lines, shown, settle, saves } =
+      await open(kind);
+    const tool = insist(dom, 'Third', 'Replaced');
     await settle();
-    expect(rounds).toBeLessThan(6);
-    expect(editor.isEditable).toBe(false);
+    expect(tool.rounds()).toBeLessThan(10);
+    expect(editor.isEditable).toBe(true);
     expect(lines()).toEqual(LINES);
     expect(saves).not.toHaveBeenCalled();
+    // What the tool shows is left to it.
+    expect(shown()[2]).toBe('Replaced line');
 
-    tool.disconnect();
-    fireEvent.click(screen.getByRole('button', { name: 'Continue editing' }));
-    await settle();
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(shown()).toEqual(LINES);
     await caret(2);
-    announce();
-    text(2).data += '!';
-    await settle();
-    expect(lines()[2]).toBe('Third line!');
+    for (const data of ['!', '?']) {
+      const typed = new InputEvent('beforeinput', {
+        inputType: 'insertText',
+        data,
+        bubbles: true,
+        cancelable: true,
+      });
+      dom.dispatchEvent(typed);
+      // The browser would write it into the text of the tool.
+      expect(typed.defaultPrevented).toBe(true);
+      await settle();
+    }
+    expect(lines()).toEqual([...LINES.slice(0, 2), 'Third line!?', LINES[3]]);
+    expect(shown()[2]).toBe('Replaced line!?');
+    expect(tool.rounds()).toBeLessThan(40);
   }
 );
+
+it('takes what is composed over text that keeps being changed back', async () => {
+  const { dom, caret, lines, settle } = await open();
+  insist(dom, 'Third', 'Replaced');
+  await settle();
+  await caret(2);
+  const compose = (type: string, data: string) =>
+    dom.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+  compose('compositionstart', '');
+  for (const data of ['に', '日']) {
+    compose('compositionupdate', data);
+    dom.dispatchEvent(
+      new InputEvent('beforeinput', {
+        inputType: 'insertCompositionText',
+        data,
+        bubbles: true,
+      })
+    );
+    const walker = document.createTreeWalker(
+      dom.querySelectorAll('p')[2]!,
+      NodeFilter.SHOW_TEXT
+    );
+    let last: Text | null = null;
+    while (walker.nextNode()) last = walker.currentNode as Text;
+    last!.data = ` line${data}`;
+    await settle();
+  }
+  compose('compositionend', '日');
+  await settle();
+  expect(lines()).toEqual([...LINES.slice(0, 2), 'Third line日', LINES[3]]);
+});
+
+it.each(['Second line', 'S'])(
+  'keeps what is typed in the line "%s" that was taken apart',
+  async (line) => {
+    const { editor, dom, caret, lines, settle } = await open();
+    insist(dom, 'Third', 'Replaced');
+    await settle();
+    const before = editor.state.doc.child(0).nodeSize + 1;
+    await act(async () => {
+      editor.view.dispatch(
+        editor.state.tr.insertText(line, before, before + LINES[1]!.length)
+      );
+    });
+    // The same text, but no longer where the editor put it.
+    const takeApart = () => {
+      const drawn = dom.querySelectorAll('p')[1]!;
+      const text = drawn.firstChild as Text;
+      if (text.nodeType !== 3 || !text.data) return;
+      const word = document.createElement('span');
+      word.textContent = text.data;
+      text.data = '';
+      text.after(word);
+    };
+    await caret(1);
+    for (const data of ['a', 'b', 'c']) {
+      takeApart();
+      await settle();
+      dom.dispatchEvent(
+        new InputEvent('beforeinput', {
+          inputType: 'insertText',
+          data,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      await settle();
+    }
+    expect(editor.isEditable).toBe(true);
+    expect(lines()[1]).toBe(`${line}abc`);
+  }
+);
+
+it('takes what a tool writes for the person right after a letter', async () => {
+  const { caret, text, announce, lines, settle } = await open();
+  await caret(1);
+  announce();
+  text(1).data = 'Second line;';
+  announce('input');
+  await settle();
+  // Without an announcement, but the browser tells that there was input.
+  text(1).data = 'Second line; signed';
+  announce('input');
+  await settle();
+  expect(lines()[1]).toBe('Second line; signed');
+  // What follows without any sign is not by the person.
+  text(3).data = 'Replaced';
+  await settle();
+  expect(lines()[3]).toBe(LINES[3]);
+});

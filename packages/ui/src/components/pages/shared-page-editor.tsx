@@ -11,7 +11,6 @@ import { buildEditorContent, mapContentsToBlocks } from '@colanode/client/lib';
 import { getBlockIndent, type RichTextContent } from '@colanode/core';
 import { ContainerIcons } from '@colanode/ui/components/documents/container-icons';
 import { DocumentBlockMenu } from '@colanode/ui/components/documents/document-block-menu';
-import { ForeignEditsNotice } from '@colanode/ui/components/documents/foreign-edits-notice';
 import { Button } from '@colanode/ui/components/ui/button';
 import { sharedDocumentEditorClass } from '@colanode/ui/editor/classes';
 import {
@@ -83,10 +82,7 @@ import {
   ColumnNode,
   UnderlineMark,
 } from '@colanode/ui/editor/extensions';
-import {
-  ForeignEditsExtension,
-  redrawText,
-} from '@colanode/ui/editor/extensions/foreign-edits';
+import { ForeignEditsExtension } from '@colanode/ui/editor/extensions/foreign-edits';
 import { sharedPageReferenceNodes } from '@colanode/ui/editor/extensions/shared-page-reference';
 import { ActionMenu, ToolbarMenu } from '@colanode/ui/editor/menus';
 
@@ -114,8 +110,6 @@ export const SharedPageEditor = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [locked, setLocked] = useState(false);
-  // Something else in the browser keeps changing the text.
-  const [paused, setPaused] = useState(false);
   const [unsupported, setUnsupported] = useState(false);
   const referencePlacement = useRef(
     Object.values(content.blocks).filter((block) =>
@@ -137,7 +131,7 @@ export const SharedPageEditor = ({
       TextAlignExtension,
       BlockSelectionExtension.configure({ keepsReferences: true }),
       ParserExtension,
-      ForeignEditsExtension.configure({ onPause: () => setPaused(true) }),
+      ForeignEditsExtension,
       Markdown,
       DocumentNode,
       ...sharedPageReferenceNodes,
@@ -305,7 +299,7 @@ export const SharedPageEditor = ({
   onLockedRef.current = onLocked;
   const [stopped, setStopped] = useState(false);
   useEffect(() => {
-    if (!locked || !editor || (!editor.isEditable && !paused)) return;
+    if (!locked || !editor?.isEditable) return;
     const stop = () => {
       editor.setEditable(false, false);
       editor.view.dispatch(editor.state.tr);
@@ -326,7 +320,7 @@ export const SharedPageEditor = ({
       clearTimeout(timer);
       dom.removeEventListener('compositionend', composed);
     };
-  }, [locked, editor, paused]);
+  }, [locked, editor]);
   useEffect(() => {
     if (!stopped || dirty) return;
     toast.info('This page was locked. What you typed before is saved.');
@@ -347,15 +341,6 @@ export const SharedPageEditor = ({
 
   return (
     <>
-      {editor && paused && !locked && (
-        <ForeignEditsNotice
-          onResume={() => {
-            redrawText(editor);
-            editor.setEditable(true, false);
-            setPaused(false);
-          }}
-        />
-      )}
       {editor && (
         <>
           <ToolbarMenu editor={editor} />
