@@ -25,6 +25,7 @@ export const accessChangeKinds = [
   'workspace_policy',
   'workspace_creation',
   'space_creation',
+  'download_limit',
   'verification_mode',
   'ip_restriction',
   'server_operator',

@@ -34,6 +34,8 @@ export type SharedDatabase = {
 export type SharedFile = NamedItem & {
   mimeType?: string;
   subtype?: FileSubtype;
+  /** An older server does not say. */
+  canDownload?: boolean;
 };
 export type SharedPage = {
   name: string;

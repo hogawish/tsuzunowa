@@ -59,6 +59,7 @@ import { EmojiListQueryHandler } from './emojis/emoji-list';
 import { EmojiSearchQueryHandler } from './emojis/emoji-search';
 import { EmojiSvgGetQueryHandler } from './emojis/emoji-svg-get';
 import { DownloadListQueryHandler } from './files/download-list';
+import { FileDownloadPermissionGetQueryHandler } from './files/file-download-permission-get';
 import { FileDownloadRequestGetQueryHandler } from './files/file-download-request-get';
 import { LocalFileGetQueryHandler } from './files/local-file-get';
 import { TempFileListQueryHandler } from './files/temp-file-list';
@@ -84,6 +85,7 @@ import { UserPreviousAccessQueryHandler } from './users/user-previous-access';
 import { UserSearchQueryHandler } from './users/user-search';
 import { SpaceAdminRecordsQueryHandler } from './workspaces/space-admin-records';
 import { SpaceCreationQueryHandler } from './workspaces/space-creation';
+import { SpaceDownloadsQueryHandler } from './workspaces/space-downloads';
 import {
   WorkspaceBrowseQueryHandler,
   WorkspaceReadModeQueryHandler,
@@ -109,6 +111,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'creation.capability': new CreationCapabilityQueryHandler(app),
     'access.monitor': new AccessMonitorQueryHandler(app),
     'space.admin.records': new SpaceAdminRecordsQueryHandler(app),
+    'space.downloads': new SpaceDownloadsQueryHandler(app),
     'account.approvals': new AccountApprovalsQueryHandler(app),
     'account.suspensions': new AccountSuspensionsQueryHandler(app),
     'user.previous-access': new UserPreviousAccessQueryHandler(app),
@@ -152,6 +155,9 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'record.rollup.pending': new RollupPendingQueryHandler(app),
     'local.file.get': new LocalFileGetQueryHandler(app),
     'file.download.request.get': new FileDownloadRequestGetQueryHandler(app),
+    'file.download.permission.get': new FileDownloadPermissionGetQueryHandler(
+      app
+    ),
     'document.get': new DocumentGetQueryHandler(app),
     'workspace.connection': new ConnectionQueryHandler(app),
     'document.presence': new DocumentPresenceQueryHandler(app),
