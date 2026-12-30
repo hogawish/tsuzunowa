@@ -81,7 +81,9 @@ and they are not in that list.
 Whether an attachment may be in an export at all is decided in one place,
 `canTakeFile` in `apps/server/src/lib/static-site/access.ts`, for people and for
 keys, when the archive is written and each time that a kept one is fetched. One
-that may not is listed like one that cannot be read.
+that may not is listed like one that cannot be read. This follows who may
+download in the space. A kept archive is not handed out any more once its reader
+may not download everything in it.
 
 ## Updating an earlier export
 
