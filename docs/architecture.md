@@ -223,6 +223,10 @@ sequenceDiagram
   over HTTP.
 - **Unsent changes wait in the local `mutations` table.** They are sent in order
   once there is a connection.
+- **A browser can stop a page before the local database has a change.** So a
+  change to a title or a property that is under way when the page is left is also
+  noted in `localStorage`. The next open page makes it, unless it was made already
+  or somebody else has changed the item since.
 - **A change that the server keeps refusing is undone on the device.** This
   happens after ten refusals, and the person is told. If text appears and then
   disappears, suspect a missing permission or invalid data. Connection failures

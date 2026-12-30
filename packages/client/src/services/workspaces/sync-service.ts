@@ -126,6 +126,17 @@ export class SyncService {
     this.eventSubscriptionId = eventBus.subscribe(this.handleEvent.bind(this));
   }
 
+  /** Waits until the nodes of a root are as on the server, or time is up. */
+  public async catchUp(rootId: string, limit: number): Promise<void> {
+    const end = Date.now() + limit;
+    while (
+      !this.destroyed &&
+      !this.rootSynchronizers.get(rootId)?.nodeUpdates.caughtUp &&
+      Date.now() < end
+    )
+      await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+
   private handleEvent(event: Event): void {
     if (this.workspace.readOnDemand) return;
     if (
