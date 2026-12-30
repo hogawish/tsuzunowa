@@ -117,6 +117,7 @@ import {
 } from '@colanode/ui/editor/extensions';
 import { COLUMNS_RESIZED } from '@colanode/ui/editor/extensions/column-resize';
 import { PageClipboardExtension } from '@colanode/ui/editor/extensions/page-clipboard';
+import { ReplaceAcrossBlocksExtension } from '@colanode/ui/editor/extensions/replace-across-blocks';
 import { ToolbarMenu, ActionMenu } from '@colanode/ui/editor/menus';
 import { BEGUN_EARLIER } from '@colanode/ui/editor/unsaved-block';
 import { BLOCK_ALIGNED } from '@colanode/ui/lib/block-align';
@@ -349,6 +350,7 @@ export const DocumentEditor = ({
         BulletListNode,
         CodeBlockNode,
         TabKeymapExtension,
+        ReplaceAcrossBlocksExtension,
         ListItemNode,
         ListKeymapExtension,
         OrderedListNode,
