@@ -4,6 +4,7 @@ import type { Transaction } from 'kysely';
 
 import {
   type ContentReviewAction,
+  type ContentReviewItem,
   type ContentReviewResponse,
   type DocumentContent,
   type NodeAttributes,
@@ -62,11 +63,8 @@ const editorAccess = async (workspace: WorkspaceContext, nodeId: string) => {
   return { row, role };
 };
 
-const targetAccess = async (
-  workspace: WorkspaceContext,
-  spaceId: string,
-  publish = false
-) => {
+/** The publication Space, or null when this person cannot open it. */
+const findTarget = async (workspace: WorkspaceContext, spaceId: string) => {
   const tree = await fetchNodeTree(spaceId);
   const row = tree.at(-1);
   const role =
@@ -77,12 +75,23 @@ const targetAccess = async (
           workspace.user.groupRoles
         )
       : null;
-  if (!row || !role || !hasNodeRole(role, publish ? 'editor' : 'viewer'))
-    throw new ReviewError(
-      'Publication Space is unavailable or you cannot publish there.',
-      403
-    );
-  return row;
+  return row && role && hasNodeRole(role, 'viewer') ? { row, role } : null;
+};
+
+const targetUnavailable = () =>
+  new ReviewError(
+    'Publication Space is unavailable or you cannot publish there.',
+    403
+  );
+
+const targetAccess = async (
+  workspace: WorkspaceContext,
+  spaceId: string,
+  publish = false
+) => {
+  const target = await findTarget(workspace, spaceId);
+  if (!target || (publish && !hasNodeRole(target.role, 'editor')))
+    throw targetUnavailable();
 };
 
 // The first version publishes self-contained text and scalar/select fields.
@@ -197,11 +206,16 @@ export const listContentReviews = async (
     .selectAll()
     .where('workspace_id', '=', workspace.id)
     .where('node_id', '=', nodeId)
+    .where('source_deleted_at', 'is', null)
     .orderBy('version', 'desc')
     .execute();
-  const reviews = [];
+  const reviews: ContentReviewItem[] = [];
   for (const row of rows) {
-    const target = await targetAccess(workspace, row.target_space_id);
+    // Without access to the destination, a version is still listed, but
+    // nothing about where it goes or went is sent.
+    const target = row.target_deleted_at
+      ? null
+      : await findTarget(workspace, row.target_space_id);
     const actors = await database
       .selectFrom('users')
       .select(['id', 'name'])
@@ -225,9 +239,12 @@ export const listContentReviews = async (
       status: row.status,
       name: row.snapshot.attributes.name,
       preview: previewText(row.snapshot),
-      targetSpaceId: row.target_space_id,
+      targetSpaceId: target?.row.id ?? null,
       targetSpaceName:
-        target.attributes.type === 'space' ? target.attributes.name : '',
+        target?.row.attributes.type === 'space'
+          ? target.row.attributes.name
+          : null,
+      canPublish: !!target && hasNodeRole(target.role, 'editor'),
       submittedBy: names.get(row.submitted_by) ?? row.submitted_by,
       submittedAt: row.submitted_at.toISOString(),
       decidedBy: row.decided_by
@@ -235,7 +252,7 @@ export const listContentReviews = async (
         : null,
       decidedAt: row.decided_at?.toISOString() ?? null,
       comment: row.comment,
-      publishedNodeId: row.published_node_id,
+      publishedNodeId: target ? row.published_node_id : null,
     });
   }
   return { reviews, canApprove: hasNodeRole(role, 'admin') };
@@ -288,6 +305,15 @@ export const changeContentReview = async (
           snapshot.databaseAttributes = db.attributes;
         }
         validateReviewSnapshot(snapshot);
+        // Keep the destination from being deleted before this is saved. Its
+        // deletion marks the versions that were sent to it.
+        const target = await trx
+          .selectFrom('nodes')
+          .select('id')
+          .where('id', '=', action.targetSpaceId)
+          .forKeyShare()
+          .executeTakeFirst();
+        if (!target) throw targetUnavailable();
         const last = await trx
           .selectFrom('content_reviews')
           .select('version')
@@ -317,6 +343,7 @@ export const changeContentReview = async (
         .where('id', '=', action.reviewId)
         .where('node_id', '=', nodeId)
         .where('workspace_id', '=', workspace.id)
+        .where('source_deleted_at', 'is', null)
         .forUpdate()
         .executeTakeFirst();
       if (!review) throw new ReviewError('Review version not found.', 404);
@@ -344,6 +371,7 @@ export const changeContentReview = async (
           .execute();
         return;
       }
+      if (review.target_deleted_at) throw targetUnavailable();
       await targetAccess(workspace, review.target_space_id, true);
       if (review.status === 'published') return; // Retrying a publish never creates a duplicate.
       if (review.status !== 'approved')

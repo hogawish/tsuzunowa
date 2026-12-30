@@ -38,8 +38,11 @@ import { TabsListQueryHandler } from './apps/tabs-list';
 import { AvatarGetQueryHandler } from './avatars/avatar-get';
 import { UndoneChangesListQueryHandler } from './changes/undone-changes-list';
 import { BodySearchQueryHandler } from './documents/body-search';
+import {
+  ChangeHistoryBodyQueryHandler,
+  ChangeHistoryQueryHandler,
+} from './documents/change-history';
 import { DocumentGetQueryHandler } from './documents/document-get';
-import { DocumentHistoryQueryHandler } from './documents/document-history';
 import { DocumentOutboxGetQueryHandler } from './documents/document-outbox-get';
 import {
   ConnectionQueryHandler,
@@ -154,7 +157,8 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'document.presence': new DocumentPresenceQueryHandler(app),
     'body.search': new BodySearchQueryHandler(app),
     'source.search': new SourceSearchHandler(app),
-    'document.history': new DocumentHistoryQueryHandler(app),
+    'change.history': new ChangeHistoryQueryHandler(app),
+    'change.history.body': new ChangeHistoryBodyQueryHandler(app),
     'document.state.get': new DocumentStateGetQueryHandler(app),
     'document.outbox.get': new DocumentOutboxGetQueryHandler(app),
     'undone.changes.list': new UndoneChangesListQueryHandler(app),
