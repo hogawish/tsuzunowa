@@ -218,6 +218,37 @@ const setUp = async (fields: FieldAttributes[] = []) => {
       else delete fields[id];
     });
 
+  const sendBody = async (
+    person: Person,
+    data: Uint8Array,
+    ago = 0,
+    nodeId = recordId
+  ) => {
+    const createdAt = new Date(Date.now() - ago).toISOString();
+    expect(
+      await send(person, {
+        id: generateId(IdType.Mutation),
+        createdAt,
+        type: 'document.update',
+        data: {
+          documentId: nodeId,
+          updateId: generateId(IdType.Update),
+          createdAt,
+          data: encodeState(data),
+        },
+      })
+    ).toBe(MutationStatus.OK);
+  };
+  /** A device that writes on without anything reaching it. */
+  const openDevice = async (person: Person) => {
+    const doc = await readDoc('document_updates', recordId);
+    return (change: (blocks: Record<string, Block>) => void, ago = 0) => {
+      const content = doc.getObject<DocumentContent>();
+      change(content.blocks);
+      const data = doc.update(richTextContentSchema, content)!;
+      return () => sendBody(person, data, ago);
+    };
+  };
   /** Writes the body on a device. The answer sends it. */
   const prepareBody = async (
     person: Person,
@@ -228,21 +259,7 @@ const setUp = async (fields: FieldAttributes[] = []) => {
     const content = doc.getObject<DocumentContent>();
     change(content.blocks);
     const data = doc.update(richTextContentSchema, content)!;
-    const createdAt = new Date().toISOString();
-    return async () =>
-      expect(
-        await send(person, {
-          id: generateId(IdType.Mutation),
-          createdAt,
-          type: 'document.update',
-          data: {
-            documentId: nodeId,
-            updateId: generateId(IdType.Update),
-            createdAt,
-            data: encodeState(data),
-          },
-        })
-      ).toBe(MutationStatus.OK);
+    return () => sendBody(person, data, 0, nodeId);
   };
   const write = async (
     person: Person,
@@ -286,11 +303,20 @@ const setUp = async (fields: FieldAttributes[] = []) => {
       (entry): entry is Extract<HistoryEntry, { kind: 'body' }> =>
         entry.kind === 'body'
     );
-  const restoreBody = (
-    entry: Extract<HistoryEntry, { kind: 'body' }>,
-    person = editor,
-    nodeId = recordId
-  ) => request(person, `change-history/${nodeId}/body/restore`, entry.range);
+  const lostBodies = async (nodeId?: string) =>
+    (await list(editor, nodeId)).entries.filter(
+      (entry): entry is LostBody => entry.kind === 'lost-body'
+    );
+  const details = async (entry: BodyEntry) => {
+    const response = await request(
+      editor,
+      `change-history/${recordId}/body?${new URLSearchParams(entry.range)}`
+    );
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<HistoryBodyResponse>().changes;
+  };
+  const restoreBody = (entry: BodyEntry, person = editor, nodeId = recordId) =>
+    request(person, `change-history/${nodeId}/body/restore`, entry.range);
 
   const setSpace = (role: 'editor' | 'viewer' | null) => {
     const collaborators: Record<string, string> = { [owner.id]: 'admin' };
@@ -315,17 +341,24 @@ const setUp = async (fields: FieldAttributes[] = []) => {
     edit,
     set,
     prepareBody,
+    openDevice,
     write,
     createBody,
     passTime,
     body,
     bodies,
+    lostBodies,
+    details,
     restoreBody,
     setSpace,
     readDoc,
   };
 };
 type Person = { id: string; token: string };
+type LostBody = Extract<HistoryEntry, { kind: 'lost-body' }>;
+type BodyEntry = Extract<HistoryEntry, { kind: 'body' }> | LostBody;
+
+const say = (value: string) => [{ type: 'text', text: value }];
 
 const line = (id: string, parentId: string, index: string, value: string) => ({
   id,
@@ -338,9 +371,12 @@ const line = (id: string, parentId: string, index: string, value: string) => ({
 /** The changes without what is different in every run. */
 const shorten = (entries: HistoryEntry[]) =>
   entries.map((entry) => {
-    if (entry.kind === 'body') return ['body', entry.changes, entry.userIds];
+    if (entry.kind === 'body' || entry.kind === 'lost-body')
+      return [entry.kind, entry.changes, entry.userIds];
+    if (entry.kind === 'lost-text')
+      return [entry.kind, entry.text, entry.userIds[0]];
     const plain = (value: typeof entry.before) =>
-      typeof value === 'string'
+      value === null || typeof value === 'string'
         ? value
         : (Object.values(value)[0]?.value ?? null);
     return [
@@ -350,6 +386,37 @@ const shorten = (entries: HistoryEntry[]) =>
       entry.userIds[0],
     ];
   });
+
+const merge = {
+  enabled: true,
+  cron: '',
+  batchSize: 500,
+  mergeWindow: 3600,
+  cutoffWindow: 7200,
+} as const;
+/** Runs the merge jobs on what there is of one page or row. */
+const mergeUpdates = async (id: string, run: () => Promise<void>) => {
+  const { nodeUpdatesMerge, documentUpdatesMerge } = config.jobs;
+  Object.assign(config.jobs, {
+    nodeUpdatesMerge: merge,
+    documentUpdatesMerge: merge,
+  });
+  try {
+    // The rows of the other tests are too new to be merged.
+    for (const [table, owner, cursor] of [
+      ['node_updates', 'node_id', 'node.updates.merge.cursor'],
+      ['document_updates', 'document_id', 'document.updates.merge.cursor'],
+    ] as const) {
+      const { rows } = await sql<{ first: string }>`
+        select min(revision) as first from ${sql.table(table)}
+        where ${sql.ref(owner)} = ${id}`.execute(database);
+      await setCounter(database, cursor, BigInt(rows[0]!.first) - 1n);
+    }
+    await run();
+  } finally {
+    Object.assign(config.jobs, { nodeUpdatesMerge, documentUpdatesMerge });
+  }
+};
 
 it('lists who changed which value and when, the newest first', async () => {
   const note = field('text', 'Note');
@@ -468,6 +535,15 @@ it('shows nothing to people who cannot edit, or not any more', async () => {
   });
   const [entry] = await t.bodies();
   const { from, to } = entry!.range;
+  const winner = await t.prepareBody(t.owner, (blocks) => {
+    delete blocks.two;
+  });
+  const loser = await t.prepareBody(t.editor, (blocks) => {
+    blocks.two!.content = say('second lost');
+  });
+  await winner();
+  await loser();
+  const [lost] = await t.lostBodies();
   const refused = async (person: Person) => {
     for (const response of [
       await t.request(person, `change-history/${t.recordId}`),
@@ -476,11 +552,17 @@ it('shows nothing to people who cannot edit, or not any more', async () => {
         `change-history/${t.recordId}/body?from=${from}&to=${to}`
       ),
       await t.restoreBody(entry!, person),
+      await t.request(
+        person,
+        `change-history/${t.recordId}/body?${new URLSearchParams(lost!.range)}`
+      ),
+      await t.restoreBody(lost!, person),
     ]) {
       // 403 is for somebody outside of the workspace.
       expect([403, 404]).toContain(response.statusCode);
       expect(response.body).not.toContain('sky');
       expect(response.body).not.toContain('first');
+      expect(response.body).not.toContain('lost');
     }
   };
   await refused(t.viewer);
@@ -491,7 +573,7 @@ it('shows nothing to people who cannot edit, or not any more', async () => {
   await refused(t.editor);
   await t.setSpace(null);
   await refused(t.editor);
-  expect(await t.body()).toEqual(['changed', 'second']);
+  expect(await t.body()).toEqual(['changed']);
 
   await t.setSpace('editor');
   const response = await t.request(t.editor, `change-history/${t.recordId}`);
@@ -594,7 +676,9 @@ it('leaves out what is older than 30 days and columns that are gone', async () =
   const gone = field('text', 'Gone');
   const t = await setUp([note]);
   await t.set(t.editor, 5 * minute, note, text('old'));
-  await sql`update node_updates set created_at = now() - interval '31 days'
+  // Nor do those from before it was kept when the server got them.
+  await sql`update node_updates
+    set created_at = now() - interval '31 days', received_at = null
     where node_id = ${t.recordId}`.execute(database);
   await t.set(t.editor, 4 * minute, gone, text('gone'));
   await t.set(t.editor, 3 * minute, note, text('new'));
@@ -731,10 +815,11 @@ it('stays the same when updates are merged or numbered again', async () => {
   await t.set(t.owner, 9 * minute, note, text('a'));
   await t.set(t.owner, 8 * minute, note, text('ab'));
   await t.createBody();
-  await sql`update node_updates set created_at = created_at - interval '40 days'
+  await sql`update node_updates
+    set created_at = created_at - interval '40 days', received_at = null
     where node_id = ${t.recordId}`.execute(database);
   await sql`update document_updates
-    set created_at = created_at - interval '40 days'
+    set created_at = created_at - interval '40 days', received_at = null
     where document_id = ${t.recordId}`.execute(database);
   await t.set(t.editor, 5 * 60 * minute, note, text('abc'));
   await t.set(t.owner, 270 * minute, note, text('abcd'));
@@ -759,29 +844,7 @@ it('stays the same when updates are merged or numbered again', async () => {
   ];
   expect(shorten((await t.list()).entries)).toEqual(expected);
 
-  const merge = {
-    enabled: true,
-    cron: '',
-    batchSize: 500,
-    mergeWindow: 3600,
-    cutoffWindow: 7200,
-  } as const;
-  const { nodeUpdatesMerge, documentUpdatesMerge } = config.jobs;
-  Object.assign(config.jobs, {
-    nodeUpdatesMerge: merge,
-    documentUpdatesMerge: merge,
-  });
-  try {
-    // The rows of the other tests are too new to be merged.
-    for (const [table, owner, cursor] of [
-      ['node_updates', 'node_id', 'node.updates.merge.cursor'],
-      ['document_updates', 'document_id', 'document.updates.merge.cursor'],
-    ] as const) {
-      const { rows } = await sql<{ first: string }>`
-        select min(revision) as first from ${sql.table(table)}
-        where ${sql.ref(owner)} = ${t.recordId}`.execute(database);
-      await setCounter(database, cursor, BigInt(rows[0]!.first) - 1n);
-    }
+  await mergeUpdates(t.recordId, async () => {
     const all = await count();
     await nodeUpdatesMergeHandler({ type: 'node.updates.merge' });
     await documentUpdatesMergeHandler({ type: 'document.updates.merge' });
@@ -790,14 +853,13 @@ it('stays the same when updates are merged or numbered again', async () => {
     expect(shorten((await t.list()).entries)).toEqual(expected);
 
     // Once they are old enough, the job comes back to those it left.
-    await sql`update node_updates set created_at = created_at - interval '40 days'
+    await sql`update node_updates
+      set created_at = created_at - interval '40 days', received_at = null
       where node_id = ${t.recordId}`.execute(database);
     const left = await count();
     await nodeUpdatesMergeHandler({ type: 'node.updates.merge' });
     expect(await count()).toBeLessThan(left);
-  } finally {
-    Object.assign(config.jobs, { nodeUpdatesMerge, documentUpdatesMerge });
-  }
+  });
 
   // A move to another Space and the way out of the archive do this.
   await database
@@ -836,4 +898,358 @@ it('forgets copies of a body after 30 days', async () => {
   expect(stored.map(({ revision }) => revision)).not.toContain(
     older!.range.from
   );
+});
+
+it('keeps what was lost when two wrote in one paragraph', async () => {
+  // Which of the two stays is up to chance, so both have to do.
+  for (let run = 0; run < 4; run += 1) {
+    const t = await setUp();
+    await t.createBody();
+    const sends = [
+      await t.prepareBody(t.owner, (blocks) => {
+        blocks.one!.content = say('first, by the owner');
+      }),
+      await t.prepareBody(t.editor, (blocks) => {
+        blocks.one!.content = say('by the editor: first');
+      }),
+    ];
+    for (const send of sends) await send();
+    const wrote = ['first, by the owner', 'by the editor: first'];
+    const [kept] = await t.body();
+    const gone = wrote.find((value) => value !== kept)!;
+    expect(wrote).toContain(kept);
+
+    const [lost, ...others] = await t.lostBodies();
+    expect(others).toEqual([]);
+    expect(lost).toMatchObject({
+      changes: 1,
+      userIds: [gone === wrote[0] ? t.owner.id : t.editor.id],
+    });
+    expect(await t.details(lost!)).toEqual([
+      {
+        id: 'one',
+        kind: 'changed',
+        before: { type: 'paragraph', text: 'first' },
+        after: { type: 'paragraph', text: gone },
+      },
+    ]);
+
+    // It comes back below, and only once.
+    expect((await t.restoreBody(lost!)).statusCode).toBe(200);
+    expect(await t.body()).toEqual([kept, gone, 'second']);
+    expect((await t.restoreBody(lost!)).statusCode).toBe(200);
+    expect(await t.body()).toEqual([kept, gone, 'second']);
+    expect(await t.lostBodies()).toEqual([]);
+  }
+});
+
+it('keeps what was written in a paragraph another had deleted', async () => {
+  const t = await setUp();
+  await t.createBody();
+  const device = await t.openDevice(t.editor);
+  await t.write(t.owner, (blocks) => {
+    delete blocks.two;
+  });
+  await device((blocks) => {
+    blocks.two!.content = say('second and');
+  })();
+  await device((blocks) => {
+    blocks.two!.content = say('second and more');
+  })();
+  // What somebody takes away themselves is not lost.
+  await device((blocks) => {
+    blocks.own = line('own', t.recordId, 'a3', 'thought better of it');
+  })();
+  await device((blocks) => {
+    delete blocks.own;
+  })();
+  expect(await t.body()).toEqual(['first']);
+
+  const lost = await t.lostBodies();
+  expect(shorten(lost)).toEqual([['lost-body', 1, [t.editor.id]]]);
+  expect(await t.details(lost[0]!)).toMatchObject([
+    { id: 'two', after: { text: 'second and more' } },
+  ]);
+  expect((await t.restoreBody(lost[0]!)).statusCode).toBe(200);
+  expect(await t.body()).toEqual(['first', 'second and more']);
+});
+
+it('lists the value and the title that lost, once', async () => {
+  const note = field('text', 'Note');
+  const take = field('number', 'Take');
+  for (let run = 0; run < 4; run += 1) {
+    const t = await setUp([note, take]);
+    const write = (person: Person, name: string, value: number) =>
+      t.prepare<RecordAttributes>(person, minute, (record) => {
+        record.name = name;
+        record.fields[note.id] = text(`note ${name}`);
+        record.fields[take.id] = { type: 'number', value };
+      });
+    const sends = [await write(t.owner, 'x', 1), await write(t.editor, 'y', 2)];
+    for (const send of sends) await send();
+    const { entries } = await t.list();
+    const written = entries
+      .filter(({ kind }) => !kind.endsWith('body'))
+      .map((entry) => shorten([entry])[0]![2])
+      .sort();
+    expect(written).toEqual([1, 2, 'note x', 'note y', 'x', 'y']);
+  }
+});
+
+it('lists what one person lost on two devices', async () => {
+  const note = field('text', 'Note');
+  for (let run = 0; run < 4; run += 1) {
+    const t = await setUp([note]);
+    const write = (value: string) =>
+      t.prepare<RecordAttributes>(t.editor, minute, ({ fields }) => {
+        fields[note.id] = text(value);
+      });
+    const sends = [await write('on the phone'), await write('at the desk')];
+    for (const send of sends) await send();
+    const written = shorten((await t.list()).entries).map(([, , to]) => to);
+    expect(written.sort()).toEqual(['at the desk', 'on the phone']);
+  }
+});
+
+it('lists an edit whose base is missing until the base arrives', async () => {
+  const t = await setUp();
+  await t.createBody();
+  const device = await t.openDevice(t.editor);
+  const base = device((blocks) => {
+    blocks.three = line('three', t.recordId, 'a2', 'third');
+  });
+  const next = device((blocks) => {
+    blocks.three!.content = say('third goes on');
+  });
+  await next();
+  // Others are not held up by it.
+  await t.write(t.owner, (blocks) => {
+    blocks.one!.content = say('first, changed');
+  });
+  expect(await t.body()).toEqual(['first, changed', 'second']);
+  const [lost] = await t.lostBodies();
+  expect((await t.details(lost!))[0]!.after!.text).toContain('goes on');
+
+  await base();
+  expect(await t.body()).toEqual(['first, changed', 'second', 'third goes on']);
+  expect(await t.lostBodies()).toEqual([]);
+  expect((await t.restoreBody(lost!)).statusCode).toBe(404);
+});
+
+it('puts the words back when their paragraph cannot be told', async () => {
+  const t = await setUp();
+  await t.createBody();
+  const device = await t.openDevice(t.editor);
+  device((blocks) => {
+    blocks.three = line('three', t.recordId, 'a2', 'x');
+  });
+  await device((blocks) => {
+    blocks.three!.content = say('xabc');
+  })();
+  const [lost] = await t.lostBodies();
+  expect((await t.restoreBody(lost!)).statusCode).toBe(200);
+  const written = await t.body();
+  expect(written.slice(0, 2)).toEqual(['first', 'second']);
+  expect(written[2]).toContain('abc');
+  expect((await t.restoreBody(lost!)).statusCode).toBe(200);
+  expect(await t.body()).toEqual(written);
+});
+
+it('lists a value whose column cannot be told without its base', async () => {
+  const note = field('text', 'Note');
+  const t = await setUp([note]);
+  const doc = await t.readDoc('node_updates', t.recordId);
+  const write = (value: string) => {
+    const record = doc.getObject<RecordAttributes>();
+    record.fields[note.id] = text(value);
+    return doc.update(getNodeModel('record').attributesSchema, record)!;
+  };
+  const send = async (data: Uint8Array) => {
+    const createdAt = new Date().toISOString();
+    const response = await t.request(t.editor, 'mutations', {
+      mutations: [
+        {
+          id: generateId(IdType.Mutation),
+          createdAt,
+          type: 'node.update',
+          data: {
+            nodeId: t.recordId,
+            updateId: generateId(IdType.Update),
+            createdAt,
+            data: encodeState(data),
+          },
+        },
+      ],
+    });
+    expect(response.body).toContain(`"status":${MutationStatus.OK}`);
+  };
+  const [base, next] = [write('sky'), write('sky and sea')];
+  await send(next);
+  expect(shorten((await t.list()).entries)).toEqual([
+    ['lost-text', 'sky and sea', t.editor.id],
+  ]);
+  await send(base);
+  expect(shorten((await t.list()).entries)).toEqual([
+    ['field', null, 'sky and sea', t.editor.id],
+  ]);
+});
+
+it('counts the 30 days from when an edit arrived', async () => {
+  const note = field('text', 'Note');
+  const t = await setUp([note]);
+  await t.createBody();
+  const device = await t.openDevice(t.editor);
+  const written = device((blocks) => {
+    blocks.two!.content = say('second, from a long trip');
+  }, 40 * day);
+  const value = await t.prepare<RecordAttributes>(
+    t.editor,
+    40 * day,
+    ({ fields }) => {
+      fields[note.id] = text('from a long trip');
+    }
+  );
+  const early = await t.prepare<RecordAttributes>(
+    t.editor,
+    41 * day,
+    (record) => {
+      record.name = 'cut_020';
+    }
+  );
+  await t.write(t.owner, (blocks) => {
+    delete blocks.two;
+  });
+  await early();
+  await value();
+  await written();
+
+  const read = async () => shorten((await t.list()).entries).slice(-3);
+  const expected = [
+    ['field', null, 'from a long trip', t.editor.id],
+    ['lost-body', 1, [t.editor.id]],
+    ['name', 'cut_010', 'cut_020', t.editor.id],
+  ];
+  const sorted = (rows: unknown[]) => rows.map((row) => String(row)).sort();
+  expect(sorted(await read())).toEqual(sorted(expected));
+  const count = async () =>
+    (await t.readDoc('node_updates', t.recordId)) &&
+    (
+      await database
+        .selectFrom('node_updates')
+        .select('id')
+        .where('node_id', '=', t.recordId)
+        .execute()
+    ).length;
+  const all = await count();
+  await mergeUpdates(t.recordId, async () => {
+    await nodeUpdatesMergeHandler({ type: 'node.updates.merge' });
+    await documentUpdatesMergeHandler({ type: 'document.updates.merge' });
+  });
+  expect(await count()).toBe(all);
+  expect(sorted(await read())).toEqual(sorted(expected));
+});
+
+it('lists what is lost to updates that are one by now', async () => {
+  const t = await setUp();
+  await t.createBody();
+  const device = await t.openDevice(t.editor);
+  await t.write(t.owner, (blocks) => {
+    blocks.one!.content = say('first, changed');
+  });
+  await t.write(t.owner, (blocks) => {
+    delete blocks.two;
+  });
+  await sql`update document_updates
+    set created_at = created_at - interval '40 days', received_at = null
+    where document_id = ${t.recordId}`.execute(database);
+  await mergeUpdates(t.recordId, () =>
+    documentUpdatesMergeHandler({ type: 'document.updates.merge' })
+  );
+  const { rows } = await sql`select id from document_updates
+    where document_id = ${t.recordId}`.execute(database);
+  expect(rows).toHaveLength(1);
+
+  await device((blocks) => {
+    blocks.two!.content = say('written offline');
+  })();
+  const [lost] = await t.lostBodies();
+  expect((await t.details(lost!)).map(({ after }) => after?.text)).toEqual([
+    expect.stringContaining('written offline'),
+  ]);
+  expect((await t.restoreBody(lost!)).statusCode).toBe(200);
+  expect((await t.body()).join()).toContain('written offline');
+});
+
+it('shows what was written and gone within one entry', async () => {
+  const long = (letter: string, length = 150) => letter.repeat(length);
+  for (const [name, end] of [
+    ['emptied', {}],
+    ['replaced', { new: long('n', 900) }],
+  ] as [string, Record<string, string>][]) {
+    const t = await setUp();
+    await t.createBody();
+    await t.passTime();
+    for (const [at, id] of ['p', 'q', 'r'].entries())
+      await t.write(t.editor, (blocks) => {
+        blocks[id] = line(id, t.recordId, `a${at + 2}`, long(id));
+      });
+    await t.write(t.owner, (blocks) => {
+      for (const id of Object.keys(blocks)) delete blocks[id];
+      for (const [id, value] of Object.entries(end))
+        blocks[id] = line(id, t.recordId, 'a0', value);
+    });
+
+    const [taken, wrote, ...others] = await t.bodies();
+    expect(others, name).toEqual([]);
+    expect(shorten([taken!, wrote!]), name).toEqual([
+      ['body', 5 + Object.keys(end).length, [t.owner.id]],
+      ['body', 3, [t.editor.id]],
+    ]);
+    expect(
+      (await t.details(taken!)).map((change) => change.before?.text)
+    ).toEqual(
+      expect.arrayContaining(['first', 'second', long('p'), long('r')])
+    );
+    expect((await t.restoreBody(taken!)).statusCode).toBe(200);
+    expect(await t.body()).toEqual([
+      'first',
+      'second',
+      long('p'),
+      long('q'),
+      long('r'),
+    ]);
+  }
+});
+
+it('shows a value that arrives after the type of its column changed', async () => {
+  const price = field('text', 'Price');
+  const t = await setUp([price]);
+  await t.set(t.owner, 90 * minute, price, text('10'));
+  const late = await t.prepare<RecordAttributes>(
+    t.editor,
+    80 * minute,
+    ({ fields }) => {
+      fields[price.id] = text('20');
+    }
+  );
+  const later = await t.prepare<RecordAttributes>(
+    t.owner,
+    70 * minute,
+    ({ fields }) => {
+      fields[price.id] = text('30');
+    }
+  );
+  const started = await t.request(t.owner, 'field-changes/start', {
+    databaseId: t.databaseId,
+    fieldId: price.id,
+    type: 'number',
+  });
+  expect(started.statusCode, started.body).toBe(200);
+  for (let job = jobs.shift(); job; job = jobs.shift())
+    await runFieldChange(job);
+  await late();
+  await later();
+  // Which of the two stays is up to chance, the other one is listed as lost.
+  const written = shorten((await t.list()).entries).map(([, , to]) => to);
+  expect(written.sort()).toEqual([10, 20, 30]);
 });

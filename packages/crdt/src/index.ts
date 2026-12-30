@@ -7,6 +7,8 @@ import { z } from 'zod/v4';
 
 import { ZOD_TEXT_DESCRIPTION } from '@colanode/core';
 
+export * from './update-log';
+
 export const encodeState = (state: Uint8Array) => {
   return fromUint8Array(state);
 };
@@ -173,6 +175,18 @@ export class YDoc {
       this.doc,
       typeof update === 'string' ? toUint8Array(update) : update
     );
+  }
+
+  /** Whether all of this is there and shown. */
+  public holds(range: { client: number; clock: number; end: number }): boolean {
+    const { store } = this.doc;
+    if (Y.getState(store, range.client) < range.end) return false;
+    for (let at = range.clock; at < range.end; ) {
+      const item = Y.getItem(store, Y.createID(range.client, at));
+      if (item.deleted) return false;
+      at = item.id.clock + item.length;
+    }
+    return true;
   }
 
   public getState(): Uint8Array {

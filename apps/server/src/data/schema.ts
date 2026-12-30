@@ -154,6 +154,7 @@ interface NodeUpdateTable {
   revision: ColumnType<string, never, never>;
   data: ColumnType<Uint8Array, Uint8Array, Uint8Array>;
   created_at: ColumnType<Date, Date, never>;
+  received_at: ColumnType<Date | null, never, never>;
   created_by: ColumnType<string, string, never>;
   merged_updates: ColumnType<
     UpdateMergeMetadata[] | null,
@@ -301,6 +302,7 @@ interface DocumentUpdateTable {
   revision: ColumnType<string, never, never>;
   data: ColumnType<Uint8Array, Uint8Array, Uint8Array>;
   created_at: ColumnType<Date, Date, never>;
+  received_at: ColumnType<Date | null, never, never>;
   created_by: ColumnType<string, string, never>;
   merged_updates: ColumnType<
     UpdateMergeMetadata[] | null,

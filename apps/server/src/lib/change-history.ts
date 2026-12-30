@@ -3,6 +3,8 @@ import { sql, type Kysely, type Transaction } from 'kysely';
 import {
   compareString,
   getNodeModel,
+  previousFieldIds,
+  previousFields,
   readCellAsNow,
   type DocumentContent,
   type FieldAttributes,
@@ -11,11 +13,12 @@ import {
   type HistoryBodyRange,
   type HistoryCell,
   type HistoryEntry,
+  type HistoryLostRange,
   type HistoryResponse,
   type PageAttributes,
   type RecordAttributes,
 } from '@colanode/core';
-import { YDoc } from '@colanode/crdt';
+import { YDoc, type LostPart, type LostView } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { withBodyRead } from '@colanode/server/lib/body-reads';
@@ -24,16 +27,29 @@ import {
   restoreBlocks,
 } from '@colanode/server/lib/body-restore';
 import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
-import { documentHistoryCutoff } from '@colanode/server/lib/document-history-retention';
+import {
+  documentHistoryCutoff,
+  updateReceivedAt,
+} from '@colanode/server/lib/document-history-retention';
 import { persistDocumentUpdate } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { createLogger } from '@colanode/server/lib/logger';
+import {
+  describeLostBody,
+  groupWindow,
+  hiddenText,
+  readLostBody,
+  restoreLostBody,
+  StoredHistory,
+  textLength,
+  type LostGroup,
+  type StoredUpdate,
+} from '@colanode/server/lib/lost-edits';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 const logger = createLogger('server:lib:change-history');
 const pageSize = 50;
-const groupWindow = 5 * 60_000;
 /** How far the clock of a device may be off, where no revision tells. */
 const clockSlack = 60_000;
 const restoreAttempts = 10;
@@ -83,13 +99,6 @@ const readEditable = async (
   };
 };
 
-type Update = {
-  revision: string;
-  data: Uint8Array;
-  created_at: Date;
-  created_by: string;
-};
-
 const revisionKey = (revision: string) => String(revision).padStart(19, '0');
 const entryId = (at: Date, kind: string, revision: string) =>
   `${at.toISOString()}.${kind}.${revisionKey(revision)}`;
@@ -106,38 +115,37 @@ type Group = {
   revision: string;
   before: HistoryCell | string;
   after: HistoryCell | string;
+  /** Which updates this is about. */
+  updates: Set<number>;
 };
+
+const asKey = (value: HistoryCell | string) =>
+  typeof value === 'string' ? value : cellKey(value);
+
+/** Files have no value a cell could show. */
+const shownFields = (fields: FieldAttributes[]) =>
+  fields.filter(({ type }) => type !== 'file');
 
 /**
  * What changed in the title and the values, from the updates every edit
- * leaves. Updates from before `cutoff` only say what there was: merging gives
- * them a later revision, so they do not come in order.
+ * leaves.
  */
-export const readValueChanges = (
-  updates: Update[],
-  fields: FieldAttributes[],
-  cutoff: Date
-): HistoryEntry[] => {
+const readValueChanges = (
+  { updates, start }: StoredHistory,
+  fields: FieldAttributes[]
+) => {
   const doc = new YDoc();
-  const old = updates.filter((update) => update.created_at <= cutoff);
-  const recent = updates
-    .filter((update) => update.created_at > cutoff)
-    .sort((a, b) =>
-      compareString(revisionKey(a.revision), revisionKey(b.revision))
-    );
-  for (const { data } of old) doc.applyUpdate(data);
+  for (const { data } of updates.slice(0, start)) doc.applyUpdate(data);
 
-  // Files have no value a cell could show.
-  const columns = fields.filter(({ type }) => type !== 'file');
+  const columns = shownFields(fields);
   const groups = new Map<string, Group[]>();
   const add = (
     key: string,
-    update: Update,
+    index: number,
     before: Group['before'],
     after: Group['after']
   ) => {
-    const asKey = (value: Group['before']) =>
-      typeof value === 'string' ? value : cellKey(value);
+    const update = updates[index]!;
     const known = groups.get(key) ?? [];
     groups.set(key, known);
     const last = known.at(-1);
@@ -148,13 +156,14 @@ export const readValueChanges = (
       // Going back is always an entry of its own. What it took away would
       // otherwise be nowhere in the list.
       !known.some((group) => asKey(group.before) === asKey(after));
-    if (isSame)
+    if (isSame) {
+      last.updates.add(index);
       Object.assign(last, {
         at: update.created_at,
         revision: update.revision,
         after,
       });
-    else
+    } else
       known.push({
         start: update.created_at.getTime(),
         at: update.created_at,
@@ -162,18 +171,20 @@ export const readValueChanges = (
         revision: update.revision,
         before,
         after,
+        updates: new Set([index]),
       });
   };
 
   let before = doc.getObject<Attributes>();
-  let previous: Update | undefined;
-  for (const update of recent) {
+  let previous: StoredUpdate | undefined;
+  for (let index = start; index < updates.length; index += 1) {
+    const update = updates[index]!;
     doc.applyUpdate(update.data);
     const after = doc.getObject<Attributes>();
     // The first one makes the page or row.
     if (before.type && after.type) {
       const [from, to] = [before.name ?? '', after.name ?? ''];
-      if (from !== to) add('name', update, from, to);
+      if (from !== to) add('name', index, from, to);
       if (before.type === 'record' && after.type === 'record') {
         // A change of a column's type writes with the time and the person of
         // the edit before it.
@@ -187,7 +198,7 @@ export const readValueChanges = (
           const earlier = readCellAsNow(old, field);
           if (cellKey(earlier) === cellKey(cell)) continue;
           if (converts && !old[field.id] && now[field.id]) continue;
-          add(field.id, update, earlier, cell);
+          add(field.id, index, earlier, cell);
         }
       }
     }
@@ -195,7 +206,7 @@ export const readValueChanges = (
     previous = update;
   }
 
-  return [...groups].flatMap(([key, entries]) =>
+  const entries = [...groups].flatMap(([key, entries]) =>
     entries.map((group): HistoryEntry => {
       const base = {
         id: entryId(group.at, key, group.revision),
@@ -218,16 +229,169 @@ export const readValueChanges = (
           };
     })
   );
+  return {
+    entries,
+    now: before,
+    /** Whether an entry ends with this value and is about this update. */
+    shows: (key: string, index: number, value: Group['after']) =>
+      !!groups
+        .get(key)
+        ?.some(
+          (group) =>
+            group.updates.has(index) && asKey(group.after) === asKey(value)
+        ),
+  };
+};
+
+/** The name or the columns a lost edit was about, by their names of today. */
+const lostKeys = (fields: FieldAttributes[]) => {
+  const known = new Map([['name', 'name']]);
+  for (const field of shownFields(fields))
+    for (const id of [field.id, ...previousFieldIds(field)])
+      known.set(id, field.id);
+  return ({ keys }: { keys: Set<string | null> }) =>
+    new Set(
+      [...keys].flatMap((key) =>
+        key === null ? [null] : (known.get(key) ?? [])
+      )
+    );
+};
+
+const isMany = ({ type }: FieldAttributes) =>
+  type === 'multi_select' || type === 'relation' || type === 'collaborator';
+
+/** The value an edit brought, where only the edit itself tells of it. */
+const readPart = (
+  parts: LostPart[],
+  field: FieldAttributes,
+  now: Fields
+): HistoryCell => {
+  for (const version of [field, ...previousFields(field).reverse()]) {
+    const part = parts.find(({ key }) => key === version.id);
+    if (!part) continue;
+    const { type: types, value: values = [] } = part.values;
+    const type = types?.at(-1) ?? now[version.id]?.type;
+    if (part.text) return { [version.id]: { type: 'text', value: part.text } };
+    if (values.length === 0) continue;
+    const value =
+      type === 'string_array' || isMany(version)
+        ? { type: 'string_array', value: values }
+        : { type: type ?? typeof values.at(-1), value: values.at(-1) };
+    return { [version.id]: value as FieldValue };
+  }
+  return {};
+};
+
+/** What can be read of a value when its column is not known. */
+const readable = (value: unknown): string => {
+  if (Array.isArray(value)) return value.map(readable).join(', ');
+  if (value !== null && typeof value === 'object')
+    return 'value' in value ? readable(value.value) : '';
+  return value === null || value === undefined ? '' : String(value);
+};
+
+const readLostValues = (
+  { key, last }: LostGroup,
+  views: LostView<Attributes>[],
+  history: StoredHistory,
+  fields: FieldAttributes[],
+  { now, shows }: ReturnType<typeof readValueChanges>
+): HistoryEntry[] => {
+  const field = fields.find(({ id }) => id === key);
+  const versions = field
+    ? [field.id, ...previousFieldIds(field).reverse()]
+    : [];
+  const read = (attributes: Attributes, newer: string[] = []) => {
+    if (!field) return attributes.name ?? '';
+    const values = {
+      ...((attributes.type === 'record' && attributes.fields) || {}),
+    };
+    for (const id of newer) delete values[id];
+    return readCellAsNow(values, field);
+  };
+
+  return views.flatMap(({ edit, states, parts }, at): HistoryEntry[] => {
+    const update = history.updates[edit.update]!;
+    const id = entryId(last.created_at, `lost-${key ?? ''}`, last.revision);
+    const base = {
+      id: at ? `${id}.${at}` : id,
+      at: update.created_at.toISOString(),
+      userIds: [update.created_by],
+    };
+    const nameless = (part?: LostPart) =>
+      part?.text ||
+      Object.entries(part?.values ?? {})
+        .flatMap(([name, values]) =>
+          name === 'type' ? [] : values.map(readable).filter(Boolean)
+        )
+        .join(', ');
+    if (key === null) {
+      const text = nameless(parts.find((part) => part.key === null));
+      return text ? [{ ...base, kind: 'lost-text', text }] : [];
+    }
+
+    // Who wrote before the type of the column changed did not see the value it
+    // was changed to, which would hide theirs here.
+    const written = versions.findIndex((version) =>
+      parts.some((part) => part.key === version)
+    );
+    const newer = versions.slice(0, Math.max(0, written));
+    const before = states && read(states.before, newer);
+    const after = states
+      ? read(states.written, newer)
+      : field
+        ? readPart(parts, field, (now.type === 'record' && now.fields) || {})
+        : nameless(parts.find((part) => part.key === key));
+    const isEmpty = !after || asKey(after) === asKey({});
+    if (
+      isEmpty ||
+      (before !== null && asKey(before) === asKey(after)) ||
+      asKey(read(now)) === asKey(after) ||
+      shows(key, edit.update, after)
+    )
+      return [];
+    return typeof after === 'string'
+      ? [{ ...base, kind: 'lost-name', before: before as string | null, after }]
+      : [
+          {
+            ...base,
+            kind: 'lost-field',
+            fieldId: key,
+            before: before as HistoryCell | null,
+            after,
+          },
+        ];
+  });
 };
 
 type BodyEntry = Extract<HistoryEntry, { kind: 'body' }>;
+/** With the places of its edits among the updates. */
+type StoredBodyEntry = { entry: BodyEntry; edits: number[] };
+
+const describeEdits = (
+  { updates }: StoredHistory,
+  edits: number[],
+  from: string,
+  otherwise: Date
+) => {
+  const made = edits.map((index) => updates[index]!);
+  const at = made.reduce(
+    (latest, { created_at }) => (created_at > latest ? created_at : latest),
+    made[0]?.created_at ?? otherwise
+  );
+  return {
+    id: entryId(at, 'body', from),
+    at: at.toISOString(),
+    userIds: [...new Set(made.map((update) => update.created_by))],
+  };
+};
 
 /** One entry for each stored copy of the body, without what it changed. */
 const readBodyEntries = async (
   db: Db,
   documentId: string,
-  cutoff: Date
-): Promise<BodyEntry[]> => {
+  history: StoredHistory
+): Promise<StoredBodyEntry[]> => {
   const document = await db
     .selectFrom('documents')
     .select('revision')
@@ -242,14 +406,8 @@ const readBodyEntries = async (
     .orderBy('revision', 'asc')
     .execute();
   if (!copies.length) return [];
-  const updates = await db
-    .selectFrom('document_updates')
-    .select(['revision', 'created_at', 'created_by'])
-    .where('document_id', '=', documentId)
-    .orderBy('revision', 'asc')
-    .execute();
+  const { updates, start } = history;
   const known = new Set(updates.map(({ revision }) => String(revision)));
-  const recent = updates.filter((update) => update.created_at > cutoff);
 
   return copies.map(({ revision, captured_at }, index) => {
     const next = copies[index + 1];
@@ -259,28 +417,27 @@ const readBodyEntries = async (
     // was carried over to them can only be told apart by their times.
     const within =
       known.has(from) || (known.has(to) && !copies[index - 1])
-        ? (update: (typeof recent)[number]) =>
+        ? (update: StoredUpdate) =>
             BigInt(update.revision) > BigInt(from) &&
             (!next || BigInt(update.revision) <= BigInt(to))
-        : (update: (typeof recent)[number]) => {
+        : (update: StoredUpdate) => {
             const time = update.created_at.getTime() + clockSlack;
             return (
               time >= captured_at.getTime() &&
               (!next || time < next.captured_at.getTime())
             );
           };
-    const edits = recent.filter(within);
-    const at = edits.reduce(
-      (latest, { created_at }) => (created_at > latest ? created_at : latest),
-      edits[0]?.created_at ?? captured_at
+    const edits = updates.flatMap((update, at) =>
+      at >= start && within(update) ? [at] : []
     );
     return {
-      id: entryId(at, 'body', from),
-      at: at.toISOString(),
-      userIds: [...new Set(edits.map((update) => update.created_by))],
-      kind: 'body',
-      range: { from, to },
-      changes: 0,
+      edits,
+      entry: {
+        ...describeEdits(history, edits, from, captured_at),
+        kind: 'body',
+        range: { from, to },
+        changes: 0,
+      },
     };
   });
 };
@@ -311,7 +468,7 @@ const readBodyAt = async (
   const cutoff = await readCutoff(db);
   const updates = await db
     .selectFrom('document_updates')
-    .select(['revision', 'data', 'created_at'])
+    .select(['revision', 'data', updateReceivedAt.as('received_at')])
     .where('document_id', '=', documentId)
     .execute();
   if (!updates.some((update) => String(update.revision) === revision))
@@ -321,7 +478,7 @@ const readBodyAt = async (
       .filter(
         (update) =>
           BigInt(update.revision) <= BigInt(revision) ||
-          update.created_at <= cutoff
+          update.received_at <= cutoff
       )
       .map(({ data }) => data)
   );
@@ -335,6 +492,113 @@ const readCutoff = async (db: Db) =>
       .executeTakeFirstOrThrow()
   ).cutoff;
 
+/** So much text between the two ends of an entry is worth an entry. */
+const hiddenLength = 200;
+const hiddenShare = 0.2;
+
+/**
+ * The body entries of a page of the list. One is told in two when something
+ * was written and taken away again between its ends, and opening it would not
+ * show that there was any.
+ */
+const readBodyPage = async (
+  db: Db,
+  nodeId: string,
+  stored: StoredBodyEntry[],
+  history: StoredHistory
+): Promise<HistoryEntry[]> => {
+  // The body after one entry is the one before the next newer one.
+  let newer: { revision: string; content: DocumentContent | null } | null =
+    null;
+  const readOnce = async (revision: string) => {
+    if (newer?.revision !== revision)
+      newer = { revision, content: await readBodyAt(db, nodeId, revision) };
+    return newer.content;
+  };
+  type Hidden = { at: number; length: number; was: DocumentContent };
+  type Open = StoredBodyEntry & {
+    before: DocumentContent;
+    after: DocumentContent;
+    points: Set<number>;
+    hidden?: Hidden;
+  };
+  const entries: HistoryEntry[] = [];
+  const open: Open[] = [];
+  const removals = new Set(
+    stored.length ? (await history.readLog()).removals : []
+  );
+  for (const { entry, edits } of stored) {
+    const after = await readOnce(entry.range.to);
+    const before = await readOnce(entry.range.from);
+    if (!before || !after) continue;
+    const isEmptied = textLength(after.blocks ?? {}) === 0;
+    // Before the first one there is what the entry begins with.
+    const points = edits
+      .slice(1)
+      .filter((index) => isEmptied || removals.has(index));
+    if (points.length) {
+      open.push({ entry, edits, before, after, points: new Set(points) });
+      continue;
+    }
+    const changes = compareDocumentBodies(before, after).length;
+    if (changes) entries.push({ ...entry, changes });
+  }
+
+  await history.replay<DocumentContent>(
+    open.flatMap(({ points }) => [...points]),
+    (at, was) => {
+      for (const one of open) {
+        if (!one.points.has(at)) continue;
+        const blocks = was.blocks ?? {};
+        const after = one.after.blocks ?? {};
+        const length = hiddenText(blocks, one.before.blocks ?? {}, after);
+        const isMuch =
+          length >= hiddenLength && length >= textLength(blocks) * hiddenShare;
+        if (
+          length > (one.hidden?.length ?? 0) &&
+          (isMuch || textLength(after) === 0)
+        )
+          one.hidden = { at, length, was };
+      }
+    }
+  );
+  for (const { entry, edits, before, after, hidden } of open) {
+    const { from, to } = entry.range;
+    if (!hidden) {
+      const changes = compareDocumentBodies(before, after).length;
+      if (changes) entries.push({ ...entry, changes });
+      continue;
+    }
+    const middle = String(history.updates[hidden.at - 1]!.revision);
+    const otherwise = new Date(entry.at);
+    entries.push(
+      {
+        ...describeEdits(
+          history,
+          edits.filter((index) => index >= hidden.at),
+          middle,
+          otherwise
+        ),
+        kind: 'body',
+        range: { from: middle, to },
+        changes: compareDocumentBodies(hidden.was, after).length,
+      },
+      {
+        ...describeEdits(
+          history,
+          edits.filter((index) => index < hidden.at),
+          from,
+          otherwise
+        ),
+        kind: 'body',
+        range: { from, to: middle },
+        changes: compareDocumentBodies(before, hidden.was).length,
+      }
+    );
+  }
+  return entries;
+};
+
 export const readChangeHistory = (
   workspace: WorkspaceContext,
   nodeId: string,
@@ -343,70 +607,130 @@ export const readChangeHistory = (
   withBodyRead(async (trx) => {
     const editable = await readEditable(trx, workspace, nodeId);
     if (!editable) return null;
+    const { fields } = editable;
     const cutoff = await readCutoff(trx);
-    const updates = await trx
-      .selectFrom('node_updates')
-      .select(['revision', 'data', 'created_at', 'created_by'])
-      .where('node_id', '=', nodeId)
-      .execute();
+    const values = await StoredHistory.read(trx, 'node', nodeId, cutoff);
+    const body = await StoredHistory.read(trx, 'document', nodeId, cutoff);
+    const changes = readValueChanges(values, fields);
+    const lostId = ({ key, last }: LostGroup, kind: string) =>
+      entryId(last.created_at, `${kind}-${key ?? ''}`, last.revision);
+
     const all = [
-      ...readValueChanges(updates, editable.fields, cutoff),
-      ...(await readBodyEntries(trx, nodeId, cutoff)),
+      ...changes.entries.map((value) => ({ id: value.id, value })),
+      ...(await readBodyEntries(trx, nodeId, body)).map((stored) => ({
+        id: stored.entry.id,
+        stored,
+      })),
+      ...(await values.lostGroups(lostKeys(fields))).map((lostValue) => ({
+        id: lostId(lostValue, 'lost'),
+        lostValue,
+      })),
+      ...(await body.lostGroups()).map((lostBody) => ({
+        id: lostId(lostBody, 'lostbody'),
+        lostBody,
+      })),
     ]
-      .filter((entry) => !before || entry.id < before)
+      .filter(({ id }) => !before || id < before)
       .sort((a, b) => compareString(b.id, a.id));
     const page = all.slice(0, pageSize);
 
-    const entries: HistoryEntry[] = [];
-    // The body after one entry is the one before the next newer one.
-    let newer: { revision: string; content: DocumentContent | null } | null =
-      null;
-    const readOnce = async (revision: string) => {
-      if (newer?.revision !== revision)
-        newer = {
-          revision,
-          content: await readBodyAt(trx, nodeId, revision),
-        };
-      return newer.content;
-    };
-    for (const entry of page) {
-      if (entry.kind !== 'body') {
-        entries.push(entry);
-        continue;
+    const entries: HistoryEntry[] = page.flatMap((row) =>
+      'value' in row ? [row.value] : []
+    );
+    entries.push(
+      ...(await readBodyPage(
+        trx,
+        nodeId,
+        page.flatMap((row) => ('stored' in row ? [row.stored] : [])),
+        body
+      ))
+    );
+
+    const lostValues = page.flatMap((row) =>
+      'lostValue' in row ? [row.lostValue] : []
+    );
+    const views = await values.readLost<Attributes>(
+      lostValues.map(({ edits }) => edits)
+    );
+    for (const [at, group] of lostValues.entries())
+      entries.push(
+        ...readLostValues(group, views[at]!, values, fields, changes)
+      );
+
+    const lostBodies = page.flatMap((row) =>
+      'lostBody' in row ? [row.lostBody] : []
+    );
+    if (lostBodies.length) {
+      const now = readBlocks(body);
+      const views = await body.readLost<DocumentContent>(
+        lostBodies.map(({ edits }) => edits)
+      );
+      for (const [at, group] of lostBodies.entries()) {
+        const { edits, last } = group;
+        const lost = describeLostBody(readLostBody(views[at]!, now));
+        if (lost.length)
+          entries.push({
+            id: lostId(group, 'lostbody'),
+            at: last.created_at.toISOString(),
+            userIds: [last.created_by],
+            kind: 'lost-body',
+            range: {
+              lostFrom: body.updates[edits[0]!.update]!.id,
+              lostTo: last.id,
+            },
+            changes: lost.length,
+          });
       }
-      const after = await readOnce(entry.range.to);
-      const earlier = await readOnce(entry.range.from);
-      const changes =
-        earlier && after ? compareDocumentBodies(earlier, after).length : 0;
-      if (changes) entries.push({ ...entry, changes });
     }
     return {
-      entries,
+      entries: entries.sort((a, b) => compareString(b.id, a.id)),
       nextCursor: all.length > page.length ? page.at(-1)!.id : null,
     };
   });
 
+const readBlocks = ({ updates }: StoredHistory) =>
+  new YDoc(updates.map(({ data }) => data)).getObject<DocumentContent>()
+    .blocks ?? {};
+
+/** What the lost edits of one entry wrote, or null when none is lost now. */
+const readLostRange = async (
+  db: Db,
+  nodeId: string,
+  { lostFrom, lostTo }: HistoryLostRange
+) => {
+  const cutoff = await readCutoff(db);
+  const history = await StoredHistory.read(db, 'document', nodeId, cutoff);
+  const edits = await history.lostBetween(lostFrom, lostTo);
+  if (!edits.length) return null;
+  const [views] = await history.readLost<DocumentContent>([edits]);
+  return readLostBody(views!, readBlocks(history));
+};
+
 export const readBodyChanges = (
   workspace: WorkspaceContext,
   nodeId: string,
-  range: HistoryBodyRange
+  range: HistoryBodyRange | HistoryLostRange
 ): Promise<HistoryBodyChange[] | null> =>
   withBodyRead(async (trx) => {
     if (!(await readEditable(trx, workspace, nodeId))) return null;
+    if ('lostFrom' in range) {
+      const lost = await readLostRange(trx, nodeId, range);
+      return lost && describeLostBody(lost);
+    }
     const before = await readBodyAt(trx, nodeId, range.from);
     const after = await readBodyAt(trx, nodeId, range.to);
     return before && after ? compareDocumentBodies(before, after) : null;
   });
 
 /**
- * Puts back the blocks one entry changed, as an edit of the person who asks.
+ * Puts back the blocks one entry changed or lost, as an edit of the person who asks.
  * What others write meanwhile stays: the body is read again when it is not
  * the one this was worked out from any more.
  */
 export const restoreBodyChanges = async (
   workspace: WorkspaceContext,
   nodeId: string,
-  range: HistoryBodyRange
+  range: HistoryBodyRange | HistoryLostRange
 ): Promise<'restored' | 'locked' | null> => {
   for (let attempt = 1; ; attempt += 1) {
     try {
@@ -432,11 +756,29 @@ export const restoreBodyChanges = async (
   }
 };
 
+type Blocks = DocumentContent['blocks'];
+
+const planRestore = async (
+  db: Db,
+  nodeId: string,
+  range: HistoryBodyRange | HistoryLostRange
+): Promise<((now: Blocks) => Blocks) | null> => {
+  if ('lostFrom' in range) {
+    const lost = await readLostRange(db, nodeId, range);
+    return lost && ((now) => restoreLostBody(nodeId, now, lost));
+  }
+  const before = await readBodyAt(db, nodeId, range.from);
+  const after = await readBodyAt(db, nodeId, range.to);
+  return before && after
+    ? (now) => restoreBlocks(nodeId, now, before.blocks, after.blocks)
+    : null;
+};
+
 const tryRestore = async (
   trx: Transaction<DatabaseSchema>,
   workspace: WorkspaceContext,
   nodeId: string,
-  range: HistoryBodyRange
+  range: HistoryBodyRange | HistoryLostRange
 ) => {
   const editable = await readEditable(trx, workspace, nodeId);
   if (!editable) return null;
@@ -448,10 +790,9 @@ const tryRestore = async (
     .where('id', '=', nodeId)
     .where('workspace_id', '=', workspace.id)
     .executeTakeFirst();
-  const before = await readBodyAt(trx, nodeId, range.from);
-  const after = await readBodyAt(trx, nodeId, range.to);
+  const putBack = await planRestore(trx, nodeId, range);
   const schema = getNodeModel(node.type).documentSchema;
-  if (!document || !before || !after || !schema) return null;
+  if (!document || !putBack || !schema) return null;
 
   const updates = await trx
     .selectFrom('document_updates')
@@ -462,7 +803,7 @@ const tryRestore = async (
   const current = doc.getObject<DocumentContent>();
   const update = doc.update(schema, {
     ...current,
-    blocks: restoreBlocks(nodeId, current.blocks, before.blocks, after.blocks),
+    blocks: putBack(current.blocks ?? {}),
   });
   if (!update) return { rootId: null };
 
