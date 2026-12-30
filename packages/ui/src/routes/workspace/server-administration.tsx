@@ -1,4 +1,5 @@
 import { createRoute, redirect } from '@tanstack/react-router';
+import { useEffect } from 'react';
 
 import { AccessMonitor } from '@colanode/ui/components/accounts/access-monitor';
 import { AccountApprovals } from '@colanode/ui/components/accounts/account-approvals';
@@ -13,6 +14,7 @@ import { IpRestrictionSettings } from '@colanode/ui/components/accounts/ip-restr
 import { ServerAppearanceSettings } from '@colanode/ui/components/accounts/server-appearance-settings';
 import { ServerBrowserStorageSettings } from '@colanode/ui/components/accounts/server-browser-storage-settings';
 import { ServerNoticeSettings } from '@colanode/ui/components/accounts/server-notice-settings';
+import { ServerOperators } from '@colanode/ui/components/accounts/server-operators';
 import { ServerStorage } from '@colanode/ui/components/accounts/storage/server-storage';
 import { ServerUsage } from '@colanode/ui/components/accounts/usage/server-usage';
 import { WorkspaceCreationManagement } from '@colanode/ui/components/accounts/workspace-creation-management';
@@ -62,6 +64,7 @@ const SectionPanels = ({
           <AccountVerificationSettings accountId={accountId} />
           <AccountApprovals accountId={accountId} />
           <AccountSuspensions accountId={accountId} />
+          <ServerOperators accountId={accountId} />
           <WorkspaceCreationManagement accountId={accountId} />
         </>
       );
@@ -113,6 +116,14 @@ const ServerAdministration = () => {
   const allowed =
     capability.data?.operation === 'management-capability' &&
     capability.data.server;
+  // The list of operators shows when each of them was last here. Nothing on
+  // this page depends on whether the server heard it.
+  useEffect(() => {
+    if (allowed)
+      void window.colanode
+        .executeMutation({ type: 'server-operator.opened', accountId })
+        .catch(() => undefined);
+  }, [allowed, accountId]);
   return (
     <Container
       type="full"
