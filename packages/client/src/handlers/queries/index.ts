@@ -20,6 +20,7 @@ import {
   IpRestrictionPreviewQueryHandler,
   IpRestrictionQueryHandler,
 } from './accounts/ip-restriction';
+import { ServerOperatorsQueryHandler } from './accounts/server-operators';
 import {
   ServerStoragePreviewQueryHandler,
   ServerStorageQueryHandler,
@@ -111,6 +112,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'user.previous-access': new UserPreviousAccessQueryHandler(app),
     'account.verification-settings': new AccountVerificationQueryHandler(app),
     'ip-restriction.get': new IpRestrictionQueryHandler(app),
+    'server-operators.get': new ServerOperatorsQueryHandler(app),
     'ip-restriction.preview': new IpRestrictionPreviewQueryHandler(app),
     'agent.keys': new AgentKeysQueryHandler(app),
     'server.storage': new ServerStorageQueryHandler(app),

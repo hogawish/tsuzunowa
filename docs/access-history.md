@@ -24,8 +24,9 @@ itself (sign-in, a background job, or the configuration).
 - Workspace settings for Agents and space creation, the people who may create
   spaces, permission to create workspaces, and the account verification mode
 - Pages that move to another place, because that changes what they inherit
-- Server operators: the one who registers with the setup link, and changes to the
-  configuration when the server starts with them
+- Server operators: the one who registers with the setup link, those who are added
+  or removed in the app or added on the server, and changes to the configuration
+  when the server starts with them
 - The IP restriction: whether it is on, and that its addresses changed, but not
   the addresses (see [IP restriction](ip-restriction.md))
 

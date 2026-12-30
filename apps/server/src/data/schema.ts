@@ -474,6 +474,11 @@ interface ServerOperatorTable {
   added_at: ColumnType<Date, never, never>;
 }
 
+interface ServerOperatorVisitTable {
+  account_id: ColumnType<string, string, never>;
+  opened_at: ColumnType<Date, Date, Date>;
+}
+
 interface ServerSetupTable {
   id: ColumnType<number, never, never>;
   state: ColumnType<'new' | 'waiting' | 'done', never, 'waiting' | 'done'>;
@@ -932,6 +937,7 @@ export interface DatabaseSchema {
   workspace_group_grants: WorkspaceGroupGrantTable;
   content_reviews: ContentReviewTable;
   server_operators: ServerOperatorTable;
+  server_operator_visits: ServerOperatorVisitTable;
   server_setup: ServerSetupTable;
   workspace_creation_audit: WorkspaceCreationAuditTable;
   workspace_space_creators: WorkspaceSpaceCreatorTable;
