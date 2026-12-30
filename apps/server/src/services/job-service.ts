@@ -117,6 +117,15 @@ class JobService {
       }
     );
     await this.jobQueue?.upsertJobScheduler(
+      'node.clean.scan',
+      { every: 600000 },
+      {
+        name: 'node.clean.scan',
+        data: { type: 'node.clean.scan' } satisfies JobInput,
+        opts: { removeOnFail: 20 },
+      }
+    );
+    await this.jobQueue?.upsertJobScheduler(
       'body.search.refresh',
       { every: 2000 },
       {

@@ -625,14 +625,28 @@ export const createNodeFromMutation = async (
   mutation: CreateNodeMutationData
 ): Promise<MutationStatus> => {
   const lap = nodeTimingEnabled ? nodeTiming.getStore()?.laps() : undefined;
-  const existingNode = await fetchNode(mutation.nodeId);
+  // Asked for together, as an import creates many nodes one after another.
+  const known = await database
+    .selectFrom('nodes')
+    .select(['workspace_id', sql<string | null>`null`.as('left_root_id')])
+    .where('id', '=', mutation.nodeId)
+    .unionAll(
+      database
+        .selectFrom('node_tombstones')
+        .select(['workspace_id', 'root_id as left_root_id'])
+        .where('id', '=', mutation.nodeId)
+    )
+    .execute();
+  lap?.('existing');
+  const existingNode = known.find((row) => row.left_root_id === null);
   if (existingNode) {
     return existingNode.workspace_id === workspace.id
       ? MutationStatus.OK
       : MutationStatus.NOT_FOUND;
   }
-  const tombstones = await fetchTombstoneRoots(mutation.nodeId);
-  lap?.('existing');
+  const tombstones = known.flatMap(({ workspace_id, left_root_id }) =>
+    left_root_id ? [{ workspace_id, root_id: left_root_id }] : []
+  );
   if (tombstones.length > 0)
     return answerDeletedNode(workspace.id, mutation.nodeId, tombstones);
 
@@ -713,13 +727,21 @@ export const createNodeFromMutation = async (
         return null;
       }
       if (parentId) {
-        const parent = await trx
+        // Held until the node is there, so that none of what it is in can be
+        // deleted without it. Moves come first, and then the deepest node, as
+        // everywhere else that takes several of these.
+        await waitForSpaceMoves(trx, rootId);
+        const ids = tree.map((node) => node.id).reverse();
+        const held = await trx
           .selectFrom('nodes')
-          .select(['id', 'root_id'])
-          .where('id', '=', parentId)
+          .select('root_id')
+          .where('id', 'in', ids)
           .where('workspace_id', '=', workspace.id)
-          .executeTakeFirst();
-        if (!parent || parent.root_id !== rootId) return null;
+          .orderBy(sql`array_position(${ids}::varchar[], id)`)
+          .forKeyShare()
+          .execute();
+        if (held.length < ids.length) return 'gone' as const;
+        if (held.some((node) => node.root_id !== rootId)) return null;
       }
       if (
         attributes.type === 'space' &&
@@ -793,6 +815,7 @@ export const createNodeFromMutation = async (
 
     lap?.('transactionEnd');
     if (!result) return MutationStatus.FORBIDDEN;
+    if (result === 'gone') return MutationStatus.NOT_FOUND;
     const { createdCollaborations } = result;
 
     eventBus.publish({
@@ -1162,9 +1185,13 @@ const tryDeleteNodeFromMutation = async (
       .executeTakeFirst();
 
     if (upload) {
-      await deleteStoredFile(upload);
-
-      await deleteUploadRow(upload.file_id, upload.upload_id);
+      try {
+        await deleteStoredFile(upload);
+        await deleteUploadRow(upload.file_id, upload.upload_id);
+      } catch (error) {
+        // The cleanup below removes it as well, and the node is gone already.
+        logger.warn(error, 'Could not remove the file of a deleted node');
+      }
     }
   }
 
@@ -1175,13 +1202,18 @@ const tryDeleteNodeFromMutation = async (
     workspaceId: workspace.id,
   });
 
-  await jobService.addJob({
-    type: 'node.clean',
-    nodeId: mutation.nodeId,
-    parentId: node.parent_id,
-    workspaceId: workspace.id,
-    userId: workspace.user.id,
-  });
+  try {
+    await jobService.addJob({
+      type: 'node.clean',
+      nodeId: mutation.nodeId,
+      parentId: node.parent_id,
+      workspaceId: workspace.id,
+      userId: workspace.user.id,
+    });
+  } catch (error) {
+    // The deletion stands. The scan for unfinished cleanups finds this one.
+    logger.error(error, 'Could not queue the cleanup of a deleted node');
+  }
 
   return MutationStatus.OK;
 };
