@@ -180,6 +180,27 @@ const keepSelection = (editor: Editor, ydoc: YDoc) => {
     });
 };
 
+/** Makes the document say what `content` says. Null when it does already. */
+const writeBody = (ydoc: YDoc, content: RichTextContent) => {
+  const hasBody = !!ydoc.getObject<RichTextContent>()?.blocks;
+  // Found out later, the change that makes the body would be lost.
+  if (!hasBody) richTextContentSchema.parse(content);
+  const changes = [
+    // The body that holds the blocks is made with the first edit. It is not part
+    // of that edit: undone with it, the document would not be valid, and what
+    // others wrote in the body would go too.
+    hasBody
+      ? null
+      : ydoc.update(
+          richTextContentSchema,
+          { type: 'rich_text', blocks: {} },
+          { undoable: false }
+        ),
+    ydoc.update(richTextContentSchema, content),
+  ].filter((change) => change !== null);
+  return changes.length > 0 ? mergeUpdates(changes) : null;
+};
+
 const hasNoContent = (ydoc: YDoc) =>
   Object.values(ydoc.getObject<RichTextContent>()?.blocks ?? {}).every(
     (block) => block.type === 'paragraph' && !block.content?.length
@@ -241,6 +262,9 @@ export const DocumentEditor = ({
   // them, and what is typed on top of them would be lost with them.
   const undoneUpdates = useRef(new Set<string>());
   const [undoneCount, setUndoneCount] = useState(0);
+  // The next save is one new edit on top of what is stored, with all that is on
+  // screen in it.
+  const startsAnew = useRef(false);
   // What others write meanwhile waits until nothing is typed or composed. An
   // edit that is stored comes back and shows it. This is for when none does.
   const [settledCount, setSettledCount] = useState(0);
@@ -279,6 +303,40 @@ export const DocumentEditor = ({
     setUnreadable(isUnreadable.current);
   };
 
+  /**
+   * The document here has edits that are not stored and never will be, while
+   * what is stored may have some by others that are not on screen yet. Written
+   * over what is stored, the screen would take those back. So the two are put
+   * together first, and what that adds to what is stored is the new edit.
+   */
+  const saveAnew = (content: RichTextContent) => {
+    writeBody(ydocRef.current, content);
+    const together = new YDoc(ydocRef.current.getState(), node.id);
+    const shown = together.getObject<RichTextContent>();
+    const editor = editorRef.current;
+    const restoreSelection = editor && keepSelection(editor, together);
+    if (stored.current.state) together.applyUpdate(stored.current.state.state);
+    for (const update of stored.current.updates)
+      together.applyUpdate(update.data);
+    const body = together.getObject<RichTextContent>();
+
+    const ydoc = buildYDoc(
+      node.id,
+      stored.current.state,
+      stored.current.updates
+    );
+    const change = writeBody(ydoc, body);
+    ydocRef.current = ydoc;
+    startsAnew.current = false;
+    if (editor && !editor.isDestroyed && !isEqual(shown, body)) {
+      showBody(editor, buildEditorContent(node.id, body));
+      restoreSelection?.();
+    }
+    return change;
+  };
+  const saveAnewRef = useRef(saveAnew);
+  saveAnewRef.current = saveAnew;
+
   const debouncedSave = useMemo(
     () =>
       debounce(
@@ -286,7 +344,9 @@ export const DocumentEditor = ({
           if (
             !editingAllowed.current ||
             isUnreadable.current ||
-            undoneUpdates.current.size > 0
+            undoneUpdates.current.size > 0 ||
+            // The body on screen may be replaced. That would cut a word short.
+            (startsAnew.current && editorRef.current?.view.composing)
           )
             return;
           try {
@@ -312,29 +372,15 @@ export const DocumentEditor = ({
               type: 'rich_text',
               blocks: afterBlocks,
             };
-            // Found out later, the change that makes the body would be lost.
-            if (!beforeBlocks) richTextContentSchema.parse(afterContent);
-
-            const changes = [
-              // The body that holds the blocks is made with the first edit. It is
-              // not part of that edit: undone with it, the document would not be
-              // valid, and what others wrote in the body would go too.
-              beforeBlocks
-                ? null
-                : ydocRef.current.update(
-                    richTextContentSchema,
-                    { type: 'rich_text', blocks: {} },
-                    { undoable: false }
-                  ),
-              ydocRef.current.update(richTextContentSchema, afterContent),
-            ].filter((change) => change !== null);
+            const change = startsAnew.current
+              ? saveAnewRef.current(afterContent)
+              : writeBody(ydocRef.current, afterContent);
 
             // A word that is being composed is saved once it is finished. Waiting
             // for it with the words before would never end while typing goes on.
             hasPendingChanges.current = !!editorRef.current?.view.composing;
 
-            if (changes.length > 0)
-              saveBody(workspace.userId, node.id, mergeUpdates(changes));
+            if (change) saveBody(workspace.userId, node.id, change);
             else {
               reportUnchangedBody(workspace.userId, node.id);
               setSettledCount((count) => count + 1);
@@ -680,11 +726,7 @@ export const DocumentEditor = ({
       saveScreen: () => {
         if (isUnreadable.current) return;
         dropUnsavedUpdates(workspace.userId, node.id);
-        ydocRef.current = buildYDoc(
-          node.id,
-          stored.current.state,
-          stored.current.updates
-        );
+        startsAnew.current = true;
         hasPendingChanges.current = true;
         debouncedSave(editor.getJSON());
         debouncedSave.flush();
@@ -721,7 +763,6 @@ export const DocumentEditor = ({
       // Until they have left the list, the body cannot be built without them.
       if (updates.some(({ id }) => undoneUpdates.current.has(id))) return;
       undoneUpdates.current.clear();
-      ydocRef.current = buildYDoc(node.id, state, updates);
       // They build on what was taken out, so they cannot be saved as they are.
       if (
         !isUnreadable.current &&
@@ -730,9 +771,12 @@ export const DocumentEditor = ({
         hasPendingChanges.current = true;
       if (hasPendingChanges.current && editingAllowed.current) {
         // Someone is typing. What is on screen is saved as one new edit.
+        startsAnew.current = true;
         debouncedSave(editor.getJSON());
         return;
       }
+      startsAnew.current = false;
+      ydocRef.current = buildYDoc(node.id, state, updates);
       const selection = getRelativeSelection(editor);
       showBody(
         editor,
