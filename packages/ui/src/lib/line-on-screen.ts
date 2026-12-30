@@ -13,7 +13,7 @@ const isThing = (node: Node) =>
 export const readLine = (line: Node): string => {
   if (line.nodeType === Node.TEXT_NODE) return line.nodeValue ?? '';
   if (isThing(line)) return THING;
-  return [...line.childNodes].map(readLine).join('');
+  return Array.from(line.childNodes).map(readLine).join('');
 };
 
 /** How much of that text is before a place in it. */
@@ -23,10 +23,10 @@ export const textOffset = (line: Node, node: Node, offset: number): number => {
     if (at.nodeType === Node.TEXT_NODE)
       before += Math.min(index, at.nodeValue?.length ?? 0);
     else
-      for (const child of [...at.childNodes].slice(0, index))
+      for (const child of Array.from(at.childNodes).slice(0, index))
         before += readLine(child).length;
     if (at === line || !at.parentNode) return before;
-    index = [...at.parentNode.childNodes].indexOf(at as ChildNode);
+    index = Array.from(at.parentNode.childNodes).indexOf(at as ChildNode);
     at = at.parentNode;
   }
 };
@@ -63,7 +63,7 @@ export const placeInText = (line: Node, offset: number) => {
   const parent: Node = last.parentNode!;
   return {
     node: parent,
-    offset: [...parent.childNodes].indexOf(last as ChildNode) + 1,
+    offset: Array.from(parent.childNodes).indexOf(last as ChildNode) + 1,
   };
 };
 
