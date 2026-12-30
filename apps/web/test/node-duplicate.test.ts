@@ -87,9 +87,12 @@ const setup = async (role: NodeRole = 'editor') => {
   const synced = { all: true };
 
   const get = vi.fn((url: string) => {
-    const [, kind, id, part] = /\/(bodies|files)\/([^/]+)(?:\/(\w+))?$/.exec(
-      url
-    )!;
+    if (url.endsWith('/files/download-limits'))
+      return { json: async () => ({ spaces: [] }) };
+    const [, kind, id, part] =
+      /\/(bodies|files)\/([^/?]+)(?:\/(\w+)|\?purpose=copy-in-space)?$/.exec(
+        url
+      )!;
     if (kind === 'files') {
       const file = remoteFiles.get(id!) ?? httpError(404);
       return file instanceof Error

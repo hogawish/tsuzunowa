@@ -36,6 +36,7 @@ import {
 import { isArchived } from '@colanode/server/lib/archive-filter';
 import { persistDocumentUpdate } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import { authorizeFileRead } from '@colanode/server/lib/file-downloads';
 import {
   fetchNodeUpdates,
   mapNode,
@@ -634,17 +635,31 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             return null;
           const upload = await tx
             .selectFrom('uploads')
-            .select([...storedFileColumns, 'uploaded_at'])
+            .select([
+              ...storedFileColumns,
+              'uploaded_at',
+              'created_by',
+              'mime_type',
+            ])
             .where('file_id', '=', file.id)
             .where('workspace_id', '=', workspace.id)
             .where('version_id', '=', file.version)
             .executeTakeFirst();
-          return upload?.uploaded_at ? { upload, name: file.name } : null;
+          return upload?.uploaded_at
+            ? {
+                upload,
+                name: file.name,
+                tree: tree.map(mapNode),
+                reader: workspace.user,
+              }
+            : null;
         }
       );
       if (!stored) return reply.code(404).send(unavailable);
       try {
-        const download = await readStoredFile(stored.upload);
+        // What a key reads leaves the app, so pictures are no exception.
+        const access = await authorizeFileRead(stored, 'agent');
+        const download = await readStoredFile(stored.upload, access);
         // An agent reads the bytes, so no type is passed on.
         setFileHeaders(reply, { name: stored.name });
         return reply.send(download.stream);

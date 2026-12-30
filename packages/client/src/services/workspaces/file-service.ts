@@ -36,6 +36,7 @@ import {
 } from '@colanode/client/types/files';
 import { LocalFileNode } from '@colanode/client/types/nodes';
 import {
+  ApiErrorCode,
   FileAttributes,
   FileStatus,
   IdType,
@@ -43,6 +44,7 @@ import {
   extractFileSubtype,
   generateId,
   formatBytes,
+  type SpaceDownloadLimitsOutput,
 } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:file');
@@ -61,6 +63,9 @@ export class FileService {
   private readonly app: AppService;
   private readonly workspace: WorkspaceService;
   private readonly filesDir: string;
+  private downloadLimits: { spaceIds: Set<string>; readAt: number } | null =
+    null;
+  private readonly refusedDownloads = new Set<string>();
 
   /** Between a new file and the row that says it belongs here. */
   private readonly newFiles = new AsyncLock();
@@ -256,24 +261,77 @@ export class FileService {
   }
 
   /**
+   * Whether this person may download a file, or null when the server cannot
+   * say. This decides what the app offers. The server decides again by itself.
+   */
+  public async canDownload(
+    fileId: string,
+    fresh = false
+  ): Promise<boolean | null> {
+    const unknown = () => (this.refusedDownloads.has(fileId) ? false : null);
+    const { client, server } = this.workspace.account;
+    if (!server.isAvailable) return unknown();
+    const url = `v1/workspaces/${this.workspace.workspaceId}/files`;
+    const timeout = ms('5 seconds');
+    try {
+      const node = await fetchNode(this.workspace.database, fileId);
+      // Most spaces have no limit, and one answer covers all of their files.
+      const maxAge = fresh ? ms('5 seconds') : ms('1 minute');
+      if (
+        !this.downloadLimits ||
+        Date.now() - this.downloadLimits.readAt > maxAge
+      ) {
+        const { spaces } = await client
+          .get(`${url}/download-limits`, { timeout })
+          .json<SpaceDownloadLimitsOutput>();
+        this.downloadLimits = {
+          spaceIds: new Set(spaces.map((space) => space.spaceId)),
+          readAt: Date.now(),
+        };
+      }
+      const canDownload =
+        node && !this.downloadLimits.spaceIds.has(node.rootId)
+          ? true
+          : (
+              await client
+                .get(`${url}/${fileId}/download-permission`, { timeout })
+                .json<{ canDownload: boolean }>()
+            ).canDownload;
+      if (canDownload) this.refusedDownloads.delete(fileId);
+      else this.refusedDownloads.add(fileId);
+      return canDownload;
+    } catch {
+      return unknown();
+    }
+  }
+
+  /**
    * Puts the bytes of a file on this device under another file id, from the
    * copy held here or else from the server. The new file then owes nothing to
-   * the old one, which may be deleted at any time.
+   * the old one, which may be deleted at any time. A copy in another space can
+   * be read by other people, so it needs the permission to download.
    *
    * Returns the size, or null when the bytes are nowhere to be had: the upload
-   * never finished, or the server no longer holds the file. Throws when they
+   * never finished, the server no longer holds the file, or this person may
+   * not copy it. Throws when they
    * could not be read this time but may be another time.
    */
   public async copyContent(
     source: LocalFileNode,
-    fileId: string
+    fileId: string,
+    toOtherSpace: boolean
   ): Promise<number | null> {
+    const refused = (await this.canDownload(source.id, toOtherSpace)) === false;
+    if (refused && toOtherSpace) return null;
     const held = await this.workspace.database
       .selectFrom('local_files')
       .select(['path', 'download_status'])
       .where('id', '=', source.id)
       .executeTakeFirst();
+    // Which files can be shown, and so copied within the space, is for the
+    // server to say.
     const heldPath =
+      !refused &&
       held?.download_status === DownloadStatus.Completed &&
       (await this.app.fs.exists(held.path))
         ? held.path
@@ -319,7 +377,7 @@ export class FileService {
     let response: Response;
     try {
       response = await this.workspace.account.client.get(
-        `v1/workspaces/${this.workspace.workspaceId}/files/${source.id}`
+        `v1/workspaces/${this.workspace.workspaceId}/files/${source.id}?purpose=${toOtherSpace ? 'copy' : 'copy-in-space'}`
       );
     } catch (error) {
       if (
@@ -455,6 +513,17 @@ export class FileService {
       .where('id', '=', fileId)
       .executeTakeFirst();
 
+    if (
+      autoDownload &&
+      updatedLocalFile?.download_status === DownloadStatus.Failed &&
+      updatedLocalFile.download_error_code ===
+        ApiErrorCode.FileDownloadNotAllowed
+    ) {
+      // The limit of the space may have changed since.
+      const pending = await this.downloadAgain(fileId, DownloadStatus.Failed);
+      if (pending) return pending;
+    }
+
     if (updatedLocalFile) {
       const file = mapNode(node) as LocalFileNode;
       const path = this.buildFilePath(fileId, file.extension);
@@ -484,38 +553,11 @@ export class FileService {
       ) {
         // A completed row can outlive an evicted or legacy-named cache file.
         // Claim recovery once so concurrent preview reads do not requeue it.
-        const pending = await this.workspace.database
-          .updateTable('local_files')
-          .set({
-            download_status: DownloadStatus.Pending,
-            download_progress: 0,
-            download_retries: 0,
-            download_completed_at: null,
-            download_error_code: null,
-            download_error_message: null,
-          })
-          .where('id', '=', fileId)
-          .where('download_status', '=', DownloadStatus.Completed)
-          .returningAll()
-          .executeTakeFirst();
-        if (pending) {
-          await this.app.jobs.addJob({
-            type: 'local.file.download',
-            userId: this.workspace.userId,
-            fileId,
-          });
-          const localFile = mapLocalFile(pending, null);
-          eventBus.publish({
-            type: 'local.file.updated',
-            workspace: {
-              workspaceId: this.workspace.workspaceId,
-              userId: this.workspace.userId,
-              accountId: this.workspace.accountId,
-            },
-            localFile,
-          });
-          return localFile;
-        }
+        const pending = await this.downloadAgain(
+          fileId,
+          DownloadStatus.Completed
+        );
+        if (pending) return pending;
         updatedLocalFile = await this.workspace.database
           .selectFrom('local_files')
           .selectAll()
@@ -571,6 +613,45 @@ export class FileService {
       localFile: localFile,
     });
 
+    return localFile;
+  }
+
+  /** Queues a download again, unless its status is no longer this one. */
+  private async downloadAgain(
+    fileId: string,
+    from: DownloadStatus
+  ): Promise<LocalFile | null> {
+    const pending = await this.workspace.database
+      .updateTable('local_files')
+      .set({
+        download_status: DownloadStatus.Pending,
+        download_progress: 0,
+        download_retries: 0,
+        download_completed_at: null,
+        download_error_code: null,
+        download_error_message: null,
+      })
+      .where('id', '=', fileId)
+      .where('download_status', '=', from)
+      .returningAll()
+      .executeTakeFirst();
+    if (!pending) return null;
+
+    await this.app.jobs.addJob({
+      type: 'local.file.download',
+      userId: this.workspace.userId,
+      fileId,
+    });
+    const localFile = mapLocalFile(pending, null);
+    eventBus.publish({
+      type: 'local.file.updated',
+      workspace: {
+        workspaceId: this.workspace.workspaceId,
+        userId: this.workspace.userId,
+        accountId: this.workspace.accountId,
+      },
+      localFile,
+    });
     return localFile;
   }
 

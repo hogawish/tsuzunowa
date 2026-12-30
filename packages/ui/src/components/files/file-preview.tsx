@@ -39,6 +39,13 @@ export const FilePreview = ({ file }: FilePreviewProps) => {
     return <FileNoPreview mimeType={file.mimeType} />;
   }
 
+  if (
+    localFile.downloadStatus === DownloadStatus.Failed &&
+    localFile.downloadErrorCode === ApiErrorCode.FileDownloadNotAllowed
+  ) {
+    return <FileNoPreview mimeType={file.mimeType} />;
+  }
+
   if (localFile.downloadStatus !== DownloadStatus.Completed) {
     if (localFile.downloadErrorCode === ApiErrorCode.FileUnavailable) {
       return <FileUnavailable mimeType={file.mimeType} />;

@@ -56,6 +56,7 @@ export const SharedFileBlock = ({
       const request = await window.colanode.executeQuery({
         type: 'file.download.request.get',
         id: file.id,
+        purpose: 'view',
         userId,
       });
       if (!request) throw new Error('File is unavailable.');
@@ -95,6 +96,9 @@ export const SharedFileBlock = ({
       data-export-image-name={isImage ? file.name : undefined}
       data-export-image-align={imageLayout.imageAlign}
       data-export-image-width={isImage ? imageLayout.imageWidth : undefined}
+      data-export-refused={
+        file.canDownload === undefined ? undefined : !file.canDownload
+      }
       data-export-attachment-id={file.id}
       data-export-attachment-name={file.name}
       data-export-attachment-mime={file.mimeType}
@@ -156,7 +160,7 @@ export const SharedFileBlock = ({
             Preview
           </Button>
         )}
-        <FileSaveButton file={file} remoteOnly />
+        <FileSaveButton file={file} remoteOnly canDownload={file.canDownload} />
       </div>
     </div>
   );
