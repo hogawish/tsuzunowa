@@ -20,13 +20,17 @@ export interface ContentReviewItem {
   status: ContentReviewStatus;
   name: string;
   preview: string;
-  targetSpaceId: string;
-  targetSpaceName: string;
+  /** Null, like the name, when this person cannot open the destination. */
+  targetSpaceId: string | null;
+  targetSpaceName: string | null;
+  /** Whether this person can edit the destination. Older servers leave it out. */
+  canPublish?: boolean;
   submittedBy: string;
   submittedAt: string;
   decidedBy: string | null;
   decidedAt: string | null;
   comment: string;
+  /** Also null when it was published where this person cannot open it. */
   publishedNodeId: string | null;
 }
 export interface ContentReviewResponse {
