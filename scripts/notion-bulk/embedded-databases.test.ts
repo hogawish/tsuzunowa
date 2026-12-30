@@ -119,7 +119,7 @@ async function planned(
               [...bodyMutations(db, node.id)].map(({ data }) => data.data)
             ).getObject() as { blocks?: Record<string, Block> }
           ).blocks ?? {}
-        );
+        ).sort((a, b) => (a.index < b.index ? -1 : 1));
       await check({
         summary,
         at: (notionId) => {
@@ -151,7 +151,12 @@ async function planned(
         );
   });
 }
-type Block = { id: string; type: string; attrs?: Record<string, unknown> };
+type Block = {
+  id: string;
+  type: string;
+  index: string;
+  attrs?: Record<string, unknown>;
+};
 const databases = (blocks: Block[]) =>
   blocks.filter(({ type }) => type === 'database').map(({ attrs }) => attrs!);
 const whole = (files: Files) => [{ [EXPORT + '-Part-1.zip']: files }];
