@@ -1,6 +1,7 @@
 import { sql, type Transaction } from 'kysely';
 
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { holdSyncPosition } from '@colanode/server/lib/sync-position';
 
 /**
  * Gives the history of these nodes new revisions, in the order of the old
@@ -17,7 +18,8 @@ export const renewHistory = async (
   for (const [table, owner, sequence] of [
     ['node_updates', 'node_id', 'node_updates_revision_sequence'],
     ['document_updates', 'document_id', 'document_updates_revision_sequence'],
-  ] as const)
+  ] as const) {
+    await holdSyncPosition(trx, table, rootId);
     await sql`
       UPDATE ${sql.table(table)} AS target
       SET root_id = ${rootId}, revision = renumbered.revision
@@ -30,6 +32,7 @@ export const renewHistory = async (
       ) AS renumbered
       WHERE target.id = renumbered.id
     `.execute(trx);
+  }
 
   // A writer that read a row before this finds its revision gone, and looks
   // up again what the person may do.

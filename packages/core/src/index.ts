@@ -60,6 +60,7 @@ export * from './types/notion-migration';
 export * from './types/notion-page-transfer';
 export * from './types/notion-sync';
 export * from './types/node-catch-up';
+export * from './types/node-check';
 export * from './types/database-ahead';
 export * from './types/node-ahead';
 export * from './types/file-ahead';

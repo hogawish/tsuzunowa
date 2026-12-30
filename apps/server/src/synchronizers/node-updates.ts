@@ -51,6 +51,7 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
 
     const { filesAfter, archives } = this.input;
     try {
+      const position = await this.readPosition('node_updates', this.input.rootId);
       const nodesUpdates = await database
         .selectFrom('node_updates')
         .leftJoin('documents', (join) =>
@@ -63,6 +64,7 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
         .where('node_updates.root_id', '=', this.input.rootId)
         .where('node_updates.workspace_id', '=', this.user.workspaceId)
         .where('node_updates.revision', '>', this.cursor)
+        .where('node_updates.revision', '<=', position)
         .$if(filesAfter !== undefined, (query) =>
           query.where((eb) =>
             eb.or([

@@ -1,0 +1,293 @@
+import { sha256 } from 'js-sha256';
+import { sql } from 'kysely';
+
+import { filesOnOpenCursorKey } from '@colanode/client/services/workspaces/file-ahead-service';
+import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
+import {
+  createDebugger,
+  formatNodeCheck,
+  IdType,
+  nodeCatchUpPageSize,
+  nodeCheckRangeLimit,
+  nodeCheckRangeSize,
+  type NodeCheckInput,
+  type NodeCheckOutput,
+} from '@colanode/core';
+
+const debug = createDebugger('desktop:service:sync-repair');
+
+/** Kept with the cursors, so that it goes away with them. */
+const WORKSPACE_KEY = 'repair';
+const rootKey = (rootId: string) => `${rootId}.repair`;
+const REREAD = '1';
+const DONE = '2';
+
+// Everybody gets the new version at about the same time.
+const LONGEST_DELAY_MS = 2 * 60_000;
+
+type LocalNode = { id: string; revision: string };
+type Check = {
+  active: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  /** What is being written of an answer. */
+  writing: Promise<void>;
+};
+
+/**
+ * Servers before `nodeCheck` could pass over a change that was saved at the
+ * same moment as another one, and never send it. This makes up for it once on
+ * each device that has read from such a server.
+ *
+ * Streams that hold little are read again from the start. Nodes are compared
+ * with those on the server, and only what differs is asked for. What was
+ * written here and not sent yet stays as it is.
+ */
+export class SyncRepairService {
+  private readonly checks = new Map<string, Check>();
+  private queue: Promise<void> = Promise.resolve();
+  private closed = false;
+
+  constructor(private readonly workspace: WorkspaceService) {}
+
+  private get isSupported() {
+    return (
+      this.workspace.account.server.server.attributes.nodeCheck === true &&
+      !this.workspace.readOnDemand
+    );
+  }
+
+  /** Before the streams of the workspace start. */
+  public async prepareWorkspace(): Promise<void> {
+    await this.prepare(
+      WORKSPACE_KEY,
+      ['users', 'users.guest', 'collaborations'],
+      ['collaborations'],
+      DONE
+    );
+  }
+
+  /** Before the streams of a space start. */
+  public async prepareRoot(rootId: string): Promise<void> {
+    await this.prepare(
+      rootKey(rootId),
+      ['node.tombstones', 'node.reactions', 'node.interactions'].flatMap(
+        (name) => [`${rootId}.${name}`, `${rootId}.${name}.chat-disabled`]
+      ),
+      [`${rootId}.node.updates`, filesOnOpenCursorKey(rootId)].flatMap(
+        (key) => [key, `${key}.chat-disabled`]
+      ),
+      REREAD,
+      // Which pages have been asked for their files. One of these files can
+      // have been passed over as well.
+      `${rootId}.files.`
+    );
+  }
+
+  private async prepare(
+    key: string,
+    cursors: string[],
+    /** Tell whether anything was read here before. */
+    evidence: string[],
+    next: string,
+    askedFiles?: string
+  ) {
+    if (!this.isSupported) return;
+    try {
+      await this.workspace.database.transaction().execute(async (trx) => {
+        const rows = await trx
+          .selectFrom('cursors')
+          .select('key')
+          .where('key', 'in', [key, ...evidence])
+          .execute();
+        if (rows.some((row) => row.key === key)) return;
+        if (rows.length > 0)
+          await trx
+            .deleteFrom('cursors')
+            .where((eb) =>
+              eb.or([
+                eb('key', 'in', cursors),
+                ...(askedFiles
+                  ? [
+                      eb.and([
+                        eb('key', 'like', `${askedFiles}%`),
+                        eb('key', 'not in', evidence),
+                      ]),
+                    ]
+                  : []),
+              ])
+            )
+            .execute();
+        await trx
+          .insertInto('cursors')
+          .values({
+            key,
+            value: rows.length > 0 ? next : DONE,
+            created_at: new Date().toISOString(),
+          })
+          .execute();
+      });
+    } catch (error) {
+      debug(`Could not prepare ${key}: ${error}`);
+    }
+  }
+
+  /** Once the stream of a space has nothing left to read. */
+  public checkLater(rootId: string, filesAfter: string | undefined): void {
+    if (this.closed || !this.isSupported || this.checks.has(rootId)) return;
+    const check: Check = { active: true, writing: Promise.resolve() };
+    this.checks.set(rootId, check);
+    void this.isWaiting(rootId).then((isWaiting) => {
+      if (!isWaiting || !check.active) return;
+      check.timer = setTimeout(() => {
+        // One space at a time.
+        this.queue = this.queue.then(() => this.run(rootId, filesAfter, check));
+      }, Math.random() * LONGEST_DELAY_MS);
+    });
+  }
+
+  /** Resolves once nothing more of an answer is written. */
+  public async invalidate(rootId?: string): Promise<void> {
+    if (rootId === undefined) this.closed = true;
+    const writing: Promise<void>[] = [];
+    for (const [id, check] of [...this.checks]) {
+      if (rootId !== undefined && id !== rootId) continue;
+      check.active = false;
+      clearTimeout(check.timer);
+      this.checks.delete(id);
+      writing.push(check.writing);
+    }
+    await Promise.all(writing);
+  }
+
+  private async isWaiting(rootId: string): Promise<boolean> {
+    const row = await this.workspace.database
+      .selectFrom('cursors')
+      .select('value')
+      .where('key', '=', rootKey(rootId))
+      .executeTakeFirst()
+      .catch(() => undefined);
+    return String(row?.value) === REREAD;
+  }
+
+  private async run(
+    rootId: string,
+    filesAfter: string | undefined,
+    check: Check
+  ): Promise<void> {
+    const canContinue = () => {
+      const membership = this.workspace.collaborations.getCollaboration(rootId);
+      return check.active && !!membership && !membership.deleted_at;
+    };
+    if (!canContinue()) return;
+    try {
+      await this.compare(rootId, filesAfter, check, canContinue);
+      if (!canContinue()) return;
+      await this.workspace.database
+        .updateTable('cursors')
+        .set({ value: DONE, updated_at: new Date().toISOString() })
+        .where('key', '=', rootKey(rootId))
+        .execute();
+    } catch (error) {
+      debug(`Could not check ${rootId}: ${error}`);
+      // The next time that the stream comes to its end, or the next start.
+      if (this.checks.get(rootId) === check) this.checks.delete(rootId);
+    }
+  }
+
+  private async compare(
+    rootId: string,
+    filesAfter: string | undefined,
+    check: Check,
+    canContinue: () => boolean
+  ): Promise<void> {
+    let ranges: { from: string; nodes: LocalNode[] }[] = [];
+    let from = '';
+    for (let isLast = false; !isLast; ) {
+      const nodes = await this.readNodes(rootId, filesAfter, from);
+      isLast = nodes.length <= nodeCheckRangeSize;
+      const following = nodes[nodeCheckRangeSize]?.id;
+      ranges.push({ from, nodes: nodes.slice(0, nodeCheckRangeSize) });
+      from = following ?? from;
+      if (!canContinue()) return;
+      if (isLast || ranges.length === nodeCheckRangeLimit) {
+        const missing = await this.findMissing(
+          rootId,
+          filesAfter,
+          ranges,
+          following
+        );
+        for (
+          let index = 0;
+          index < missing.length && canContinue();
+          index += nodeCatchUpPageSize
+        )
+          await this.workspace.nodes.readNodesNow(
+            missing.slice(index, index + nodeCatchUpPageSize),
+            canContinue,
+            (writing) => {
+              // How it ends is for this check. Others only wait for the end.
+              check.writing = writing.catch(() => {});
+            }
+          );
+        ranges = [];
+      }
+    }
+  }
+
+  private readNodes(
+    rootId: string,
+    filesAfter: string | undefined,
+    from: string
+  ): Promise<LocalNode[]> {
+    let query = this.workspace.database
+      .selectFrom('nodes')
+      .select(['id', sql<string>`cast(server_revision as text)`.as('revision')])
+      .where('root_id', '=', rootId)
+      .where('id', '>=', from)
+      // The others have not reached the server yet.
+      .where(sql<boolean>`cast(server_revision as integer) > 0`)
+      .orderBy('id')
+      // One more tells where the next range begins.
+      .limit(nodeCheckRangeSize + 1);
+    if (filesAfter !== undefined)
+      query = query.where(
+        sql<boolean>`(substr(id, -2) <> ${IdType.File}
+          or cast(server_revision as integer) > cast(${filesAfter} as integer))`
+      );
+    return query.execute();
+  }
+
+  /** What the server has and this device has not, or only an earlier state. */
+  private async findMissing(
+    rootId: string,
+    filesAfter: string | undefined,
+    ranges: { from: string; nodes: LocalNode[] }[],
+    until: string | undefined
+  ): Promise<string[]> {
+    const held = new Map(
+      ranges.flatMap(({ nodes }) => nodes.map((row) => [row.id, row.revision]))
+    );
+    const hashed = ranges.map(({ from, nodes }) => ({
+      from,
+      hash: sha256(formatNodeCheck(nodes)),
+    }));
+    const missing: string[] = [];
+    for (let start: number | null = 0; start !== null; ) {
+      const output: NodeCheckOutput = await this.workspace.account.client
+        .post(`v1/workspaces/${this.workspace.workspaceId}/node-check`, {
+          json: {
+            rootId,
+            filesAfter,
+            archives: this.workspace.archives.leavesOutContents || undefined,
+            ranges: hashed.slice(start),
+            until,
+          } satisfies NodeCheckInput,
+        })
+        .json<NodeCheckOutput>();
+      for (const [id, revision] of output.nodes)
+        if (BigInt(held.get(id) ?? '0') < BigInt(revision)) missing.push(id);
+      start = output.next === null ? null : start + output.next;
+    }
+    return missing;
+  }
+}
