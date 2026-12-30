@@ -12,6 +12,7 @@ import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { nodeUpdatesMergeHandler } from '@colanode/server/jobs/node-updates-merge';
 import { config } from '@colanode/server/lib/config';
+import { setCounter } from '@colanode/server/lib/counters';
 import { createDocument, updateDocument } from '@colanode/server/lib/documents';
 import {
   fetchNode,
@@ -93,11 +94,17 @@ it('does not let an edit follow updates that were merged meanwhile', async () =>
       .where('node_id', '=', id)
       .execute();
   await write(database);
+  // Newer ones are kept as they are for the history.
   await database
     .updateTable('node_updates')
-    .set({ created_at: new Date(Date.now() - 24 * 3600_000) })
+    .set({ created_at: new Date(Date.now() - 40 * 24 * 3600_000) })
     .where('node_id', '=', id)
     .execute();
+  // The job stops at the rows of the other tests, which are too new.
+  const first = (await readUpdates())
+    .map(({ revision }) => BigInt(revision))
+    .reduce((least, revision) => (revision < least ? revision : least));
+  await setCounter(database, 'node.updates.merge.cursor', first - 1n);
   const node = await fetchNode(id);
 
   // The edit has its revision, and has not come to the node itself yet.

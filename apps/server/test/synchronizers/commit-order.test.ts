@@ -1,10 +1,11 @@
-import type { Kysely } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { generateId, IdType, type SynchronizerInput } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { renewHistory } from '@colanode/server/lib/node-history';
 import type { BaseSynchronizer } from '@colanode/server/synchronizers/base';
 import { CollaborationSynchronizer } from '@colanode/server/synchronizers/collaborations';
 import { DocumentUpdateSynchronizer } from '@colanode/server/synchronizers/document-updates';
@@ -319,6 +320,35 @@ const createNodeDevice = (root: string) =>
     ...streams['node.updates']!,
     read: (cursor) => nodeUpdates(cursor, root),
   });
+
+it('waits for a history that is numbered again, and its copies follow', async () => {
+  const stream = streams['document.updates']!;
+  const id = await writeRecordBody(database);
+  await sql`
+    INSERT INTO document_history (document_id, revision, captured_at, content)
+    SELECT id, revision, now(), content FROM documents WHERE id = ${id}
+  `.execute(database);
+  const readOn = createDevice(stream);
+  await readOn();
+
+  const slow = await openTransaction((trx) =>
+    renewHistory(trx as Transaction<DatabaseSchema>, [id], rootId)
+  );
+  const quick = await stream.write(database);
+  const before = await readOn();
+  await slow.trx.commit().execute();
+  const after = await readOn();
+
+  expect([...before, ...after]).toEqual([id, quick]);
+  const { rows } = await sql`
+    SELECT 1 FROM document_history h
+    JOIN documents d ON d.id = h.document_id AND d.revision = h.revision
+    JOIN document_updates u
+      ON u.document_id = h.document_id AND u.revision = h.revision
+    WHERE h.document_id = ${id}
+  `.execute(database);
+  expect(rows).toHaveLength(1);
+});
 
 it('waits only for what is written in the same space', async () => {
   const [other, third] = [generateId(IdType.Space), generateId(IdType.Space)];

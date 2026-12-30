@@ -76,6 +76,7 @@ import { createRecordResults } from './00088-create-record-results';
 import { createIpRestriction } from './00089-create-ip-restriction';
 import { indexFormulas } from './00090-index-formulas';
 import { createServerSetup } from './00091-create-server-setup';
+import { keepContentReviews } from './00092-keep-content-reviews';
 import { holdSyncPositions } from './00095-hold-sync-positions';
 
 export const databaseMigrations: Record<string, Migration> = {
@@ -160,5 +161,6 @@ export const databaseMigrations: Record<string, Migration> = {
   '00089_create_ip_restriction': createIpRestriction,
   '00090_index_formulas': indexFormulas,
   '00091_create_server_setup': createServerSetup,
+  '00092_keep_content_reviews': keepContentReviews,
   '00095_hold_sync_positions': holdSyncPositions,
 };
