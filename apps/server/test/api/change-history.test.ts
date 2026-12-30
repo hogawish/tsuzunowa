@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import {
+  BODY_FORM,
   generateId,
   getNodeModel,
   IdType,
@@ -240,6 +241,7 @@ const setUp = async (fields: FieldAttributes[] = []) => {
             updateId: generateId(IdType.Update),
             createdAt,
             data: encodeState(data),
+            form: BODY_FORM,
           },
         })
       ).toBe(MutationStatus.OK);
