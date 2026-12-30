@@ -1,5 +1,6 @@
 // Modified: preserve unrelated fields and the existing node permission checks.
 import { WorkspaceMutationHandlerBase } from '@colanode/client/handlers/mutations/workspace-mutation-handler-base';
+import { mergeFieldValue } from '@colanode/client/lib/merge-edit';
 import type { MutationHandler } from '@colanode/client/lib/types';
 import type { RecordFieldSetMutationInput } from '@colanode/client/mutations/nodes/record-field-set';
 import {
@@ -12,7 +13,10 @@ import {
 
 export const setRecordField = (
   attributes: RecordAttributes,
-  input: Pick<RecordFieldSetMutationInput, 'databaseId' | 'fieldId' | 'value'>,
+  input: Pick<
+    RecordFieldSetMutationInput,
+    'databaseId' | 'fieldId' | 'before' | 'value'
+  >,
   field?: FieldAttributes
 ): RecordAttributes => {
   if (
@@ -22,8 +26,12 @@ export const setRecordField = (
     throw new Error('The record is no longer in this database.');
   }
   const fields = { ...attributes.fields };
-  if (input.value === null) clearCell(fields, input.fieldId, field);
-  else fields[input.fieldId] = fieldValueSchema.parse(input.value);
+  const value =
+    input.before === undefined
+      ? input.value
+      : mergeFieldValue(fields[input.fieldId], input.before, input.value);
+  if (value === null) clearCell(fields, input.fieldId, field);
+  else fields[input.fieldId] = fieldValueSchema.parse(value);
   return { ...attributes, fields };
 };
 

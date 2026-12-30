@@ -7,6 +7,8 @@ import { z } from 'zod/v4';
 
 import { ZOD_TEXT_DESCRIPTION } from '@colanode/core';
 
+export { mergeText, movePosition } from './merge-text';
+
 export const encodeState = (state: Uint8Array) => {
   return fromUint8Array(state);
 };

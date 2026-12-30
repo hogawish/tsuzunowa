@@ -5,6 +5,7 @@ import { LocalNode } from '@colanode/client/types';
 import { Input } from '@colanode/ui/components/ui/input';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useTextBox } from '@colanode/ui/hooks/use-text-box';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
 
 export const RecordName = () => {
@@ -23,14 +24,14 @@ export const RecordName = () => {
     return () => clearTimeout(timeoutId);
   }, [record.canEdit, inputRef]);
 
-  const mutate = usePacedMutations<string, LocalNode>({
-    onMutate: (value) => {
+  const mutate = usePacedMutations<(current: string) => string, LocalNode>({
+    onMutate: (edit) => {
       workspace.collections.nodes.update(record.id, (draft) => {
         if (draft.type !== 'record') {
           return;
         }
 
-        draft.name = value;
+        draft.name = edit(draft.name ?? '');
       });
     },
     mutationFn: async ({ transaction }) => {
@@ -39,15 +40,13 @@ export const RecordName = () => {
     strategy: debounceStrategy({ wait: 500 }),
   });
 
+  const box = useTextBox({ value: record.name ?? '', onEdit: mutate });
+
   return (
     <Input
-      value={record.name}
+      {...box}
       readOnly={!record.canEdit}
       ref={inputRef}
-      onChange={(event) => {
-        const newValue = event.target.value;
-        mutate(newValue);
-      }}
       className="h-auto font-heading border-b border-none pl-1 md:text-4xl text-2xl leading-normal font-bold shadow-none focus-visible:ring-0"
       placeholder="Unnamed"
     />

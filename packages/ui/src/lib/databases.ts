@@ -1541,7 +1541,7 @@ const generateMultiSelectValue = (
     field.options &&
     Object.keys(field.options).length > 0
   ) {
-    const firstOption = Object.values(field.options)[0];
+    const firstOption = getOrderedSelectOptions(field)[0];
     if (!firstOption) {
       return null;
     }
@@ -1626,7 +1626,7 @@ const generateSelectValue = (
     field.options &&
     Object.keys(field.options).length > 0
   ) {
-    const firstOption = Object.values(field.options)[0];
+    const firstOption = getOrderedSelectOptions(field)[0];
     if (!firstOption) {
       return null;
     }

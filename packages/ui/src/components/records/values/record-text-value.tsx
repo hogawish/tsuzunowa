@@ -4,6 +4,7 @@ import { RecordValueInput } from '@colanode/ui/components/records/values/record-
 import { Textarea } from '@colanode/ui/components/ui/textarea';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useRecordField } from '@colanode/ui/hooks/use-record-field';
+import { useTextBox } from '@colanode/ui/hooks/use-text-box';
 
 interface RecordTextValueProps {
   field: TextFieldAttributes;
@@ -17,22 +18,21 @@ export const RecordTextValue = ({
   multiline,
 }: RecordTextValueProps) => {
   const record = useRecord();
-  const { value, setValue, clearValue } = useRecordField<TextFieldValue>({
-    field,
+  const { value, changeValue } = useRecordField<TextFieldValue>({ field });
+  const box = useTextBox({
+    value: value?.value ?? '',
+    onEdit: (edit) =>
+      changeValue((current) => {
+        const next = edit(current?.value ?? '');
+        return next === '' ? null : { type: 'text', value: next };
+      }),
   });
 
-  const text = value?.value ?? '';
+  const text = box.value;
   const isReadOnly = !record.canEdit || !!readOnly;
-  const handleChange = (newValue: string) => {
-    if (newValue === '') {
-      clearValue();
-    } else {
-      setValue({ type: 'text', value: newValue });
-    }
-  };
 
   if (!multiline && isReadOnly)
-    return <RecordValueInput value={text} readOnly onChange={handleChange} />;
+    return <RecordValueInput value={text} readOnly onChange={() => {}} />;
 
   if (!multiline)
     return (
@@ -49,11 +49,11 @@ export const RecordTextValue = ({
           rows={Math.min(text.split('\n').length, 8)}
           // The table makes room below its last row for a box that opens.
           data-opens={text.includes('\n') || text.length > 15 || undefined}
-          value={text}
-          onChange={(event) => handleChange(event.target.value)}
-          onBlur={({ currentTarget: box }) => {
-            box.scrollTop = 0;
-            box.scrollLeft = 0;
+          {...box}
+          onBlur={({ currentTarget }) => {
+            box.onBlur();
+            currentTarget.scrollTop = 0;
+            currentTarget.scrollLeft = 0;
           }}
           className="absolute inset-x-0 top-0 h-6 min-h-6 cursor-pointer resize-none overflow-hidden rounded-none border-none p-0 text-sm leading-6 whitespace-pre shadow-none transition-none focus:h-auto focus:max-h-48 focus:cursor-text focus:overflow-y-auto focus:bg-background focus:whitespace-pre-wrap md:leading-6 dark:bg-transparent dark:focus:bg-background"
         />
@@ -67,11 +67,5 @@ export const RecordTextValue = ({
       </p>
     );
 
-  return (
-    <RecordGrowingText
-      aria-label={field.name}
-      value={text}
-      onChange={(event) => handleChange(event.target.value)}
-    />
-  );
+  return <RecordGrowingText aria-label={field.name} {...box} />;
 };

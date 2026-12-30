@@ -285,7 +285,23 @@ it.each(edits)(
   }
 );
 
-it('still lets the later edit of the same column win', async () => {
+it('keeps the ids both added to a list, and leaves out what one removed', async () => {
+  const here = await browser();
+  const tags =
+    (...value: string[]): Edit =>
+    (row: { fields: Record<string, object> }) =>
+      (row.fields.tags = { type: 'string_array', value });
+  await here.edit(recordId, tags('a', 'b'));
+  await here.settled(recordId);
+  await here.other(recordId, tags('a', 'b', 'theirs')).deliver();
+  await here.edit(recordId, tags('b', 'mine'));
+  expect(await here.settled(recordId)).toMatchObject({
+    fields: { tags: { value: ['b', 'theirs', 'mine'] } },
+  });
+  await here.close();
+});
+
+it('keeps what both typed into the same column', async () => {
   const here = await browser();
   const note =
     (value: string): Edit =>
@@ -294,7 +310,7 @@ it('still lets the later edit of the same column win', async () => {
   await here.other(recordId, note('theirs')).deliver();
   await here.edit(recordId, note('mine'));
   expect(await here.settled(recordId)).toMatchObject({
-    fields: { note: { value: 'mine' } },
+    fields: { note: { value: 'theirsmine' } },
   });
   await here.close();
 });
