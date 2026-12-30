@@ -20,6 +20,7 @@ export class UserRoleUpdateMutationHandler
     try {
       const body: UserRoleUpdateInput = {
         role: input.role,
+        ...(input.restoreAccess ? { restoreAccess: true } : {}),
       };
 
       const output = await workspace.account.client

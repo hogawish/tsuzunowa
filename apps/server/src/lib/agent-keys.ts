@@ -18,8 +18,11 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema, SelectNode } from '@colanode/server/data/schema';
+import { isArchived } from '@colanode/server/lib/archive-filter';
+import { setTransactionActor } from '@colanode/server/lib/change-actor';
 import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import { mapNode } from '@colanode/server/lib/nodes';
+import { currentKeyUse } from '@colanode/server/lib/request-address';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 export const agentId = z.string().regex(/^[a-z0-9]{28}$/);
@@ -362,6 +365,11 @@ export async function lockAgentKey(
     )
   )
     return null;
+  await setTransactionActor(tx, {
+    type: 'agent_key',
+    accountId: key.account_id,
+    keyId: key.id,
+  });
   return key;
 }
 
@@ -406,12 +414,47 @@ export async function withAgentKey<T>(
     );
     await tx
       .updateTable('agent_keys')
-      .set({ last_used_at: new Date() })
+      .set(currentKeyUse())
       .where('id', '=', key.id)
       .execute();
     return result;
   });
 }
+
+/**
+ * A person's edit to an archive is kept, as it may have been typed before they
+ * could know. An agent hears of it at once and has lost nothing.
+ */
+export class AgentArchivedError extends Error {
+  // The upload server reads its answer from these two.
+  readonly status_code = 409;
+  readonly body: string;
+
+  constructor() {
+    super(
+      'Nothing was written. This is archived. Restore it in the app before writing to it.'
+    );
+    this.body = JSON.stringify({ message: this.message });
+  }
+}
+
+/** A lock is there against mistakes, and an agent hears of it at once too. */
+export class AgentLockedError extends Error {
+  constructor() {
+    super(
+      'Nothing was written. This page is locked. Ask someone who can edit it to unlock it in the app before writing to it.'
+    );
+  }
+}
+
+/**
+ * For what changes the page itself. What is made inside it leaves the page as
+ * it is, and has a lock of its own.
+ */
+export const refuseLockedPage = (leaf: SelectNode) => {
+  if (leaf.attributes.type === 'page' && leaf.attributes.locked)
+    throw new AgentLockedError();
+};
 
 export async function authorizedAgentTree(
   tx: Tx,
@@ -426,6 +469,12 @@ export async function authorizedAgentTree(
   if (!scope || (write && scope !== 'write')) return null;
   const role = treeRole(tree, workspace);
   if (!role || !hasNodeRole(role, write ? 'editor' : 'viewer')) return null;
+  if (write) {
+    const { archived } = await tx
+      .selectNoFrom(isArchived(sql`${nodeId}::varchar`).as('archived'))
+      .executeTakeFirstOrThrow();
+    if (archived) throw new AgentArchivedError();
+  }
   return tree;
 }
 

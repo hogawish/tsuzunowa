@@ -7,6 +7,7 @@ import { SelectNodeUpdate } from '@colanode/server/data/schema';
 import { JobHandler } from '@colanode/server/jobs';
 import { config } from '@colanode/server/lib/config';
 import { fetchCounter, setCounter } from '@colanode/server/lib/counters';
+import { updatesMergeCutoff } from '@colanode/server/lib/document-history-retention';
 import { createLogger } from '@colanode/server/lib/logger';
 
 const logger = createLogger('server:job:node-updates-merge');
@@ -34,9 +35,20 @@ export const nodeUpdatesMergeHandler: JobHandler<
 
   const cursor = await fetchCounter(database, 'node.updates.merge.cursor');
 
-  const cutoffTime = new Date(
-    Date.now() - ms(`${config.jobs.nodeUpdatesMerge.cutoffWindow} seconds`)
+  const cutoffTime = updatesMergeCutoff(
+    config.jobs.nodeUpdatesMerge.cutoffWindow
   );
+  // What is still too new is merged later, so the cursor stays before it. A
+  // time that has not come yet is a wrong clock, and does not hold it back.
+  const tooNew = await database
+    .selectFrom('node_updates')
+    .select('revision')
+    .where('revision', '>', cursor.toString())
+    .where('created_at', '>=', cutoffTime)
+    .where('created_at', '<=', new Date())
+    .orderBy('revision', 'asc')
+    .limit(1)
+    .executeTakeFirst();
 
   let mergedGroups = 0;
   let deletedUpdates = 0;
@@ -49,6 +61,7 @@ export const nodeUpdatesMergeHandler: JobHandler<
       .selectAll()
       .where('revision', '>', currentCursor.toString())
       .where('created_at', '<', cutoffTime)
+      .$if(!!tooNew, (query) => query.where('revision', '<', tooNew!.revision))
       .orderBy('revision', 'asc')
       .limit(config.jobs.nodeUpdatesMerge.batchSize)
       .execute();
@@ -77,7 +90,8 @@ export const nodeUpdatesMergeHandler: JobHandler<
         nodeId,
         nodeUpdates,
         config.jobs.nodeUpdatesMerge.mergeWindow,
-        config.jobs.nodeUpdatesMerge.cutoffWindow
+        config.jobs.nodeUpdatesMerge.cutoffWindow,
+        cutoffTime
       );
       mergedGroups += result.mergedGroups;
       deletedUpdates += result.deletedUpdates;
@@ -100,7 +114,8 @@ const processNodeUpdates = async (
   nodeId: string,
   nodeUpdates: SelectNodeUpdate[],
   mergeWindow: number,
-  cutoffWindow: number
+  cutoffWindow: number,
+  mergeBefore: Date
 ): Promise<{ mergedGroups: number; deletedUpdates: number }> => {
   const firstUpdate = nodeUpdates[0]!;
   const cutoffTime = new Date(
@@ -113,6 +128,7 @@ const processNodeUpdates = async (
     .where('node_id', '=', nodeId)
     .where('revision', '<', firstUpdate.revision)
     .where('created_at', '>=', cutoffTime)
+    .where('created_at', '<', mergeBefore)
     .executeTakeFirst();
 
   const allUpdates = [...nodeUpdates];

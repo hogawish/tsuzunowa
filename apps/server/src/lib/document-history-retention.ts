@@ -12,6 +12,14 @@ export const documentHistoryCutoff = sql<Date>`
   statement_timestamp() - interval '720 hours'
 `;
 
+/**
+ * Up to when the merge jobs may make one update out of several. The history
+ * of a page or row is read from its updates, so they stay as they are for as
+ * long as it is shown, and a day more for clocks that differ.
+ */
+export const updatesMergeCutoff = (cutoffWindow: number) =>
+  new Date(Date.now() - Math.max(cutoffWindow * 1_000, 31 * 24 * 3_600_000));
+
 export const expireDocumentHistory = () =>
   database.transaction().execute(async (trx) => {
     await sql`set local statement_timeout = '5s'`.execute(trx);

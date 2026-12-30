@@ -1,16 +1,15 @@
 import { RawBuilder, sql } from 'kysely';
 
 import {
-  BooleanFieldAttributes,
   CreatedAtFieldAttributes,
-  DateFieldAttributes,
   EmailFieldAttributes,
   FieldAttributes,
+  getShownType,
   isStringArray,
-  NumberFieldAttributes,
+  notConvertedOperator,
+  previousFieldIds,
   PhoneFieldAttributes,
   SelectFieldAttributes,
-  TextFieldAttributes,
   UrlFieldAttributes,
   DatabaseViewFieldFilterAttributes,
   DatabaseViewFilterAttributes,
@@ -24,6 +23,9 @@ import {
   UpdatedByFieldAttributes,
   RelationFieldAttributes,
 } from '@colanode/core';
+
+import { fieldPropertySql } from './record-field-sql';
+import type { Rollups } from './rollups';
 
 type SqliteOperator =
   | '='
@@ -42,14 +44,15 @@ type SqliteOperator =
 export const buildFiltersQuery = (
   filters: DatabaseViewFilterAttributes[],
   fields: Record<string, FieldAttributes>,
-  userId: string
+  userId: string,
+  rollups?: Rollups['sql']
 ): RawBuilder<unknown> => {
   if (filters.length === 0) {
     return sql``;
   }
 
   const filterQueries = filters
-    .map((filter) => buildFilterQuery(filter, fields, userId))
+    .map((filter) => buildFilterQuery(filter, fields, userId, rollups))
     .filter((query) => query !== null);
 
   if (filterQueries.length === 0) {
@@ -68,10 +71,11 @@ export const buildFiltersQuery = (
 const buildFilterQuery = (
   filter: DatabaseViewFilterAttributes,
   fields: Record<string, FieldAttributes>,
-  userId: string
+  userId: string,
+  rollups?: Rollups['sql']
 ): RawBuilder<unknown> | null => {
   if (filter.type === 'group') {
-    return buildGroupFilterQuery(filter, fields, userId);
+    return buildGroupFilterQuery(filter, fields, userId, rollups);
   }
 
   if (filter.fieldId === SpecialId.Name) {
@@ -83,9 +87,19 @@ const buildFilterQuery = (
     return null;
   }
 
+  if (filter.operator === notConvertedOperator) {
+    const earlier = previousFieldIds(field);
+    if (!earlier.length) return null;
+    // A list with nothing in it is read as the text [].
+    const held = earlier.map((id) =>
+      buildFieldFilterQuery(id, 'NOT IN', sql`('', '[]')`)
+    );
+    return sql`${buildFieldFilterQuery(field.id, 'IS', sql`NULL`)} AND (${sql.join(held, sql` OR `)})`;
+  }
+
   switch (field.type) {
     case 'boolean':
-      return buildBooleanFilterQuery(filter, field);
+      return buildBooleanFilterQuery(filter, fieldValueSql(field.id));
     case 'collaborator':
       return buildCollaboratorFilterQuery(filter, field, userId);
     case 'created_at':
@@ -93,7 +107,7 @@ const buildFilterQuery = (
     case 'created_by':
       return buildCreatedByFilterQuery(filter, field, userId);
     case 'date':
-      return buildDateFilterQuery(filter, field);
+      return buildDateFilterQuery(filter, fieldValueSql(field.id));
     case 'email':
       return buildEmailFilterQuery(filter, field);
     case 'file':
@@ -101,7 +115,20 @@ const buildFilterQuery = (
     case 'multi_select':
       return buildMultiSelectFilterQuery(filter, field);
     case 'number':
-      return buildNumberFilterQuery(filter, field);
+      return buildNumberFilterQuery(filter, fieldValueSql(field.id));
+    case 'rollup': {
+      const column = rollups?.get(field.id) ?? sql`NULL`;
+      switch (getShownType(field)) {
+        case 'boolean':
+          return buildBooleanFilterQuery(filter, column);
+        case 'date':
+          return buildDateFilterQuery(filter, column);
+        case 'text':
+          return buildTextFilterQuery(filter, column);
+        default:
+          return buildNumberFilterQuery(filter, column);
+      }
+    }
     case 'phone':
       return buildPhoneFilterQuery(filter, field);
     case 'relation':
@@ -109,7 +136,7 @@ const buildFilterQuery = (
     case 'select':
       return buildSelectFilterQuery(filter, field);
     case 'text':
-      return buildTextFilterQuery(filter, field);
+      return buildTextFilterQuery(filter, fieldValueSql(field.id));
     case 'url':
       return buildUrlFilterQuery(filter, field);
     case 'updated_at':
@@ -124,14 +151,15 @@ const buildFilterQuery = (
 const buildGroupFilterQuery = (
   filter: DatabaseViewGroupFilterAttributes,
   fields: Record<string, FieldAttributes>,
-  userId: string
+  userId: string,
+  rollups?: Rollups['sql']
 ): RawBuilder<unknown> | null => {
   if (filter.filters.length === 0) {
     return null;
   }
 
   const filterQueries = filter.filters
-    .map((child) => buildFilterQuery(child, fields, userId))
+    .map((child) => buildFilterQuery(child, fields, userId, rollups))
     .filter((query): query is RawBuilder<unknown> => query !== null);
 
   if (filterQueries.length === 0) {
@@ -211,14 +239,14 @@ const buildNameFilterQuery = (
 
 const buildBooleanFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
-  field: BooleanFieldAttributes
+  column: RawBuilder<unknown>
 ): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_true') {
-    return buildFieldFilterQuery(field.id, '=', sql`1`);
+    return sql`${column} = 1`;
   }
 
   if (filter.operator === 'is_false') {
-    return sql`(${buildFieldFilterQuery(field.id, '=', sql`0`)} OR ${buildFieldFilterQuery(field.id, 'IS', sql`NULL`)})`;
+    return sql`(${column} = 0 OR ${column} IS NULL)`;
   }
 
   return null;
@@ -263,16 +291,19 @@ const buildCollaboratorFilterQuery = (
   }
 };
 
+const fieldValueSql = (fieldId: string) =>
+  fieldPropertySql('n', fieldId, 'value');
+
 const buildNumberFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
-  field: NumberFieldAttributes
+  column: RawBuilder<unknown>
 ): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildFieldFilterQuery(field.id, 'IS', sql`NULL`);
+    return sql`${column} IS NULL`;
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildFieldFilterQuery(field.id, 'IS NOT', sql`NULL`);
+    return sql`${column} IS NOT NULL`;
   }
 
   if (filter.value === null) {
@@ -290,17 +321,17 @@ const buildNumberFilterQuery = (
 
   switch (filter.operator) {
     case 'is_equal_to':
-      return buildFieldFilterQuery(field.id, '=', sql`${value}`);
+      return sql`${column} = ${value}`;
     case 'is_not_equal_to':
-      return buildFieldFilterQuery(field.id, '!=', sql`${value}`);
+      return sql`${column} != ${value}`;
     case 'is_greater_than':
-      return buildFieldFilterQuery(field.id, '>', sql`${value}`);
+      return sql`${column} > ${value}`;
     case 'is_less_than':
-      return buildFieldFilterQuery(field.id, '<', sql`${value}`);
+      return sql`${column} < ${value}`;
     case 'is_greater_than_or_equal_to':
-      return buildFieldFilterQuery(field.id, '>=', sql`${value}`);
+      return sql`${column} >= ${value}`;
     case 'is_less_than_or_equal_to':
-      return buildFieldFilterQuery(field.id, '<=', sql`${value}`);
+      return sql`${column} <= ${value}`;
     default:
       return null;
   }
@@ -308,14 +339,14 @@ const buildNumberFilterQuery = (
 
 const buildTextFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
-  field: TextFieldAttributes
+  column: RawBuilder<unknown>
 ): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildFieldFilterQuery(field.id, 'IS', sql`NULL`);
+    return sql`${column} IS NULL`;
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildFieldFilterQuery(field.id, 'IS NOT', sql`NULL`);
+    return sql`${column} IS NOT NULL`;
   }
 
   if (filter.value === null) {
@@ -333,17 +364,17 @@ const buildTextFilterQuery = (
 
   switch (filter.operator) {
     case 'is_equal_to':
-      return buildFieldFilterQuery(field.id, '=', sql`${value}`);
+      return sql`${column} = ${value}`;
     case 'is_not_equal_to':
-      return buildFieldFilterQuery(field.id, '!=', sql`${value}`);
+      return sql`${column} != ${value}`;
     case 'contains':
-      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`%${value}%`}`);
+      return sql`${column} LIKE ${`%${value}%`}`;
     case 'does_not_contain':
-      return buildFieldFilterQuery(field.id, 'NOT LIKE', sql`${`%${value}%`}`);
+      return sql`${column} NOT LIKE ${`%${value}%`}`;
     case 'starts_with':
-      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`${value}%`}`);
+      return sql`${column} LIKE ${`${value}%`}`;
     case 'ends_with':
-      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`%${value}`}`);
+      return sql`${column} LIKE ${`%${value}`}`;
     default:
       return null;
   }
@@ -571,14 +602,14 @@ const buildMultiSelectFilterQuery = (
 
 const buildDateFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
-  field: DateFieldAttributes
+  column: RawBuilder<unknown>
 ): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildFieldFilterQuery(field.id, 'IS', sql`NULL`);
+    return sql`${column} IS NULL`;
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildFieldFilterQuery(field.id, 'IS NOT', sql`NULL`);
+    return sql`${column} IS NOT NULL`;
   }
 
   if (filter.value === null) {
@@ -598,17 +629,17 @@ const buildDateFilterQuery = (
 
   switch (filter.operator) {
     case 'is_equal_to':
-      return buildFieldFilterQuery(field.id, '=', sql`${dateString}`);
+      return sql`${column} = ${dateString}`;
     case 'is_not_equal_to':
-      return buildFieldFilterQuery(field.id, '!=', sql`${dateString}`);
+      return sql`${column} != ${dateString}`;
     case 'is_on_or_after':
-      return buildFieldFilterQuery(field.id, '>=', sql`${dateString}`);
+      return sql`${column} >= ${dateString}`;
     case 'is_on_or_before':
-      return buildFieldFilterQuery(field.id, '<=', sql`${dateString}`);
+      return sql`${column} <= ${dateString}`;
     case 'is_after':
-      return buildFieldFilterQuery(field.id, '>', sql`${dateString}`);
+      return sql`${column} > ${dateString}`;
     case 'is_before':
-      return buildFieldFilterQuery(field.id, '<', sql`${dateString}`);
+      return sql`${column} < ${dateString}`;
     default:
       return null;
   }

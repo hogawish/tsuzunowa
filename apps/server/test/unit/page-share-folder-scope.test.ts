@@ -51,24 +51,31 @@ vi.mock('@colanode/server/lib/notion-transfer', () => ({
 vi.mock('@colanode/server/lib/page-invitations', () => ({
   inviteToPage: vi.fn(),
 }));
-vi.mock('@colanode/server/lib/storage', () => ({
-  storage: {
+vi.mock('@colanode/server/lib/storage', () => {
+  const storage = {
     download: async () => ({
       stream: Readable.from(['synthetic original']),
       contentType: 'text/plain',
     }),
-  },
-}));
+  };
+  return { storage, fileStorages: new Map([['primary', storage]]) };
+});
 vi.mock('@colanode/server/lib/usage/traffic', () => ({
   getFileTrafficSpace: vi.fn(),
   setHttpTrafficTarget: vi.fn(),
 }));
 vi.mock('@colanode/server/lib/config', () => ({
-  config: { chat: { enabled: false } },
+  config: {
+    chat: { enabled: false },
+    logging: { level: 'silent' },
+    storage: { provider: { type: 'file', directory: 'unused' } },
+  },
 }));
 
 const { pageShareFolderScope: migration } =
   await import('@colanode/server/data/migrations/00059-page-share-folder-scope');
+const { addUploadStorageLocation } =
+  await import('@colanode/server/data/migrations/00080-add-upload-storage-location');
 const {
   readPageSharingTree,
   getFolderSharedPageGrants,
@@ -106,6 +113,7 @@ const add = async (
       JSON.stringify({
         type,
         name: id,
+        ...(type === 'database' && { fields: {} }),
         ...(parentId
           ? { parentId }
           : { collaborators: { admin: 'admin', otherAdmin: 'admin' } }),
@@ -126,6 +134,7 @@ beforeAll(async () => {
   await pg.exec(`CREATE TABLE documents(id text primary key,workspace_id text,content jsonb,revision text);
     CREATE TABLE uploads(file_id text,path text,uploaded_at timestamptz);`);
   await migration.up(db);
+  await addUploadStorageLocation.up(db);
 });
 beforeEach(async () => {
   await pg.exec(`TRUNCATE documents,uploads,page_share_scope_previews,page_shares,workspace_group_grants,workspace_group_members,workspace_groups,nodes,users,accounts,workspaces CASCADE;

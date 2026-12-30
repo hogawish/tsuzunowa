@@ -1,11 +1,16 @@
+import { eq, useLiveQuery } from '@tanstack/react-db';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight, Folder } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
-import type { NodeMoveCandidate } from '@colanode/client/mutations';
-import type { LocalDatabaseNode, LocalPageNode } from '@colanode/client/types';
-import type { NotionRepairFollowupResult } from '@colanode/core';
+import {
+  extractNodeRole,
+  type SpaceMoveInput,
+  type SpaceMoveShares,
+} from '@colanode/core';
+import { Avatar } from '@colanode/ui/components/avatars/avatar';
+import { NodeMoveReview } from '@colanode/ui/components/nodes/node-move-review';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
@@ -14,40 +19,64 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-
-export const nodeMoveReasons: Record<string, string> = {
-  'inconsistent-ancestry':
-    'The page hierarchy needs to be repaired before moving this item.',
-  'different-space': 'Choose a destination in the same Space.',
-  'unsupported-parent': 'Choose a Space, page or folder.',
-  cycle: 'An item cannot be moved into itself or one of its children.',
-  'parent-changed': 'The current parent changed. Reopen Move to and try again.',
-  'ancestry-changed': 'The hierarchy changed. Review the destination again.',
-  'inherited-access-changes':
-    'Moving here would change inherited access. Choose a destination with the same access.',
-  'mixed-subtree-roots':
-    'Some descendants belong to a different Space. This move is unavailable.',
-};
+import {
+  applyMove,
+  initialShares,
+  previewMove,
+  type NodeMovePreview,
+  type NodeMoveRequest,
+} from '@colanode/ui/lib/move-node';
 
 export const NodeMoveDialog = ({
   node,
   onClose,
 }: {
-  node: LocalPageNode | LocalDatabaseNode;
+  node: NodeMoveRequest['node'];
   onClose: () => void;
 }) => {
-  const { userId, collections } = useWorkspace();
+  const { userId, groupRoles, collections } = useWorkspace();
+  const hasServer = useHasServer();
   const root = collections.nodes.get(node.rootId);
   const [path, setPath] = useState([
     { id: node.rootId, name: root?.type === 'space' ? root.name : 'Space' },
   ]);
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
-  const [preview, setPreview] = useState<NotionRepairFollowupResult>();
-  const [candidate, setCandidate] = useState<NodeMoveCandidate>();
+  const [review, setReview] = useState<{
+    candidate: SpaceMoveInput;
+    preview: NodeMovePreview;
+  }>();
+  const [shares, setShares] = useState<SpaceMoveShares>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const destination = path[path.length - 1]!;
+  const spaceId = path[0]!.id;
+  const spaceQuery = useLiveQuery(
+    (q) =>
+      q
+        .from({ nodes: collections.nodes })
+        .where(({ nodes }) => eq(nodes.type, 'space')),
+    [userId]
+  );
+  const isManaged = (id: string) => {
+    const space = collections.nodes.get(id);
+    return !!space && extractNodeRole(space, userId, groupRoles) === 'admin';
+  };
+  // Only someone who manages both Spaces can move between them, and only a
+  // server does it.
+  const otherSpaces =
+    hasServer && isManaged(node.rootId)
+      ? spaceQuery.data
+          .flatMap((space) =>
+            space.type === 'space' &&
+            space.id !== node.rootId &&
+            isManaged(space.id)
+              ? [{ id: space.id, name: space.name || 'Untitled' }]
+              : []
+          )
+          .sort((a, b) => a.name.localeCompare(b.name))
+      : [];
   const cursor = cursors[cursors.length - 1];
   const list = useQuery({
     queryKey: ['node-move-children', userId, node.id, destination.id, cursor],
@@ -69,48 +98,32 @@ export const NodeMoveDialog = ({
     },
   });
 
+  const clearReview = () => {
+    setReview(undefined);
+    setShares(undefined);
+  };
+
   const changePath = (next: typeof path) => {
     setPath(next);
     setCursors([undefined]);
-    setPreview(undefined);
-    setCandidate(undefined);
+    clearReview();
     setError(undefined);
   };
 
   const prepare = async () => {
     if (!node.parentId) return;
-    const proposed: NodeMoveCandidate = {
-      kind: 'parent',
+    const candidate = {
       nodeId: node.id,
       originalParentId: node.parentId,
       parentId: destination.id,
     };
     setBusy(true);
     setError(undefined);
-    setPreview(undefined);
+    clearReview();
     try {
-      const response = await window.colanode.executeMutation({
-        type: 'node.move',
-        action: 'preview',
-        userId,
-        candidate: proposed,
-      });
-      if (!response.success) throw new Error(response.error.message);
-      if (response.output.action !== 'preview')
-        throw new Error('Could not preview move.');
-      const result = response.output.result;
-      if (result.status === 'already-applied') {
-        toast.success('Already moved to this destination.');
-        onClose();
-      } else if (result.status === 'ready' && result.approval) {
-        setCandidate(proposed);
-        setPreview(result);
-      } else {
-        setError(
-          nodeMoveReasons[String(result.details.reason)] ??
-            'This destination is unavailable.'
-        );
-      }
+      const preview = await previewMove(userId, candidate);
+      setReview({ candidate, preview });
+      setShares(initialShares(preview));
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : 'Could not preview move.'
@@ -121,24 +134,17 @@ export const NodeMoveDialog = ({
   };
 
   const apply = async () => {
-    if (!candidate || !preview?.approval) return;
+    if (!review || !shares) return;
     setBusy(true);
     setError(undefined);
     try {
-      const response = await window.colanode.executeMutation({
-        type: 'node.move',
-        action: 'apply',
+      await applyMove(
         userId,
-        candidate,
-        approval: preview.approval,
-      });
-      if (!response.success) throw new Error(response.error.message);
-      if (
-        response.output.action !== 'apply' ||
-        !['applied', 'already-applied'].includes(response.output.result.status)
-      )
-        throw new Error('The move could not be confirmed.');
-      toast.success('Moved successfully. Updating the sidebar…');
+        review.candidate,
+        review.preview.approval,
+        shares
+      );
+      toast.success(`Moved to ${destination.name}.`);
       onClose();
     } catch (cause) {
       setError(
@@ -146,8 +152,7 @@ export const NodeMoveDialog = ({
           ? cause.message
           : 'Could not confirm move. Review the destination again.'
       );
-      setPreview(undefined);
-      setCandidate(undefined);
+      clearReview();
     } finally {
       setBusy(false);
     }
@@ -172,10 +177,39 @@ export const NodeMoveDialog = ({
         <DialogHeader>
           <DialogTitle>Move to…</DialogTitle>
           <DialogDescription>
-            Move {node.name || 'this item'} within this Space. Its contents and
-            links stay with it.
+            Move {node.name || 'this item'}. Its contents and links stay with
+            it.
           </DialogDescription>
         </DialogHeader>
+        {otherSpaces.length > 0 && (
+          <label className="flex items-center gap-2 text-sm">
+            Space
+            <select
+              className="min-w-0 flex-1 rounded border bg-background px-2 py-1"
+              value={spaceId}
+              disabled={busy}
+              onChange={(event) => {
+                const id = event.target.value;
+                const space = otherSpaces.find((other) => other.id === id);
+                changePath([
+                  space ?? {
+                    id: node.rootId,
+                    name: root?.type === 'space' ? root.name : 'Space',
+                  },
+                ]);
+              }}
+            >
+              <option value={node.rootId}>
+                {root?.type === 'space' ? root.name : 'Space'} (current)
+              </option>
+              {otherSpaces.map((space) => (
+                <option key={space.id} value={space.id}>
+                  {space.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <nav
           aria-label="Move destination"
           className="flex flex-wrap items-center gap-1 text-sm"
@@ -225,7 +259,11 @@ export const NodeMoveDialog = ({
                         ])
                       }
                     >
-                      <Folder className="size-4 shrink-0" />
+                      <Avatar
+                        id={item.id}
+                        name={item.name}
+                        className="size-4 shrink-0"
+                      />
                       <span className="flex-1 truncate">
                         {item.name || 'Untitled'}
                       </span>
@@ -263,19 +301,21 @@ export const NodeMoveDialog = ({
             {error}
           </p>
         )}
-        {preview && (
-          <p role="status" className="text-sm">
-            Ready to move {String(preview.details.subtreeCount ?? '')} item(s)
-            to {destination.name}. Existing access will be preserved.
-          </p>
+        {review && (
+          <NodeMoveReview
+            preview={review.preview}
+            shares={shares}
+            onSharesChange={setShares}
+            disabled={busy}
+          />
         )}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          {preview ? (
-            <Button disabled={busy} onClick={() => void apply()}>
-              Confirm move
+          {review ? (
+            <Button disabled={busy || !shares} onClick={() => void apply()}>
+              {busy ? 'Moving…' : `Move to ${destination.name}`}
             </Button>
           ) : (
             <Button

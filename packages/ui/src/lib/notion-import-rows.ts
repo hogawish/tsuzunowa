@@ -201,6 +201,8 @@ export type RowBodyDifference = {
 type Claim<T extends Item> = {
   table: CsvTable<T>;
   row: CollectionRow;
+  /** Rows that hold the very same values, so any of them serves as well. */
+  equals?: readonly CollectionRow[];
 };
 
 type Sighting<T extends Item> = {
@@ -459,8 +461,18 @@ export function folderIndex<T extends Item>(
     const full = stem(item.path);
     exact.set(full, exact.has(full) ? null : item);
     const short = shortStem(item.path);
-    if (short !== full)
-      shortened.set(short, shortened.has(short) ? null : item);
+    if (short === full) continue;
+    // Where two items of a folder share a name, Notion adds the first and
+    // last four digits of the ID to the folder of one of them.
+    const id = notionId(full.replace(/_all$/i, ''));
+    for (const name of [
+      short,
+      ...(id ? [`${short} ${id.slice(0, 4)}-${id.slice(-4)}`] : []),
+    ])
+      shortened.set(
+        name,
+        shortened.has(name) && shortened.get(name) !== item ? null : item
+      );
   }
   const aliases = new Map(
     csvTables.map(({ path, database }) => [path, database])
@@ -496,7 +508,7 @@ export function folderIndex<T extends Item>(
   }
   return { exact, shortened, folded };
 }
-function shortStem(path: string) {
+export function shortStem(path: string) {
   const base = stem(path);
   return /\.csv$/i.test(path)
     ? base.replace(/ [a-f\d]{32}(?:_all)?$/i, '')
@@ -512,7 +524,7 @@ function shortStem(path: string) {
  * that folder, so without unfolding it the rows sit in a folder no
  * database owns and are kept as loose pages.
  */
-function inlineFolderStem(path: string) {
+export function inlineFolderStem(path: string) {
   if (!/\.csv$/i.test(path)) return undefined;
   const base = stem(path).replace(/_all$/i, '');
   if (!notionId(base)) return undefined;
@@ -1013,18 +1025,17 @@ export function selectRowBodies<T extends Item>(
     if (!body || !resolveApiRow) continue;
     const claim = resolveApiRow(body, difference);
     if (claim !== undefined) checkedByApi.add(path);
-    if (
-      !claim ||
-      claimedRows.has(claim.row) ||
-      !structuralAgrees(body, claim.table.database.path)
-    )
-      continue;
+    if (!claim || !structuralAgrees(body, claim.table.database.path)) continue;
+    const row = [claim.row, ...(claim.equals ?? [])].find(
+      (row) => !claimedRows.has(row)
+    );
+    if (!row) continue;
     assignments.set(body, {
-      row: claim.row,
+      row,
       parent: claim.table.database.path,
       csv: claim.table,
     });
-    claimedRows.add(claim.row);
+    claimedRows.add(row);
     held.delete(path);
     apiBound.push(body);
   }
@@ -1537,4 +1548,17 @@ export function linkedNotionId(href: string) {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The ID of the page or database that a link of the archive names. The file
+ * can be missing or be the second CSV of a database, and the name can have no
+ * extension. A file of any other kind names no page, whatever it is called.
+ */
+export function archiveLinkId(base: string, href: string) {
+  const path = localPath(base, href) ?? localPath('', href.replace(/^\/+/, ''));
+  const name = path?.split('/').at(-1);
+  if (!name) return;
+  const document = /(?:\.html?|\.md|(?:_all)?\.csv)$/i;
+  return notionId(name.replace(document, ''));
 }

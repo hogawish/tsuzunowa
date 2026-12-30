@@ -4,6 +4,7 @@ import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
 import {
+  ApiErrorCode,
   extractNodeRole,
   groupActionSchema,
   hasWorkspaceRole,
@@ -21,6 +22,7 @@ import {
   setPageFolderScope,
   PageShareScopeError,
 } from '@colanode/server/lib/page-share-folder-scope';
+import { includesSuspendedMember } from '@colanode/server/lib/suspended-members';
 
 export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
   instance.addHook('onRequest', async (_, reply) => {
@@ -223,7 +225,8 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
                 .where('status', '=', UserStatus.Active)
                 .where('role', '!=', 'none')
                 .executeTakeFirst();
-              if (!member) return null;
+              if (!member || (await includesSuspendedMember(trx, [member.id])))
+                return null;
               await trx
                 .insertInto('workspace_group_members')
                 .values({
@@ -282,9 +285,10 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
         return { groupId, changed };
       });
       if (!outcome)
-        return reply
-          .code(404)
-          .send({ message: 'Group or member is unavailable.' });
+        return reply.code(404).send({
+          code: ApiErrorCode.NotFound,
+          message: 'Group or member is unavailable.',
+        });
       publishGroupChanges(workspaceId, outcome.changed);
       return { groupId: outcome.groupId };
     }

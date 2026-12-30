@@ -24,6 +24,7 @@ import {
   readAgentCredential,
   recordAgentEvent,
   withAgentKey,
+  refuseLockedPage,
 } from '@colanode/server/lib/agent-keys';
 import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 import { persistDocumentUpdate } from '@colanode/server/lib/documents';
@@ -37,6 +38,7 @@ import {
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
+import { currentKeyUse } from '@colanode/server/lib/request-address';
 import { createWorkspace } from '@colanode/server/lib/workspaces';
 
 const denied = { message: 'Agent creation or target unavailable.' };
@@ -83,7 +85,7 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
       }
       await tx
         .updateTable('agent_keys')
-        .set({ last_used_at: new Date() })
+        .set(currentKeyUse())
         .where('id', '=', key.id)
         .execute();
       await recordAgentEvent(
@@ -149,7 +151,7 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
                 ...key.created_workspace_scopes,
                 [ids.workspaceId]: { [ids.spaceId]: 'write' },
               }),
-              last_used_at: new Date(),
+              ...currentKeyUse(),
             })
             .where('id', '=', credential.id)
             .execute();
@@ -461,6 +463,7 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
             !('name' in leaf.attributes)
           )
             return null;
+          refuseLockedPage(leaf);
           if (leaf.revision !== request.body.expectedRevision)
             return 'conflict' as const;
           const ydoc = new YDoc(
@@ -532,6 +535,7 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
           const leaf = tree?.at(-1);
           if (!leaf || !tree || !['page', 'record'].includes(leaf.type))
             return null;
+          refuseLockedPage(leaf);
           const node = mapNode(leaf);
           if (
             !getNodeModel(leaf.type).canUpdateDocument({

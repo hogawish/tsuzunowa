@@ -13,6 +13,7 @@ import {
   ContainerType,
 } from '@colanode/ui/contexts/container';
 import { useIsMobile } from '@colanode/ui/hooks/use-is-mobile';
+import { useReadingPosition } from '@colanode/ui/hooks/use-reading-position';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface ContainerProps {
@@ -21,6 +22,8 @@ interface ContainerProps {
   breadcrumb?: React.ReactNode;
   actions?: React.ReactNode;
   onFullscreen?: () => void;
+  /** A conversation opens at its newest message, wherever it was left. */
+  startsAtEnd?: boolean;
 }
 
 export const Container = ({
@@ -29,12 +32,17 @@ export const Container = ({
   breadcrumb,
   actions,
   onFullscreen,
+  startsAtEnd = false,
 }: ContainerProps) => {
   const app = useApp();
   const isMobile = useIsMobile();
 
   const scrollAreaRef = useRef<HTMLDivElement>(null!);
   const scrollViewportRef = useRef<HTMLDivElement>(null!);
+  const { scrollId, returning } = useReadingPosition(
+    scrollViewportRef,
+    type === 'full' && !startsAtEnd
+  );
 
   return (
     <ContainerContext.Provider
@@ -42,6 +50,7 @@ export const Container = ({
         type,
         scrollAreaRef,
         scrollViewportRef,
+        returning,
       }}
     >
       <div className="flex h-full flex-col">
@@ -66,6 +75,7 @@ export const Container = ({
         <ScrollArea ref={scrollAreaRef} className="overflow-hidden h-full">
           <ScrollViewport
             ref={scrollViewportRef}
+            data-scroll-restoration-id={scrollId}
             // The scroll area wraps its children in a display:table box, which
             // grows to the widest thing on the page. Everything sized to the
             // page then follows that width: a view's toolbar lands at the far

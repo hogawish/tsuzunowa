@@ -14,11 +14,13 @@ import { useRecordField } from '@colanode/ui/hooks/use-record-field';
 interface RecordSelectValueProps {
   field: SelectFieldAttributes;
   readOnly?: boolean;
+  wrap?: boolean;
 }
 
 export const RecordSelectValue = ({
   field,
   readOnly,
+  wrap,
 }: RecordSelectValueProps) => {
   const record = useRecord();
   const { value, setValue, clearValue } = useRecordField<StringFieldValue>({
@@ -35,6 +37,7 @@ export const RecordSelectValue = ({
           <SelectOptionBadge
             name={selectedOption.name}
             color={selectedOption.color}
+            wrap={wrap}
           />
         ) : (
           ' '
@@ -51,6 +54,7 @@ export const RecordSelectValue = ({
             <SelectOptionBadge
               name={selectedOption.name}
               color={selectedOption.color}
+              wrap={wrap}
             />
           ) : (
             ' '

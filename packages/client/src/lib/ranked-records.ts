@@ -7,16 +7,23 @@ import type {
 } from '@colanode/client/databases';
 import type { RankedRecordsQueryInput } from '@colanode/client/queries/records/ranked-records';
 import type { LocalRecordNode } from '@colanode/client/types';
-import { FieldAttributes, SpecialId } from '@colanode/core';
+import {
+  FieldAttributes,
+  FieldValue,
+  getShownType,
+  SpecialId,
+} from '@colanode/core';
 
 import { cachedNodeOutsideChat } from './chat-policy';
 import { mapNode } from './mappers';
 import { activityNodesSql } from './record-activity';
+import { fieldPropertySql } from './record-field-sql';
 import {
   buildOptionRanks,
   buildRecordComparator,
   isOptionSortedFieldType,
 } from './record-sorting';
+import { readRollups, type Rollups } from './rollups';
 
 type Expression = IR.BasicExpression;
 type SqlExpression = RawBuilder<unknown>;
@@ -32,39 +39,39 @@ const columns: Record<string, string> = {
   updatedBy: 'updated_by',
 };
 
-const fieldProperty = (
-  fieldId: string,
-  property: 'type' | 'value'
-): SqlExpression => {
-  if (/^[A-Za-z0-9_-]+$/.test(fieldId))
-    return sql`json_extract(n.attributes, ${'$.fields.' + fieldId + '.' + property})`;
-  return sql`(SELECT json_extract(f.value, ${'$.' + property}) FROM json_each(n.attributes, '$.fields') f WHERE f.key = ${fieldId})`;
-};
+type RollupValues = Rollups['sql'];
 
-const fieldValue = (fieldId: string) => fieldProperty(fieldId, 'value');
+const fieldValue = (fieldId: string, rollups?: RollupValues) =>
+  rollups?.get(fieldId) ?? fieldPropertySql('n', fieldId, 'value');
 
-function reference(path: (string | number)[]): SqlExpression {
+function reference(
+  path: (string | number)[],
+  rollups: RollupValues
+): SqlExpression {
   const keys = path[0] === 'nodes' ? path.slice(1) : path;
   if (keys.length === 1 && Object.hasOwn(columns, String(keys[0])))
     return sql.ref('n.' + columns[String(keys[0])]);
   if (keys.length === 1 && (keys[0] === 'name' || keys[0] === 'databaseId'))
     return sql`json_extract(n.attributes, ${'$.' + keys[0]})`;
   if (keys.length === 3 && keys[0] === 'fields' && keys[2] === 'value')
-    return fieldValue(String(keys[1]));
+    return fieldValue(String(keys[1]), rollups);
   throw new Error('Unsupported record filter reference');
 }
 
 // Compile only expressions with matching SQL semantics. Text pattern matching
 // uses JavaScript's Unicode case folding; evaluate it in the bounded scan below.
-function sqlExpression(expression: Expression): SqlExpression | undefined {
-  if (expression.type === 'ref') return reference(expression.path);
+function sqlExpression(
+  expression: Expression,
+  rollups: RollupValues
+): SqlExpression | undefined {
+  if (expression.type === 'ref') return reference(expression.path, rollups);
   if (expression.type === 'val') {
     const value = expression.value;
     // SQLite adapters accept numeric booleans, including the desktop adapter.
     return sql`${Array.isArray(value) ? JSON.stringify(value) : typeof value === 'boolean' ? Number(value) : (value ?? null)}`;
   }
   if (expression.type !== 'func') return undefined;
-  const args = expression.args.map(sqlExpression);
+  const args = expression.args.map((arg) => sqlExpression(arg, rollups));
   if (args.some((arg) => arg === undefined)) return undefined;
   const [left, right] = args as SqlExpression[];
   switch (expression.name) {
@@ -104,11 +111,17 @@ function sqlExpression(expression: Expression): SqlExpression | undefined {
   }
 }
 
-function necessaryFilter(expression: Expression): SqlExpression {
-  const exact = sqlExpression(expression);
+function necessaryFilter(
+  expression: Expression,
+  rollups: RollupValues
+): SqlExpression {
+  const exact = sqlExpression(expression, rollups);
   if (exact) return exact;
   if (expression.type === 'func' && expression.name === 'and')
-    return sql`(${sql.join(expression.args.map(necessaryFilter), sql` AND `)})`;
+    return sql`(${sql.join(
+      expression.args.map((arg) => necessaryFilter(arg, rollups)),
+      sql` AND `
+    )})`;
   return sql`1 = 1`;
 }
 
@@ -193,7 +206,7 @@ const hasNativeOrder = (
       !field ||
       isOptionSortedFieldType(field.type) ||
       ['number', 'boolean', 'date', 'created_at', 'updated_at'].includes(
-        field.type
+        getShownType(field)
       )
     );
   });
@@ -203,7 +216,7 @@ function optionRank(field: FieldAttributes): SqlExpression {
     buildOptionRanks('options' in field ? field.options : undefined)
   );
   const value = fieldValue(field.id);
-  const kind = fieldProperty(field.id, 'type');
+  const kind = fieldPropertySql('n', field.id, 'type');
   const first = sql`CASE WHEN ${kind} = 'string_array' THEN json_extract(${value}, '$[0]')
     WHEN ${kind} = 'string' THEN ${value} ELSE NULL END`;
   return sql`(SELECT o.value FROM json_each(${JSON.stringify(ranks)}) o WHERE o.key = ${first})`;
@@ -211,7 +224,8 @@ function optionRank(field: FieldAttributes): SqlExpression {
 
 function nativeOrder(
   input: RankedRecordsQueryInput,
-  fields: Record<string, FieldAttributes>
+  fields: Record<string, FieldAttributes>,
+  rollups: RollupValues
 ): SqlExpression {
   const keys: SqlExpression[] = [];
   for (const sort of input.sorts) {
@@ -227,12 +241,31 @@ function nativeOrder(
           ? sql.ref('n.created_at')
           : field.type === 'updated_at'
             ? sql.ref('n.updated_at')
-            : fieldValue(field.id);
+            : fieldValue(field.id, rollups);
       keys.push(sql`${key} ${direction} NULLS FIRST`);
     }
   }
   return sql.join([...keys, sql`n.id ASC`]);
 }
+
+const refersTo = (expression: Expression, fieldId: string): boolean =>
+  expression.type === 'ref'
+    ? expression.path.includes(fieldId)
+    : expression.type === 'func' &&
+      expression.args.some((arg) => refersTo(arg, fieldId));
+
+/** A result as SQLite gives it, which has numbers in place of true and false. */
+const readShownValue = (
+  field: FieldAttributes,
+  value: unknown
+): FieldValue | undefined =>
+  typeof value === 'string'
+    ? { type: 'string', value }
+    : typeof value !== 'number'
+      ? undefined
+      : getShownType(field) === 'boolean'
+        ? { type: 'boolean', value: value !== 0 }
+        : { type: 'number', value };
 
 const SCAN_BATCH = 256;
 
@@ -243,15 +276,29 @@ const SCAN_BATCH = 256;
 export async function fetchRankedRecords(
   database: Kysely<WorkspaceDatabaseSchema>,
   input: RankedRecordsQueryInput,
-  chatEnabled: boolean
+  chatEnabled: boolean | undefined
 ): Promise<LocalRecordNode[]> {
   if (!Number.isSafeInteger(input.limit) || input.limit < 1)
     throw new Error('Invalid record page size');
   const fields = Object.fromEntries(
     input.fields.map((field) => [field.id, field])
   );
-  const exact = sqlExpression(input.predicate);
-  const filter = exact ?? necessaryFilter(input.predicate);
+  const available = await readRollups(
+    database,
+    input.databaseId,
+    fields,
+    chatEnabled
+  );
+  // One that cannot be worked out is empty, whatever a row may hold for it.
+  const rollups = new Map(
+    input.fields.flatMap((field) =>
+      field.type === 'rollup'
+        ? [[field.id, available.sql.get(field.id) ?? sql`NULL`]]
+        : []
+    )
+  );
+  const exact = sqlExpression(input.predicate, rollups);
+  const filter = exact ?? necessaryFilter(input.predicate, rollups);
   const ordered = !input.manualOrder?.length && hasNativeOrder(input, fields);
   const policy =
     chatEnabled === false
@@ -262,7 +309,7 @@ export async function fetchRankedRecords(
       AND ${filter} ${policy} ${input.keyword ? sql`AND instr(lower(json_extract(n.attributes, '$.name')), lower(${input.keyword})) > 0` : sql``}`;
   if (ordered && exact) {
     const result = await sql<SelectNode>`SELECT n.* ${from}
-      ORDER BY ${nativeOrder(input, fields)} LIMIT ${input.limit}`.execute(
+      ORDER BY ${nativeOrder(input, fields, rollups)} LIMIT ${input.limit}`.execute(
       database
     );
     return result.rows.map((row) => mapNode(row) as LocalRecordNode);
@@ -274,7 +321,30 @@ export async function fetchRankedRecords(
       fields,
       input.manualOrder
     );
-    let prefix: LocalRecordNode[] = [];
+    // The comparator and the text filters read a rollup where they read every
+    // other value. The row itself is returned without it, because a row is
+    // written back whole when somebody edits it.
+    const computed = [...rollups].filter(
+      ([id]) =>
+        input.sorts.some((sort) => sort.fieldId === id) ||
+        (!exact && refersTo(input.predicate, id))
+    );
+    const read = (row: SelectNode & Record<string, unknown>) => {
+      const node = mapNode(row) as LocalRecordNode;
+      if (!computed.length) return { node, view: node };
+      const values = { ...node.fields };
+      computed.forEach(([id], index) => {
+        const value = row['rollup_' + index];
+        const shown = readShownValue(fields[id]!, value);
+        if (shown) values[id] = shown;
+        else delete values[id];
+      });
+      return { node, view: { ...node, fields: values } };
+    };
+    const columns = computed.map(
+      ([, value], index) => sql`, ${value} AS ${sql.ref('rollup_' + index)}`
+    );
+    let prefix: ReturnType<typeof read>[] = [];
     let after: string | undefined;
     let bucketFilter: SqlExpression = sql`1 = 1`;
     const primary = input.sorts[0];
@@ -305,17 +375,22 @@ export async function fetchRankedRecords(
     }
     for (;;) {
       const cursor = after === undefined ? sql`` : sql`AND n.id > ${after}`;
-      const { rows } = await sql<SelectNode>`SELECT n.* ${from}
+      const { rows } = await sql<
+        SelectNode & Record<string, unknown>
+      >`SELECT n.* ${sql.join(columns, sql``)} ${from}
         AND ${bucketFilter} ${cursor} ORDER BY n.id ASC LIMIT ${SCAN_BATCH}`.execute(
         trx
       );
-      const batch = rows.map((row) => mapNode(row) as LocalRecordNode);
+      const batch = rows.map(read);
       const matches = exact
         ? batch
-        : batch.filter((row) => evaluate(input.predicate, row) === true);
-      prefix = prefix.concat(matches).sort(compare).slice(0, input.limit);
-      if (batch.length < SCAN_BATCH) return prefix;
-      after = batch[batch.length - 1]!.id;
+        : batch.filter(({ view }) => evaluate(input.predicate, view) === true);
+      prefix = prefix
+        .concat(matches)
+        .sort((a, b) => compare(a.view, b.view))
+        .slice(0, input.limit);
+      if (batch.length < SCAN_BATCH) return prefix.map(({ node }) => node);
+      after = batch[batch.length - 1]!.node.id;
     }
   });
 }

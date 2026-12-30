@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -41,6 +42,8 @@ interface TimelineGridProps {
   endField: DateFieldAttributes | undefined;
   initialScale: DatabaseTimelineScale;
   actions: ReactNode;
+  /** Told which days are in sight, the first and the last of them. */
+  shownDays: RefObject<{ first: TimelineDay; last: TimelineDay } | null>;
 }
 
 export const TimelineGrid = ({
@@ -48,6 +51,7 @@ export const TimelineGrid = ({
   endField,
   initialScale,
   actions,
+  shownDays,
 }: TimelineGridProps) => {
   const database = useDatabase();
   const view = useDatabaseView();
@@ -206,6 +210,12 @@ export const TimelineGrid = ({
   );
 
   const firstDay = start + box.left / pixelsPerDay;
+  useEffect(() => {
+    // Whole days only: a bar on a day that is cut off is easily missed.
+    const first = Math.ceil(firstDay);
+    const last = Math.floor(firstDay + viewport.width / pixelsPerDay) - 1;
+    shownDays.current = { first, last: Math.max(first, last) };
+  });
   const page = Math.max(1, Math.floor(viewport.width / pixelsPerDay / 2));
   const move = (by: number) =>
     setLaidOut(place(scale, Math.round(firstDay) + by, 0));

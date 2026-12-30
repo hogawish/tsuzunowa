@@ -13,21 +13,53 @@ import {
   PopoverTrigger,
 } from '@colanode/ui/components/ui/popover';
 import { Separator } from '@colanode/ui/components/ui/separator';
+import { useArchives } from '@colanode/ui/contexts/archives';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
+import { useIsArchived } from '@colanode/ui/hooks/use-is-archived';
 import { useRecordField } from '@colanode/ui/hooks/use-record-field';
+import { cn } from '@colanode/ui/lib/utils';
 
 interface RecordRelationValueProps {
   field: RelationFieldAttributes;
   readOnly?: boolean;
+  wrap?: boolean;
 }
 
-const RelationBadge = ({ record }: { record: LocalRecordNode }) => {
+/** A row that is not here may be archived. Its name still has to show. */
+const ArchivedRelation = ({ userId, id }: { userId: string; id: string }) => {
+  useFilesAhead(userId, 'node', id);
+  return null;
+};
+
+const RelationBadge = ({
+  record,
+  archived,
+  wrap,
+}: {
+  record: LocalRecordNode;
+  archived?: boolean;
+  wrap?: boolean;
+}) => {
   const name = record.name ?? 'Unnamed';
   return (
-    <div className="flex flex-row items-center gap-1">
+    <div
+      className={cn(
+        'flex min-w-0 flex-row gap-1',
+        wrap ? 'items-start' : 'items-center'
+      )}
+    >
       <Avatar id={record.id} name={name} avatar={record.avatar} size="small" />
-      <p className="text-sm line-clamp-1 w-full">{name}</p>
+      <p
+        className={cn(
+          'w-full text-sm',
+          wrap ? 'min-w-0 wrap-anywhere' : 'line-clamp-1'
+        )}
+      >
+        {name}
+        {archived && <span className="text-muted-foreground"> (archived)</span>}
+      </p>
     </div>
   );
 };
@@ -35,6 +67,7 @@ const RelationBadge = ({ record }: { record: LocalRecordNode }) => {
 export const RecordRelationValue = ({
   field,
   readOnly,
+  wrap,
 }: RecordRelationValueProps) => {
   const workspace = useWorkspace();
   const record = useRecord();
@@ -63,6 +96,16 @@ export const RecordRelationValue = ({
   );
 
   const relations = relationsQuery.data.map((node) => node as LocalRecordNode);
+  const archives = useArchives();
+  const known = new Set(relations.map(({ id }) => id));
+  const missing =
+    archives.size > 0 && !relationsQuery.isLoading
+      ? relationIds.filter((id) => !known.has(id))
+      : [];
+  // All of them are rows of the one database.
+  const isArchived = useIsArchived(
+    relations.length > 0 ? field.databaseId : null
+  );
   if (!field.databaseId) {
     return null;
   }
@@ -71,8 +114,16 @@ export const RecordRelationValue = ({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <div className="flex h-full w-full cursor-pointer flex-wrap gap-1 p-0 overflow-hidden">
+          {missing.map((id) => (
+            <ArchivedRelation key={id} userId={workspace.userId} id={id} />
+          ))}
           {relations.slice(0, 1).map((relation) => (
-            <RelationBadge key={relation.id} record={relation} />
+            <RelationBadge
+              key={relation.id}
+              record={relation}
+              archived={isArchived}
+              wrap={wrap}
+            />
           ))}
           {relations.length === 0 && ' '}
           {relations.length > 1 && (
@@ -94,7 +145,7 @@ export const RecordRelationValue = ({
                   key={relation.id}
                   className="flex w-full flex-row items-center gap-2"
                 >
-                  <RelationBadge record={relation} />
+                  <RelationBadge record={relation} archived={isArchived} />
                   {record.canEdit && !readOnly && (
                     <X
                       className="size-4 cursor-pointer"

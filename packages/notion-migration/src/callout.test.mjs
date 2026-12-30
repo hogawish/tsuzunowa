@@ -29,9 +29,8 @@ test('Callout appearance preserves emoji and known palette without interpreting 
     calloutAppearance(null, 'brown_background').attrs.blockBackground,
     'brown'
   );
-  assert.deepEqual(calloutAppearance(null, 'brown').differences, [
-    'callout-color',
-  ]);
+  assert.equal(calloutAppearance(null, 'brown').textColor, 'brown');
+  assert.deepEqual(calloutAppearance(null, 'brown').differences, []);
   for (const icon of [
     'https://example.invalid/icon.png',
     {

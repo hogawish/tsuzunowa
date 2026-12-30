@@ -22,13 +22,13 @@ import {
 } from '@colanode/client/lib/mentions';
 import { keepUndoneChange } from '@colanode/client/lib/undone-changes';
 import { fetchNodeTree } from '@colanode/client/lib/utils';
+import { MutationError, MutationErrorCode } from '@colanode/client/mutations';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   CanUpdateDocumentContext,
   createDebugger,
   DocumentContent,
   extractBlocksMentions,
-  extractDocumentText,
   generateId,
   getNodeModel,
   IdType,
@@ -51,19 +51,49 @@ export type CreatedDocument = {
 export class DocumentService {
   private readonly workspace: WorkspaceService;
 
+  /**
+   * Bodies with an edit that this device is storing, or failed to store and
+   * will be handed again. It can only be read on top of the body it was made
+   * in, so that body has to stay.
+   */
+  public readonly unstoredEdits = new Set<string>();
+
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
   }
 
-  public async updateDocument(id: string, update: Uint8Array) {
+  /** Stores an edit on this device, or throws a `MutationError`. */
+  public async updateDocument(id: string, update: Uint8Array): Promise<void> {
+    this.unstoredEdits.add(id);
+    try {
+      await this.storeUpdate(id, update);
+      this.unstoredEdits.delete(id);
+    } catch (error) {
+      // These are not tried again.
+      if (
+        error instanceof MutationError &&
+        error.code !== MutationErrorCode.DocumentUpdateFailed
+      )
+        this.unstoredEdits.delete(id);
+      throw error;
+    }
+  }
+
+  private async storeUpdate(id: string, update: Uint8Array): Promise<void> {
     const tree = await fetchNodeTree(this.workspace.database, id);
     if (!tree) {
-      throw new Error('Node not found');
+      throw new MutationError(
+        MutationErrorCode.NodeNotFound,
+        'This page was deleted, or you no longer have access to it.'
+      );
     }
 
     const node = tree[tree.length - 1];
     if (!node) {
-      throw new Error('Node not found');
+      throw new MutationError(
+        MutationErrorCode.NodeNotFound,
+        'This page was deleted, or you no longer have access to it.'
+      );
     }
 
     const model = getNodeModel(node.type);
@@ -84,7 +114,10 @@ export class DocumentService {
     };
 
     if (!model.canUpdateDocument(context)) {
-      throw new Error('User does not have permission to update document');
+      throw new MutationError(
+        MutationErrorCode.DocumentUpdateForbidden,
+        'You do not have permission to edit this page.'
+      );
     }
 
     for (let count = 0; count < UPDATE_RETRIES_LIMIT; count++) {
@@ -98,18 +131,25 @@ export class DocumentService {
         if (document) {
           const result = await this.tryUpdateDocument(model, document, update);
           if (result) {
-            return true;
+            return;
           }
         } else {
           const result = await this.tryCreateDocument(model, id, update);
           if (result) {
-            return true;
+            return;
           }
         }
       } catch (error) {
         debug(`Failed to update document ${node.id}: ${error}`);
+        // The same edit would be just as invalid the next time.
+        if (error instanceof MutationError) throw error;
       }
     }
+
+    throw new MutationError(
+      MutationErrorCode.DocumentUpdateFailed,
+      'The text could not be saved on this device.'
+    );
   }
 
   private async tryCreateDocument(
@@ -133,7 +173,10 @@ export class DocumentService {
 
     const content = ydoc.getObject<DocumentContent>();
     if (!model.documentSchema?.safeParse(content).success) {
-      throw new Error('Invalid document state');
+      throw new MutationError(
+        MutationErrorCode.DocumentInvalid,
+        'This text could not be saved, because part of it is not valid.'
+      );
     }
 
     const created = await this.workspace.database
@@ -211,14 +254,6 @@ export class DocumentService {
         data: JSON.stringify(mutationData),
         created_at: updatedAt,
         retries: 0,
-      })
-      .execute();
-
-    await trx
-      .insertInto('document_texts')
-      .values({
-        id: id,
-        text: extractDocumentText(id, content),
       })
       .execute();
 
@@ -300,14 +335,16 @@ export class DocumentService {
 
     const afterContent = ydoc.getObject<DocumentContent>();
     if (!model.documentSchema?.safeParse(afterContent).success) {
-      throw new Error('Invalid document state');
+      throw new MutationError(
+        MutationErrorCode.DocumentInvalid,
+        'This text could not be saved, because part of it is not valid.'
+      );
     }
 
     const localRevision = BigInt(document.local_revision) + 1n;
     const serverRevision = document.server_revision;
     const updateId = generateId(IdType.Update);
     const updatedAt = new Date().toISOString();
-    const text = extractDocumentText(document.id, afterContent);
 
     const beforeMentions =
       extractBlocksMentions(document.id, beforeContent.blocks) ?? [];
@@ -377,14 +414,6 @@ export class DocumentService {
       if (!createdMutation) {
         throw new Error('Failed to create mutation');
       }
-
-      await trx
-        .updateTable('document_texts')
-        .set({
-          text: text,
-        })
-        .where('id', '=', document.id)
-        .executeTakeFirst();
 
       const { createdNodeReferences, deletedNodeReferences } =
         await applyMentionUpdates(
@@ -580,19 +609,6 @@ export class DocumentService {
           .returning('id')
           .execute();
 
-        if (content) {
-          await trx
-            .updateTable('document_texts')
-            .set({ text: extractDocumentText(document.id, content) })
-            .where('id', '=', document.id)
-            .execute();
-        } else {
-          await trx
-            .deleteFrom('document_texts')
-            .where('id', '=', document.id)
-            .execute();
-        }
-
         await keepUndoneChange(trx, {
           type: 'document.update',
           node: mapNode(node),
@@ -756,7 +772,6 @@ export class DocumentService {
     const updatesToDelete = documentUpdates
       .filter((update) => acknowledgedUpdates.has(update.id))
       .map((update) => update.id);
-    const text = extractDocumentText(data.documentId, content);
 
     const beforeContent = JSON.parse(
       document?.content ?? '{}'
@@ -821,14 +836,6 @@ export class DocumentService {
           .returningAll()
           .where('id', 'in', updatesToDelete)
           .execute();
-
-        await trx
-          .updateTable('document_texts')
-          .set({
-            text: text,
-          })
-          .where('id', '=', data.documentId)
-          .executeTakeFirst();
 
         const { createdNodeReferences, deletedNodeReferences } =
           await applyMentionUpdates(
@@ -947,14 +954,6 @@ export class DocumentService {
           if (!createdState) {
             throw new Error('Failed to create document state');
           }
-
-          await trx
-            .insertInto('document_texts')
-            .values({
-              id: data.documentId,
-              text: text,
-            })
-            .executeTakeFirst();
 
           const { createdNodeReferences } = await applyMentionUpdates(
             trx,

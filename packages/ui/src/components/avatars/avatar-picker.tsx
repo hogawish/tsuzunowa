@@ -11,27 +11,28 @@ import {
   TabsTrigger,
 } from '@colanode/ui/components/ui/tabs';
 import { useHasServer } from '@colanode/ui/contexts/server';
-import { cn } from '@colanode/ui/lib/utils';
 
 interface AvatarPickerProps {
-  onPick: (avatar: string) => void;
+  /** An emoji also comes with its code points, joined by hyphens. */
+  onPick: (avatar: string, codePoints?: string) => void;
   /** Left out when there is no icon to remove. */
   onRemove?: () => void;
+  /** Whether the icons of the app can be picked too. */
+  withIcons?: boolean;
 }
 
-export const AvatarPicker = ({ onPick, onRemove }: AvatarPickerProps) => {
+export const AvatarPicker = ({
+  onPick,
+  onRemove,
+  withIcons = true,
+}: AvatarPickerProps) => {
   const hasServer = useHasServer();
   return (
     <Tabs defaultValue="emojis" className="p-1">
       <div className="flex items-center gap-1">
-        <TabsList
-          className={cn(
-            'grid flex-1',
-            hasServer ? 'grid-cols-3' : 'grid-cols-2'
-          )}
-        >
+        <TabsList className="grid flex-1 auto-cols-fr grid-flow-col">
           <TabsTrigger value="emojis">Emojis</TabsTrigger>
-          <TabsTrigger value="icons">Icons</TabsTrigger>
+          {withIcons && <TabsTrigger value="icons">Icons</TabsTrigger>}
           {/* Own pictures are kept by the server. */}
           {hasServer && <TabsTrigger value="custom">Custom</TabsTrigger>}
         </TabsList>
@@ -47,18 +48,20 @@ export const AvatarPicker = ({ onPick, onRemove }: AvatarPickerProps) => {
           onPick={(emoji, skinTone) => {
             const skin = emoji.skins[skinTone];
             if (skin) {
-              onPick(skin.id);
+              onPick(skin.id, skin.unified);
             }
           }}
         />
       </TabsContent>
-      <TabsContent value="icons">
-        <IconPicker
-          onPick={(icon) => {
-            onPick(icon.id);
-          }}
-        />
-      </TabsContent>
+      {withIcons && (
+        <TabsContent value="icons">
+          <IconPicker
+            onPick={(icon) => {
+              onPick(icon.id);
+            }}
+          />
+        </TabsContent>
+      )}
       <TabsContent value="custom">
         <AvatarUpload
           onUpload={(id) => {

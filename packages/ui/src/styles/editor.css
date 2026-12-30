@@ -79,6 +79,31 @@
   opacity: 10;
 }
 
+/* Text in a list stays beside its marker, a cell aligns all it holds, and the
+   first line of a toggle belongs to its arrow. */
+[data-text-align]:not(
+  :is(li, td, th) *,
+  [data-type='toggle']
+    > [data-node-view-content]
+    > [data-node-view-content-react]
+    > :first-child
+) {
+  &[data-text-align='center'] {
+    text-align: center;
+  }
+
+  &[data-text-align='right'] {
+    text-align: right;
+  }
+
+  /* A line without height, so that the caret stays where text will start. */
+  .ProseMirror &.is-empty::before,
+  .ProseMirror &.is-editor-empty:first-child::before {
+    float: none;
+    display: block;
+  }
+}
+
 ul[data-type='taskList'] li > label {
   margin-right: 0.2rem;
   user-select: none;
@@ -160,7 +185,9 @@ ul[data-type='taskList'] li[data-checked='true'] > div > p {
   pointer-events: none;
 }
 
-.tiptap .ProseMirror-selectednode {
+/* A selected whole block is tinted as an area instead, and keeps its own
+   background, so that a color chosen for it shows at once. */
+.tiptap .ProseMirror-selectednode:not(.selected-whole-block) {
   background-color: rgba(59, 130, 246, 0.16);
   outline: 1px solid rgba(59, 130, 246, 0.25);
   border-radius: 4px;
@@ -179,11 +206,6 @@ ul[data-type='taskList'] li[data-checked='true'] > div > p {
   background-color: rgba(59, 130, 246, 0.16);
   outline: 1px solid rgba(59, 130, 246, 0.25);
   border-radius: 4px;
-}
-
-.tiptap .ProseMirror-selectednode.selected-whole-block {
-  background-color: transparent;
-  outline: none;
 }
 
 .theme-tsuzunowa [data-block-selection] {

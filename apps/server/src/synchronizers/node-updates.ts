@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 
 import {
+  IdType,
   SynchronizerOutputMessage,
   SyncNodeUpdatesInput,
   SyncNodeUpdateData,
@@ -8,6 +9,7 @@ import {
 import { encodeState } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { SelectNodeUpdate } from '@colanode/server/data/schema';
+import { isInsideArchive } from '@colanode/server/lib/archive-filter';
 import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
 import { createLogger } from '@colanode/server/lib/logger';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
@@ -47,6 +49,7 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
 
     this.status = 'fetching';
 
+    const { filesAfter, archives } = this.input;
     try {
       const nodesUpdates = await database
         .selectFrom('node_updates')
@@ -60,6 +63,19 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
         .where('node_updates.root_id', '=', this.input.rootId)
         .where('node_updates.workspace_id', '=', this.user.workspaceId)
         .where('node_updates.revision', '>', this.cursor)
+        .$if(filesAfter !== undefined, (query) =>
+          query.where((eb) =>
+            eb.or([
+              eb(sql`right(node_updates.node_id, 2)`, '<>', IdType.File),
+              eb('node_updates.revision', '>', filesAfter!),
+            ])
+          )
+        )
+        .$if(archives === true, (query) =>
+          query.where((eb) =>
+            eb.not(isInsideArchive(sql.ref('node_updates.node_id')))
+          )
+        )
         .where(
           chatPolicyAllowsNode(
             sql.ref('node_updates.node_id'),

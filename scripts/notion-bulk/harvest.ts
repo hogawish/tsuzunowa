@@ -168,6 +168,12 @@ export async function harvestForPlan({
         ? harvested.parents[owner]!.parent
         : undefined;
     if (placed) wanted.add(placed);
+    // A table of a database that has several is read through the database.
+    if (difference.databasePath)
+      for (const id of notionFoldedIds(
+        stem(difference.databasePath).replace(/_all$/i, '')
+      ))
+        if (harvested.parents[id]?.objectKind === 'database') wanted.add(id);
   }
   // Every other database is still worth its schema: the export says what a
   // cell reads like, never what the column is, so a column whose cells the

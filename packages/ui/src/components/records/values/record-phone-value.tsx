@@ -6,11 +6,13 @@ import { useRecordField } from '@colanode/ui/hooks/use-record-field';
 interface RecordPhoneValueProps {
   field: PhoneFieldAttributes;
   readOnly?: boolean;
+  wrap?: boolean;
 }
 
 export const RecordPhoneValue = ({
   field,
   readOnly,
+  wrap,
 }: RecordPhoneValueProps) => {
   const record = useRecord();
   const { value, setValue, clearValue } = useRecordField<StringFieldValue>({
@@ -21,6 +23,7 @@ export const RecordPhoneValue = ({
     <RecordValueInput
       value={value?.value ?? ''}
       readOnly={!record.canEdit || !!readOnly}
+      wrap={wrap}
       onChange={(newValue) => {
         if (newValue === '') {
           clearValue();

@@ -7,13 +7,23 @@ import test from 'node:test';
 
 import Zip from 'adm-zip';
 
-import type { Mutation, PageExportSnapshot } from '@colanode/core';
+import {
+  richTextContentSchema,
+  type Mutation,
+  type PageExportSnapshot,
+  type RichTextContent,
+} from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 
 import { withArchive, type ArchiveFile } from './archive';
-import { attributes, withCheckpoint, type PlannedNode } from './checkpoint';
-import { buildPlan, planDifferences } from './plan';
-import { applyPlan, verifyPlan } from './transfer';
+import {
+  attributes,
+  meta,
+  withCheckpoint,
+  type PlannedNode,
+} from './checkpoint';
+import { buildPlan, planDifferences, type PlanSummary } from './plan';
+import { applyPlan, HttpError, verifyPlan } from './transfer';
 
 test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments and checkpoint replay', async (t) => {
   for (const sourceKind of ['html', 'aside', 'markdown', 'mixed-icon-body']) {
@@ -268,5 +278,179 @@ test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments
         }
       )
     );
+  }
+});
+
+test('image icons of Callouts are uploaded once and survive a stop at every step', async (t) => {
+  const callout = (text: string, icon: string) =>
+    `<aside class="callout" data-notion-callout=""><div><img class="icon" src="${icon}"></div><div><p>${text}</p></div></aside>`;
+  const first = 'First ' + 'a'.repeat(32) + '.html';
+  const second = 'Second ' + 'b'.repeat(32) + '.html';
+  const zip = new Zip();
+  for (const [path, content] of Object.entries({
+    [first]:
+      callout('One', 'icons/lamp.png') +
+      callout('Two', 'icons/lamp.png') +
+      callout('Away', 'https://example.invalid/lamp.png') +
+      callout('Refused', 'icons/broken.png'),
+    [second]:
+      callout('Same bytes', 'copy/lamp.png') +
+      callout('Gone', 'icons/gone.png') +
+      callout('Drawing', 'icons/lamp.svg'),
+    'icons/lamp.png': 'lamp',
+    'copy/lamp.png': 'lamp',
+    'icons/broken.png': 'broken',
+    'icons/lamp.svg': '<svg/>',
+  }))
+    zip.addFile(path, Buffer.from(content));
+  const avatar = '01jhzbza2kpyfc2qerwxx8vm06av';
+  const target = {
+    apiUrl: 'http://localhost',
+    workspaceId: 'workspace',
+    userId: 'user',
+    parentId: 'parent',
+  };
+
+  // The run is ended after each number of operations and started again.
+  for (const step of [1, 2, 100]) {
+    const output = await mkdtemp(join(tmpdir(), 'notion-callout-icon-'));
+    t.after(() => rm(output, { recursive: true, force: true }));
+    const path = join(output, 'source.zip');
+    zip.writeZip(path);
+    const saved = new Map<string, ReturnType<typeof attributes>>();
+    const documents = new Map<string, YDoc>();
+    const uploads: string[] = [];
+    const client = {
+      target,
+      rateLimitWaits: 0,
+      rateLimitWaitMs: 0,
+      async uploadIcon(file: ArchiveFile) {
+        let bytes = '';
+        for await (const chunk of await file.stream()) bytes += chunk;
+        uploads.push(bytes);
+        if (bytes === 'broken') throw new HttpError('Unreadable', 400);
+        return avatar;
+      },
+      async mutate(input: Mutation[]) {
+        for (const mutation of input) {
+          if (mutation.type === 'node.create')
+            saved.set(
+              mutation.data.nodeId,
+              new YDoc(mutation.data.data).getObject()
+            );
+          else if (mutation.type === 'document.update') {
+            const id = mutation.data.documentId;
+            const doc = documents.get(id) ?? new YDoc();
+            doc.applyUpdate(mutation.data.data);
+            documents.set(id, doc);
+          }
+        }
+        return input.map(({ id }) => ({ id, status: 200 }));
+      },
+      async snapshot(id: string) {
+        const node = saved.get(id);
+        return {
+          kind: node?.type ?? 'page',
+          name: node && 'name' in node ? node.name : 'Destination',
+          content: documents.get(id)?.getObject(),
+          nextOffset: null,
+          files: [],
+          children: [...saved]
+            .filter(([, attrs]) => attrs.parentId === id)
+            .map(([child]) => ({ id: child })),
+        } as unknown as PageExportSnapshot;
+      },
+    } as unknown as Parameters<typeof applyPlan>[1];
+    const run = (task: (args: Parameters<typeof applyPlan>) => Promise<void>) =>
+      withCheckpoint(output, (db) =>
+        withArchive(
+          path,
+          output,
+          { maxEntries: 100, maxExpandedBytes: 1024 ** 2 },
+          (archive) => task([db, client, archive, 1, () => false, step])
+        )
+      );
+    await run(async ([db, , archive]) => {
+      const plan = await buildPlan(db, archive, 'Icons');
+      assert.equal(plan.attachments, 0);
+      assert.equal(plan.unassignedExportAttachments, undefined);
+      assert.deepEqual(
+        plan.calloutDifferences?.map(({ path, code }) => [path, code]),
+        [
+          [first, 'callout-icon'],
+          [second, 'callout-icon'],
+          [second, 'callout-icon'],
+        ]
+      );
+    });
+    let rounds = 0;
+    for (let done = 1; done; rounds++) {
+      assert(rounds < 50, 'The import does not end.');
+      // Each round opens the checkpoint again, as a new process does.
+      await run(async (args) => {
+        done = await applyPlan(...args);
+      });
+    }
+    if (step === 1) assert(rounds > 5);
+    assert.deepEqual(uploads.toSorted(), ['broken', 'lamp']);
+
+    await run(async ([db]) => {
+      const summary = meta<PlanSummary>(db, 'summary')!;
+      assert.equal(
+        summary.calloutDifferences?.filter(({ path }) => path === first).length,
+        2
+      );
+      const verified = await verifyPlan(db, client, target, summary.rootId);
+      assert.equal(verified.editedBodies?.length ?? 0, 0);
+      const nodes = db.prepare('SELECT * FROM nodes').all() as PlannedNode[];
+      const icons = (path: string) => {
+        const { id } = nodes.find((node) => node.path === path)!;
+        const { blocks } = documents.get(id)!.getObject() as {
+          blocks: Record<
+            string,
+            {
+              index: string;
+              parentId: string;
+              attrs?: { container?: boolean; icon?: string };
+              content?: { text: string }[];
+            }
+          >;
+        };
+        assert(!JSON.stringify(blocks).includes('importIconPath'));
+        return Object.fromEntries(
+          Object.entries(blocks)
+            .filter(([, block]) => block.attrs?.container)
+            .map(([box, { attrs }]) => [
+              Object.values(blocks).find(({ parentId }) => parentId === box)!
+                .content![0]!.text,
+              attrs!.icon ?? null,
+            ])
+        );
+      };
+      assert.deepEqual(icons(first), {
+        One: avatar,
+        Two: avatar,
+        Away: null,
+        Refused: null,
+      });
+      assert.deepEqual(icons(second), {
+        'Same bytes': avatar,
+        Gone: null,
+        Drawing: null,
+      });
+      // An icon that is changed at the destination is found.
+      const { id } = nodes.find((node) => node.path === second)!;
+      const kept = documents.get(id)!;
+      const changed = new YDoc(kept.getState());
+      const content = structuredClone(changed.getObject()) as RichTextContent;
+      for (const block of Object.values(content.blocks))
+        if (block.attrs?.icon === avatar) block.attrs.icon = null;
+      changed.update(richTextContentSchema, content);
+      documents.set(id, changed);
+      await assert.rejects(() =>
+        verifyPlan(db, client, target, summary.rootId)
+      );
+      documents.set(id, kept);
+    });
   }
 });

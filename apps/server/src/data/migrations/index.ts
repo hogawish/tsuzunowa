@@ -59,6 +59,24 @@ import { indexSourceBindings } from './00056-index-source-bindings';
 import { indexRecordDatabaseMismatches } from './00057-index-record-database-mismatches';
 import { createNotionPageTransfers } from './00058-create-notion-page-transfers';
 import { pageShareFolderScope } from './00059-page-share-folder-scope';
+import { createAccountSuspensions } from './00062-create-account-suspensions';
+import { createAccessHistory } from './00063-create-access-history';
+import { moveBetweenSpaces } from './00065-move-between-spaces';
+import { addAccessHistoryReason } from './00070-add-access-history-reason';
+import { createSpaceCreators } from './00075-create-space-creators';
+import { addUploadStorageLocation } from './00080-add-upload-storage-location';
+import { createStorageTransfers } from './00081-create-storage-transfers';
+import { addMovedFileBytes } from './00082-add-moved-file-bytes';
+import { createStorageChecks } from './00083-create-storage-checks';
+import { createServerNotice } from './00084-create-server-notice';
+import { createUsageMeasurements } from './00085-create-usage-measurements';
+import { createServerBrowserStorage } from './00086-create-server-browser-storage';
+import { createNodeArchives } from './00087-create-node-archives';
+import { createRecordResults } from './00088-create-record-results';
+import { createIpRestriction } from './00089-create-ip-restriction';
+import { indexFormulas } from './00090-index-formulas';
+import { createServerSetup } from './00091-create-server-setup';
+import { keepContentReviews } from './00092-keep-content-reviews';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -125,4 +143,22 @@ export const databaseMigrations: Record<string, Migration> = {
   '00057_index_record_database_mismatches': indexRecordDatabaseMismatches,
   '00058_create_notion_page_transfers': createNotionPageTransfers,
   '00059_page_share_folder_scope': pageShareFolderScope,
+  '00062_create_account_suspensions': createAccountSuspensions,
+  '00063_create_access_history': createAccessHistory,
+  '00065_move_between_spaces': moveBetweenSpaces,
+  '00070_add_access_history_reason': addAccessHistoryReason,
+  '00075_create_space_creators': createSpaceCreators,
+  '00080_add_upload_storage_location': addUploadStorageLocation,
+  '00081_create_storage_transfers': createStorageTransfers,
+  '00082_add_moved_file_bytes': addMovedFileBytes,
+  '00083_create_storage_checks': createStorageChecks,
+  '00084_create_server_notice': createServerNotice,
+  '00085_create_usage_measurements': createUsageMeasurements,
+  '00086_create_server_browser_storage': createServerBrowserStorage,
+  '00087_create_node_archives': createNodeArchives,
+  '00088_create_record_results': createRecordResults,
+  '00089_create_ip_restriction': createIpRestriction,
+  '00090_index_formulas': indexFormulas,
+  '00091_create_server_setup': createServerSetup,
+  '00092_keep_content_reviews': keepContentReviews,
 };

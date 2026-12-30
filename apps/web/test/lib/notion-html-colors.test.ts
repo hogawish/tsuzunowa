@@ -9,6 +9,12 @@ import { expect, it, vi } from 'vitest';
 import { buildEditorContent } from '@colanode/client/lib';
 import { richTextContentSchema } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
+import {
+  BoldMark,
+  ItalicMark,
+  StrikethroughMark,
+  UnderlineMark,
+} from '@colanode/ui/editor/extensions';
 import { CodeMark } from '@colanode/ui/editor/extensions/code';
 import { ColorMark } from '@colanode/ui/editor/extensions/color';
 import { HighlightMark } from '@colanode/ui/editor/extensions/highlight';
@@ -189,18 +195,16 @@ it('applies the text color of a block to the text it holds', () => {
   expect(calloutDifferences ?? []).toEqual([]);
 });
 
-it('keeps the text and says so where the editor has no such color', () => {
+it('keeps brown, and the color put on inline code', () => {
   const { body, warnings } = read(
     '<p><mark class="highlight-brown">brown</mark><mark class="highlight-brown_background">under</mark><mark class="highlight-red"><code>code</code><mark class="highlight-brown">inner brown</mark></mark></p><p class="block-color-brown_background">block</p>'
   );
-  expect(marksOf(body, 'brown')).toEqual([]);
-  expect(marksOf(body, 'under')).toEqual([]);
-  // The color around it would be the wrong one.
-  expect(marksOf(body, 'inner brown')).toEqual([]);
-  // Inline code excludes other marks in the editor.
-  expect(marksOf(body, 'code')).toEqual([{ type: 'code' }]);
+  expect(marksOf(body, 'brown')).toEqual([color('brown')]);
+  expect(marksOf(body, 'under')).toEqual([highlight('brown')]);
+  expect(marksOf(body, 'inner brown')).toEqual([color('brown')]);
+  expect(marksOf(body, 'code')).toEqual([{ type: 'code' }, color('red')]);
   expect(body[1]!.attrs?.blockBackground).toBe('brown');
-  expect(warnings.filter((text) => text.includes('color'))).toHaveLength(2);
+  expect(warnings.filter((text) => /color|code/.test(text))).toEqual([]);
   const schema = getSchema([
     Document,
     Paragraph,
@@ -212,6 +216,35 @@ it('keeps the text and says so where the editor has no such color', () => {
   expect(() =>
     schema.nodeFromJSON({ type: 'doc', content: body }).check()
   ).not.toThrow();
+});
+
+it('lets inline code stand with colors and with nothing else', () => {
+  const { marks } = getSchema([
+    Document,
+    Paragraph,
+    Text,
+    BoldMark,
+    ItalicMark,
+    StrikethroughMark,
+    UnderlineMark,
+    LinkMark,
+    ColorMark,
+    HighlightMark,
+    CodeMark,
+  ]);
+  const code = [marks.code!.create()];
+  const beside = (name: string, attrs?: object) =>
+    marks[name]!.create(attrs)
+      .addToSet(code)
+      .map(({ type }) => type.name)
+      .sort();
+  expect(beside('color', { color: 'brown' })).toEqual(['code', 'color']);
+  expect(beside('highlight', { highlight: 'brown' })).toEqual([
+    'code',
+    'highlight',
+  ]);
+  for (const name of ['bold', 'italic', 'strike', 'underline', 'link'])
+    expect(beside(name, name === 'link' ? { href: '/a' } : {})).toHaveLength(1);
 });
 
 it('retains explicit default text across nested Callout color inheritance', () => {

@@ -4,17 +4,26 @@ import { MutationMap } from '@colanode/client/mutations';
 import { AppService } from '@colanode/client/services';
 
 import { AccountApprovalMutationHandler } from './accounts/account-approval';
+import { AccountSuspensionMutationHandler } from './accounts/account-suspension';
 import { AccountLogoutMutationHandler } from './accounts/account-logout';
 import { AccountPasswordChangeMutationHandler } from './accounts/account-password-change';
 import { AccountUpdateMutationHandler } from './accounts/account-update';
 import { AccountVerificationMutationHandler } from './accounts/account-verification';
 import { AgentKeyMutationHandler } from './accounts/agent-key';
 import {
+  IpRestrictionChangeMutationHandler,
+  IpRestrictionFinishMutationHandler,
+} from './accounts/ip-restriction';
+import {
   PageInvitationAcceptHandler,
   SpaceInvitationAcceptHandler,
 } from './accounts/page-invitation-accept';
 import { ServerAppearanceMutationHandler } from './accounts/server-appearance';
+import { ServerBrowserStorageMutationHandler } from './accounts/server-browser-storage';
+import { ServerNoticeMutationHandler } from './accounts/server-notice';
+import { ServerStorageMutationHandler } from './accounts/server-storage';
 import { WorkspaceCreationGrantMutationHandler } from './accounts/workspace-creation-grant';
+import { BrowserStorageClearMutationHandler } from './apps/browser-storage-clear';
 import { MetadataDeleteMutationHandler } from './apps/metadata-delete';
 import { MetadataUpdateMutationHandler } from './apps/metadata-update';
 import { TabCreateMutationHandler } from './apps/tab-create';
@@ -29,6 +38,7 @@ import { GoogleLoginMutationHandler } from './auth/google-login';
 import { AvatarUploadMutationHandler } from './avatars/avatar-upload';
 import { UndoneChangesClearMutationHandler } from './changes/undone-changes-clear';
 import { ChatCreateMutationHandler } from './chats/chat-create';
+import { DocumentRestoreMutationHandler } from './documents/document-restore';
 import { DocumentUpdateMutationHandler } from './documents/document-update';
 import { FileCreateMutationHandler } from './files/file-create';
 import { FileDownloadMutationHandler } from './files/file-download';
@@ -40,6 +50,10 @@ import { CanvasUpdateMutationHandler } from './nodes/canvas-update';
 import { ContentReviewMutationHandler } from './nodes/content-review';
 import { DatabaseAheadFetchMutationHandler } from './nodes/database-ahead-fetch';
 import { DatabaseOptionsAddMutationHandler } from './nodes/database-options-add';
+import { FieldChangeMutationHandler } from './nodes/field-change';
+import { FileAheadFetchMutationHandler } from './nodes/file-ahead-fetch';
+import { NodeAheadFetchMutationHandler } from './nodes/node-ahead-fetch';
+import { NodeArchiveMutationHandler } from './nodes/node-archive';
 import { NodeCollaboratorCreateMutationHandler } from './nodes/node-collaborator-create';
 import { NodeCollaboratorDeleteMutationHandler } from './nodes/node-collaborator-delete';
 import { NodeCollaboratorUpdateMutationHandler } from './nodes/node-collaborator-update';
@@ -58,15 +72,17 @@ import { TableOrderUpdateMutationHandler } from './nodes/table-order-update';
 import { ServerCreateMutationHandler } from './servers/server-create';
 import { ServerDeleteMutationHandler } from './servers/server-delete';
 import { ServerSyncMutationHandler } from './servers/server-sync';
+import { SpaceAdminBecomeHandler } from './spaces/space-admin-become';
 import { SpaceChildArchiveMutationHandler } from './spaces/space-child-archive';
 import { SpaceChildReorderMutationHandler } from './spaces/space-child-reorder';
 import { SpaceInvitationHandler } from './spaces/space-invitation';
+import { InviteeSearchMutationHandler } from './users/invitee-search';
 import { UserRoleUpdateMutationHandler } from './users/user-role-update';
 import { UserStorageUpdateMutationHandler } from './users/user-storage-update';
 import { UsersCreateMutationHandler } from './users/users-create';
 import { NotionMigrationHandler } from './workspaces/notion-migration';
 import { NotionPageTransferHandler } from './workspaces/notion-page-transfer';
-import { SpaceCreationPolicyMutationHandler } from './workspaces/space-creation-policy';
+import { SpaceCreationMutationHandler } from './workspaces/space-creation';
 import { BrowsePinMutationHandler } from './workspaces/workspace-browse-pin';
 import { WorkspaceCreateMutationHandler } from './workspaces/workspace-create';
 import { WorkspaceDeleteMutationHandler } from './workspaces/workspace-delete';
@@ -91,17 +107,23 @@ export const buildMutationHandlerMap = (
     'node.duplicate': new NodeDuplicateMutationHandler(app),
     'node.update': new NodeUpdateMutationHandler(app),
     'node.move': new NodeMoveMutationHandler(app),
+    'field.change': new FieldChangeMutationHandler(app),
+    'node.archive': new NodeArchiveMutationHandler(app),
     'content.review': new ContentReviewMutationHandler(app),
     'notion.migration': new NotionMigrationHandler(app),
     'notion.page-transfer': new NotionPageTransferHandler(app),
     'page.share': new PageShareMutationHandler(app),
     'page.invitation.accept': new PageInvitationAcceptHandler(app),
+    'space.admin.become': new SpaceAdminBecomeHandler(app),
     'space.invitation': new SpaceInvitationHandler(app),
+    'invitee.search': new InviteeSearchMutationHandler(app),
     'space.invitation.accept': new SpaceInvitationAcceptHandler(app),
     'canvas.update': new CanvasUpdateMutationHandler(app),
     'board.card.reorder': new BoardCardReorderMutationHandler(app),
     'table.order.update': new TableOrderUpdateMutationHandler(app),
     'database.ahead.fetch': new DatabaseAheadFetchMutationHandler(app),
+    'node.ahead.fetch': new NodeAheadFetchMutationHandler(app),
+    'file.ahead.fetch': new FileAheadFetchMutationHandler(app),
     'record.field.set': new RecordFieldSetMutationHandler(app),
     'database.options.add': new DatabaseOptionsAddMutationHandler(app),
     'chat.create': new ChatCreateMutationHandler(app),
@@ -130,15 +152,24 @@ export const buildMutationHandlerMap = (
     'account.update': new AccountUpdateMutationHandler(app),
     'account.password.change': new AccountPasswordChangeMutationHandler(app),
     'account.approval': new AccountApprovalMutationHandler(app),
+    'account.suspension': new AccountSuspensionMutationHandler(app),
     'account.verification-settings.change':
       new AccountVerificationMutationHandler(app),
+    'ip-restriction.change': new IpRestrictionChangeMutationHandler(app),
+    'ip-restriction.finish': new IpRestrictionFinishMutationHandler(app),
     'server.appearance.change': new ServerAppearanceMutationHandler(app),
+    'server.browser-storage.change': new ServerBrowserStorageMutationHandler(
+      app
+    ),
+    'server.notice.change': new ServerNoticeMutationHandler(app),
+    'server.storage.change': new ServerStorageMutationHandler(app),
     'agent.key': new AgentKeyMutationHandler(app),
     'workspace.creation-grant': new WorkspaceCreationGrantMutationHandler(app),
-    'workspace.space-creation-policy.set':
-      new SpaceCreationPolicyMutationHandler(app),
+    'workspace.space-creation.set': new SpaceCreationMutationHandler(app),
+    'document.restore': new DocumentRestoreMutationHandler(app),
     'document.update': new DocumentUpdateMutationHandler(app),
     'metadata.update': new MetadataUpdateMutationHandler(app),
+    'browser.storage.clear': new BrowserStorageClearMutationHandler(app),
     'metadata.delete': new MetadataDeleteMutationHandler(app),
     'email.password.reset.init': new EmailPasswordResetInitMutationHandler(app),
     'email.password.reset.complete':

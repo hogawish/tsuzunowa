@@ -42,14 +42,14 @@ reactivated. A new key is needed.
 Account settings manages one's own content keys and management delegation.
 Workspace settings manages the Workspace's keys, can revoke delegated
 management keys, and can disable content-key access to the Workspace.
-Server administration has a dedicated navigation entry for configured server
-operators, with key metadata, usage history, revocation, and the existing
-Workspace creation access configuration.
+Server administration → Agent access shows server operators the key metadata,
+usage history and revocation. Workspace creation access is under
+Server administration → Accounts.
 
 A separate management bearer (`tzn_manage_`) can be issued by a Workspace
-owner/admin for that Workspace, or a configured server operator for the
-server. Its authority is checked against current membership/operator
-configuration on every request. It can list membership and key metadata,
+owner/admin for that Workspace, or a [server operator](first-operator.md#who-is-an-operator)
+for the server. Its authority is checked against current membership and operators
+on every request. It can list membership and key metadata,
 register pending keys for any member account in its scope, edit/revoke
 content grants, revoke management keys, and set existing Workspace roles.
 The owner's role and the manager's own role are protected, and Workspace
@@ -60,8 +60,8 @@ the manager's own access. Server management keys do not intrinsically grant
 Space access. Management keys have no content or normal device endpoint
 authority and cannot mint further management keys.
 
-Server administration also includes Agent membership administration. An
-operator looks up an active account by email and selects one of its active
+Server administration → Agent access also includes Agent membership
+administration. An operator looks up an active account by email and selects one of its active
 Workspace memberships. A granted member, including a collaborator, can create
 a membership-purpose management key in Account settings. This grants invitation,
 member metadata and supported Workspace and direct Space role administration
@@ -76,7 +76,8 @@ It also limits restoration of a removed membership where retained direct,
 group or page-share grants would reactivate access to protected Spaces.
 The membership-purpose route also refuses removal of a member from the Workspace
 when that member is the last active direct administrator of a Space.
-Revoke the grant in Server administration to disable all keys issued under it.
+Revoke the grant in Server administration → Agent access to disable all keys
+issued under it.
 A subsequent grant requires issuing a new membership-purpose key. To delegate
 membership management in a newly created Workspace, first establish the
 manager's normal membership there and explicitly grant the administrative role.
@@ -196,7 +197,7 @@ person with the same role can.
 | `bulletList`, `orderedList` | `items` of text or `{text, background, children}`; `orderedList` also takes `start` |
 | `taskList` | `items` of `{text, checked, background, children}` |
 | `blockquote` | `text`, `children`, `background` |
-| `container` | `text`, `children`, `icon`, `background` |
+| `container` | `text`, `children`, `icon` (one emoji, or the ID of an uploaded icon that another container already shows), `background` |
 | `toggle` | `text`, `children`, `headingLevel` (1 to 3), `background` |
 | `horizontalRule` | |
 | `codeBlock` | `code`, `language` |
@@ -265,6 +266,33 @@ A request that cannot be stored gets status 422, and nothing of it is written:
 }
 ```
 
+Every write to something that is archived, or that is inside an archive, gets
+status 409, also when it adds a child or a file. Nothing of it is written:
+
+```json
+{
+  "message": "Nothing was written. This is archived. Restore it in the app before writing to it."
+}
+```
+
+Reading the revision again does not help here. Someone who manages the Space
+has to restore it first. Restoring changes the revisions, so read again before
+writing. Reading an archive works as before.
+
+Every write to a locked page itself gets status 409 too: to its body, adding a
+file to its body, and its name.
+
+```json
+{
+  "message": "Nothing was written. This page is locked. Ask someone who can edit it to unlock it in the app before writing to it."
+}
+```
+
+An agent cannot lock or unlock a page. Reading a locked page, its body or the
+list it is in says `"locked": true`, so an agent can tell before it writes. Pages
+and other things inside a locked page have a lock of their own, or none, and can
+be created and written as usual.
+
 An older server answers these routes with 404. The earlier routes for text,
 text fields and names are unchanged.
 
@@ -317,6 +345,86 @@ revocation/scope changes with content operations. A new request after the
 change is committed checks the new state. An already delivered response or
 downloaded content cannot be recalled. The new API is designed for trusted
 network origins with HTTPS outside the loopback environment.
+
+### Static web pages
+
+A key with read access can export a page, folder, database or row, with
+everything below it, as the
+[static web pages](static-site-export.md) that the app offers. The paths are
+below `/agent/v1/workspaces/{workspaceId}`.
+
+| Request | Purpose |
+| --- | --- |
+| `POST /nodes/{nodeId}/static-site` | Ask for an export |
+| `GET /static-sites/{exportId}?wait=30` | How far it is, or what is in it |
+| `GET /static-sites/{exportId}/file` | Fetch the ZIP. `Range` continues a broken download |
+| `DELETE /static-sites/{exportId}` | Stop it, or delete it |
+
+The body of the POST is optional, and so is everything in it:
+
+- `attachments`: `all` (default), `100mb` or `10mb` for those up to that size,
+  or `none`.
+- `everything`: `true` adds a table with all rows and columns to each
+  database. By default the export has what the views show.
+- `previous`: the content of `export.json` from an earlier export, to get only
+  what changed. See [below](#updating-an-earlier-export).
+- `wait`: up to 50 seconds to wait for the end.
+- `download`: `true` answers with the ZIP itself if it is ready within `wait`,
+  with its id in `X-Export-Id` and what is missing in `X-Export-Missing`.
+  Otherwise the answer is the usual one with the id, and the export goes on.
+
+A small page takes one request with `{"wait": 50, "download": true}`.
+
+While it is written, the answer has `state` (`waiting`, `reading` or
+`writing`) and `progress`. When it is `done`, `contents` counts pages,
+databases, rows and attachments, `file` has the size, SHA-256 and time of
+expiry, and `missing` tells what is not in it: attachments that could not be
+read (listed with their ids and the reason, the first 200), attachments above
+the chosen size, and databases that a page shows and the key may not read. `complete` is true when nothing is missing. When it is
+`failed`, `error` says why.
+
+Only what the key itself may read is included. **Unlike the other routes, an
+export has the names of people:** the display names of those who appear on its
+pages, such as in an assignee column or a mention. `contents.namesOfPeople`
+counts them. It has no email addresses, pictures or ids of people, and names
+nobody who does not appear.
+
+Refused requests: 429 while another export is being written, 409 when five
+are kept already, 507 when the disk is running low, 403 when the key may not
+read everything in the archive any more, and 404 for exports of other keys and
+expired ones. `static-site.request`, `static-site.download` and
+`static-site.delete` are recorded with the key's other operations.
+
+#### Updating an earlier export
+
+The server hands out a program that keeps a folder up to date. It is one file
+and needs Node.js 24 or later and nothing else:
+
+1. Save `GET /agent/v1/static-site-folder.mjs`. It needs no key.
+2. Put the key in the environment variable `TSUZUNOWA_KEY`.
+3. Run it, the first time with an empty folder and later with the same one:
+
+```
+node static-site-folder.mjs --server https://tsuzunowa.example --workspace <id> --page <id> <folder>
+```
+
+It downloads what changed, deletes what is gone or hidden, and prints how many
+files were `added`, `changed` and `removed`, with `contents` and `missing` as
+above. The exit code is 0 when the folder is up to date. Otherwise the message
+says what to do, and running it again is safe.
+`--attachments` and `--everything` are as above. `--verify` also compares the
+content of attachments that are in the folder. What happens when something
+fails is in [Export as static web pages](static-site-export.md#updating-an-earlier-export).
+
+Whoever applies an update without the program sends `previous`, and gets
+`update` in the answer:
+
+- `applied: true`: the ZIP has only new and changed files, below `new/`.
+  `update.json` in it lists files to delete (`removed`) and attachments that
+  only have another name (`renamed`, with `from` and `to`). **Unpacking the ZIP
+  over the export is not enough, as nothing is deleted then.**
+- `applied: false`: the list could not be used. `reason` is `damaged`,
+  `other-page` or `other-format`, and the ZIP is a whole export.
 
 ## Validation
 

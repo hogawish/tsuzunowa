@@ -5,9 +5,9 @@ Pending. A completed email/password or verified Google registration changes
 the account to Unverified and sign-in is refused until an operator approves
 the account. An invited Pending account cannot be approved before registration.
 
-A signed-in, Active account listed in `administration.operatorAccountIds`
-can use Server administration → Account approvals. The navigation badge shows
-the current waiting count; it refreshes every 30 seconds and when the page
+A signed-in, Active [server operator](first-operator.md#who-is-an-operator)
+can use Server administration → Accounts → Account approvals. The badge on
+Accounts shows the current waiting count; it refreshes every 30 seconds and when the page
 is refreshed. The list shows registered accounts and their registration
 name, email and existing Workspace membership roles. Manual email registration does not establish email ownership; verify the identity of the registrant independently before approving. Approval permits sign-in and existing membership/grant access. Approval requires explicit confirmation. An approved account
 becomes Active, its existing Workspace membership names are updated
@@ -24,11 +24,15 @@ cannot be completed via email verification OTP or password reset; password
 reset for an already registered account preserves its current approval status.
 Google authentication in manual mode requires a verified Google email
 and remains subject to approval. The automatic and email verification modes
-retain their existing activation behavior.
+activate accounts without an operator; see Confirming who registers.
 
 ## Initial operator setup
 
-For a fresh self-hosted instance, establish the first trusted operator using
+On a new server, turn on [the setup link](first-operator.md) before the first
+start and register the first operator with it. That account is active at once,
+also when `account.verificationType` is `manual` from the start.
+
+Without the link, establish the first trusted operator using
 the automatic verification mode during initial configuration on a private
 installation/network. Register that account, create or join its first
 Workspace and confirm the account is Active. Locate its account ID in the
@@ -36,10 +40,10 @@ account/device login response or by the owner's existing administrative
 configuration tooling. Set `administration.operatorAccountIds` to explicitly
 include that account ID, then set `account.verificationType: "manual"` and
 restart through the normal configuration procedure. Confirm the existing
-operator can sign in, navigate to Server administration, and see Account
-approvals before inviting additional users. An instance that already has an
+operator can sign in, navigate to Server administration → Accounts, and see
+Account approvals before inviting additional users. An instance that already has an
 Active operator simply needs the operator ID configured before enabling
-manual verification. No default operator is created automatically.
+manual verification.
 
 This change is reviewed separately from the Agent key administration feature
 and depends on its Server administration navigation and device-authenticated
@@ -48,8 +52,8 @@ Workspace creation for normal users.
 
 ## Managing verification mode
 
-An Active server operator can use **Server administration → Account verification
-mode** to choose Automatic, Email verification, or Manual approval. Review and
+An Active server operator can use **Server administration → Accounts → Account
+verification mode** to choose Automatic, Email verification, or Manual approval. Review and
 confirm the change to apply it immediately. The setting is stored in PostgreSQL
 and shared by all server instances using that database. Until the first change,
 the existing `account.verificationType` configuration remains authoritative.
@@ -69,6 +73,22 @@ requires configured email delivery. It does not change SMTP configuration.
 
 Workspace administrators and Agent keys cannot read or change this server
 setting. Account activation paths serialize with the committed setting change.
+
+## Confirming who registers
+
+In the Automatic and Email verification modes, an invited address is handed
+over when the code emailed to it is entered, provided email delivery is
+configured. The invited account does not change before that, so an unfinished
+registration can be started again. The password and name entered when the code
+was requested are the ones that take effect.
+
+Adding Google sign-in to an existing account requires a verified Google email.
+If the account's password has not been confirmed, by an emailed code or by an
+operator's approval, the next Google sign-in removes it and signs its other
+devices out. Its owner continues with Google, or sets a password through
+password reset when email delivery is configured. Codes entered before this
+check was introduced were not recorded, so those passwords count as
+unconfirmed.
 
 ## Acceptance
 

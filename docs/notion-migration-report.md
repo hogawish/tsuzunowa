@@ -184,6 +184,14 @@ following `repairPreview` objects to the original run configuration.
   companion column leaves the original text and system timestamps intact.
   An existing, different value in the companion column is preserved.
 
+For a detached row body or a parent that the original import did not report,
+add `proposedOutput` with the output directory of a later plan of the same
+ZIP. The repair is accepted when that plan made the page a row of the same
+database, or placed the item under the same parent.
+
+[Checking one page](notion-page-check.md) finds these paths from the address
+of a page and writes the `repairPreview` settings.
+
 Use the same three commands as the Linked DB repair:
 
 ```sh

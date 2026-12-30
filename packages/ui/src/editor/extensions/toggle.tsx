@@ -1,4 +1,4 @@
-import { mergeAttributes, Node } from '@tiptap/core';
+import { InputRule, mergeAttributes, Node } from '@tiptap/core';
 import { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { ReactNodeViewRenderer } from '@tiptap/react';
@@ -170,6 +170,30 @@ export const ToggleNode = Node.create<object, ToggleStorage>({
           return wrapped;
         },
     };
+  },
+
+  addInputRules() {
+    return [
+      new InputRule({
+        find: /^\s*>\s$/,
+        handler: ({ state, range, chain }) => {
+          const { type } = state.selection.$from.parent;
+          const level = /^heading([123])$/.exec(type.name)?.[1];
+          const id = generateId(IdType.Block);
+          const line = chain().deleteRange(range);
+          if (level) line.setNode('paragraph');
+          // Not possible on a line that belongs to a toggle or a list item.
+          const wrapped = line
+            .wrapIn(this.name, {
+              headingLevel: getToggleHeadingLevel(Number(level)),
+              id,
+            })
+            .run();
+          if (!wrapped) return null;
+          markToggleCreated(this.editor, id);
+        },
+      }),
+    ];
   },
 
   addKeyboardShortcuts() {

@@ -11,7 +11,7 @@ const copyTemplates = async () => {
 
   const files = await fs.readdir(srcDir);
   for (const file of files) {
-    if (!file.endsWith('.html')) {
+    if (!/\.(html|css|js)$/.test(file)) {
       continue;
     }
 
@@ -20,8 +20,15 @@ const copyTemplates = async () => {
 };
 
 export default defineConfig({
-  entry: ['src/index.ts'],
+  entry: {
+    index: 'src/index.ts',
+    'account-suspensions': 'src/commands/account-suspensions.ts',
+    'setup-link': 'src/commands/setup-link.ts',
+    'static-site-folder': 'src/commands/static-site-folder.ts',
+  },
   format: ['esm'],
+  // Each entry is one complete file. The version check reads dist/index.js.
+  splitting: false,
   target: 'es2022',
   sourcemap: true,
   /**

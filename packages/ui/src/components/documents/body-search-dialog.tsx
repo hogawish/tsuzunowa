@@ -2,6 +2,7 @@ import { Search } from 'lucide-react';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 
 import { BodySearchPage } from '@colanode/client/queries';
+import { SearchResultLink } from '@colanode/ui/components/documents/search-result-link';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
@@ -12,9 +13,14 @@ import {
   DialogTrigger,
 } from '@colanode/ui/components/ui/dialog';
 import { Input } from '@colanode/ui/components/ui/input';
-import { Link } from '@colanode/ui/components/ui/link';
 import { useServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+
+const kindLabels = {
+  page: 'Page',
+  database: 'Database',
+  record: 'Database row',
+} satisfies Record<BodySearchPage['results'][number]['kind'], string>;
 
 export const BodySearchDialog = () => {
   const server = useServer();
@@ -39,6 +45,7 @@ export const BodySearchDialog = () => {
               ? 'chat-disabled'
               : 'chat-enabled'
           }
+          canIncludeArchived={server.attributes?.archives === true}
           close={() => setOpen(false)}
         />
       )}
@@ -46,10 +53,17 @@ export const BodySearchDialog = () => {
   );
 };
 
-const BodySearchContents = ({ close }: { close: () => void }) => {
+const BodySearchContents = ({
+  canIncludeArchived,
+  close,
+}: {
+  canIncludeArchived: boolean;
+  close: () => void;
+}) => {
   const { userId, workspaceId, accountId } = useWorkspace();
   const request = useRef(0);
   const [query, setQuery] = useState('');
+  const [archived, setArchived] = useState(false);
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState<BodySearchPage | null>();
   const [online, setOnline] = useState(navigator.onLine);
@@ -102,6 +116,7 @@ const BodySearchContents = ({ close }: { close: () => void }) => {
         userId,
         query: query.trim(),
         cursor,
+        ...(archived && { archived: true }),
       });
       if (id === request.current) setPage(response);
     } catch {
@@ -113,16 +128,17 @@ const BodySearchContents = ({ close }: { close: () => void }) => {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (online && !loading && query.trim().length >= 2) void search();
+    if (online && !loading && query.trim()) void search();
   };
 
   return (
     <DialogContent>
       <DialogHeader>
-        <DialogTitle>Search contents</DialogTitle>
+        <DialogTitle>Search</DialogTitle>
         <DialogDescription>
-          Search page and database record text in this workspace. Requires a
-          server connection.
+          Search this workspace by the names of pages, databases and rows, and
+          by the text inside them. A single character searches names only.
+          Requires a server connection.
         </DialogDescription>
       </DialogHeader>
       <form onSubmit={submit} className="flex gap-2">
@@ -138,13 +154,25 @@ const BodySearchContents = ({ close }: { close: () => void }) => {
             setQuery(event.target.value);
           }}
         />
-        <Button
-          type="submit"
-          disabled={!online || loading || query.trim().length < 2}
-        >
+        <Button type="submit" disabled={!online || loading || !query.trim()}>
           Search
         </Button>
       </form>
+      {canIncludeArchived && (
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={archived}
+            onChange={(event) => {
+              request.current++;
+              setLoading(false);
+              setPage(undefined);
+              setArchived(event.target.checked);
+            }}
+          />
+          Include archived
+        </label>
+      )}
       {!online && <p role="status">Content search is unavailable offline.</p>}
       {loading && <p role="status">Searching…</p>}
       {page === null && <p role="status">Search is unavailable. Try again.</p>}
@@ -158,48 +186,37 @@ const BodySearchContents = ({ close }: { close: () => void }) => {
             </p>
           )}
           <ul className="max-h-80 space-y-2 overflow-auto">
-            {page.results.map((result) => {
-              const content = (
-                <>
-                  <span className="font-medium">
+            {page.results.map((result) => (
+              <li key={result.id}>
+                <SearchResultLink
+                  target={{
+                    id: result.id,
+                    kind: result.kind,
+                    mode:
+                      result.shared || result.folderShareOnly
+                        ? 'shared'
+                        : 'normal',
+                    pageId: result.shared?.pageId ?? null,
+                    databaseId: result.shared?.databaseId ?? null,
+                  }}
+                  className="block rounded-md p-2 hover:bg-accent"
+                  onOpen={close}
+                >
+                  <span className="break-words font-medium">
                     {result.name ?? 'Untitled'}
+                    {result.archived && (
+                      <span className="font-normal text-muted-foreground">
+                        {' '}
+                        (archived)
+                      </span>
+                    )}
                   </span>
                   <span className="block break-words text-sm text-muted-foreground">
-                    {result.snippet}
+                    {result.snippet || kindLabels[result.kind]}
                   </span>
-                </>
-              );
-              const linkProps = {
-                onClick: close,
-                className: 'block rounded-md p-2 hover:bg-accent',
-              };
-              return (
-                <li key={result.id}>
-                  {result.folderShareOnly && result.kind === 'page' ? (
-                    <Link
-                      {...linkProps}
-                      to="/workspace/$userId/shared/$pageId"
-                      params={{ userId, pageId: result.id }}
-                      mask={{
-                        to: '/$workspaceId/shared/$pageId',
-                        params: { workspaceId, pageId: result.id },
-                      }}
-                    >
-                      {content}
-                    </Link>
-                  ) : (
-                    <Link
-                      {...linkProps}
-                      from="/workspace/$userId"
-                      to="$nodeId"
-                      params={{ userId, nodeId: result.id }}
-                    >
-                      {content}
-                    </Link>
-                  )}
-                </li>
-              );
-            })}
+                </SearchResultLink>
+              </li>
+            ))}
           </ul>
           {page.nextCursor && (
             <Button

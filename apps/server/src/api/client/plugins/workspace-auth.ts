@@ -25,6 +25,16 @@ interface WorkspaceParams {
   workspaceId: string;
 }
 
+/** Whether a member may enter the workspace at all. */
+export const canEnterWorkspace = (member: {
+  status: WorkspaceStatus;
+  user_role: string;
+  user_status: UserStatus;
+}) =>
+  member.status === WorkspaceStatus.Active &&
+  member.user_role !== 'none' &&
+  member.user_status === UserStatus.Active;
+
 const workspaceAuthenticatorCallback: FastifyPluginCallback = (
   fastify,
   _,
@@ -60,12 +70,7 @@ const workspaceAuthenticatorCallback: FastifyPluginCallback = (
       .where('users.account_id', '=', request.account.id)
       .executeTakeFirst();
 
-    if (
-      !workspace ||
-      workspace.status !== WorkspaceStatus.Active ||
-      workspace.user_role === 'none' ||
-      workspace.user_status !== UserStatus.Active
-    ) {
+    if (!workspace || !canEnterWorkspace(workspace)) {
       return reply.code(403).send({
         code: ApiErrorCode.WorkspaceNoAccess,
         message: 'You do not have access to this workspace.',

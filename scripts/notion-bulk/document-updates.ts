@@ -11,6 +11,24 @@ import type { BodyMutation } from './checkpoint';
 
 export const MUTATION_LIMIT = 8 * 1024 ** 2;
 
+export function bodyMutation(
+  documentId: string,
+  update: Uint8Array,
+  createdAt = new Date().toISOString()
+): BodyMutation {
+  return {
+    type: 'document.update',
+    id: generateId(IdType.Mutation),
+    createdAt,
+    data: {
+      documentId,
+      updateId: generateId(IdType.Update),
+      createdAt,
+      data: encodeState(update),
+    },
+  };
+}
+
 export function planDocument(
   documentId: string,
   blocks: Record<string, Block>,
@@ -24,17 +42,7 @@ export function planDocument(
       blocks: content,
     });
     if (!update) return null;
-    const mutation: BodyMutation = {
-      type: 'document.update',
-      id: generateId(IdType.Mutation),
-      createdAt,
-      data: {
-        documentId,
-        updateId: generateId(IdType.Update),
-        createdAt,
-        data: encodeState(update),
-      },
-    };
+    const mutation = bodyMutation(documentId, update, createdAt);
     const size = Buffer.byteLength(JSON.stringify({ mutations: [mutation] }));
     return { mutation, size };
   }

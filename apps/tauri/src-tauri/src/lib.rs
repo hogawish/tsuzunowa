@@ -57,6 +57,11 @@ fn file_exists(places: State<Places>, path: String) -> Outcome<bool> {
 }
 
 #[tauri::command(async)]
+fn file_size(places: State<Places>, path: String) -> Outcome<u64> {
+    Ok(std::fs::metadata(places.inside(&path)?)?.len())
+}
+
+#[tauri::command(async)]
 fn file_list(places: State<Places>, path: String) -> Outcome<Vec<String>> {
     files::list(&places.inside(&path)?)
 }
@@ -275,6 +280,7 @@ pub fn run() {
             database_query,
             database_close,
             file_exists,
+            file_size,
             file_list,
             file_make_folder,
             file_delete,

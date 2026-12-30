@@ -18,6 +18,8 @@ import type {
 import type {
   PageExportSnapshot,
   PageShareFolderPreview,
+  KeptStaticSite,
+  StaticSiteProgress,
 } from '@colanode/core';
 
 export class PageShareMutationHandler
@@ -88,6 +90,70 @@ export class PageShareMutationHandler
               : readExportWithBackoff(read)),
           };
         }
+        case 'start-static-site': {
+          const { id, ticket } = await client
+            .post(`${path}/static-site`, {
+              json: {
+                everything: input.everything,
+                maxFileSize: input.maxFileSize,
+              },
+              retry: 0,
+            })
+            .json<{ id: string; ticket: string }>();
+          return {
+            action: input.action,
+            exportId: id,
+            url: `${workspace.account.server.httpBaseUrl}/v1/static-sites/${ticket}`,
+          };
+        }
+        case 'keep-static-site': {
+          const { id } = await client
+            .post(`${path}/static-site`, {
+              json: {
+                everything: input.everything,
+                maxFileSize: input.maxFileSize,
+                keep: true,
+                previous: input.previous,
+              },
+              retry: 0,
+            })
+            .json<{ id: string }>();
+          return { action: input.action, exportId: id };
+        }
+        case 'list-static-sites': {
+          const { exports } = await client
+            .get(`${path}/static-site`, { retry: 0 })
+            .json<{ exports: KeptStaticSite[] }>();
+          return { action: input.action, exports };
+        }
+        case 'download-static-site': {
+          const { ticket } = await client
+            .post(
+              `${path}/static-site/${encodeURIComponent(input.exportId)}/ticket`,
+              { retry: 0 }
+            )
+            .json<{ ticket: string }>();
+          return {
+            action: input.action,
+            url: `${workspace.account.server.httpBaseUrl}/v1/static-sites/${ticket}`,
+          };
+        }
+        case 'delete-static-site':
+          await client.delete(
+            `${path}/static-site/${encodeURIComponent(input.exportId)}`,
+            { retry: 0 }
+          );
+          return { action: input.action };
+        case 'read-static-site':
+          return {
+            action: input.action,
+            progress: await client
+              .get(
+                `${path}/static-site/${encodeURIComponent(input.exportId)}`,
+                { retry: 0 }
+              )
+              .json<StaticSiteProgress>(),
+          };
         case 'read':
           return {
             action: 'read',
@@ -132,7 +198,11 @@ export class PageShareMutationHandler
         case 'invite': {
           const result = await client
             .post(`${path}/invitations`, {
-              json: { email: input.email, role: input.role },
+              json: {
+                email: input.email,
+                role: input.role,
+                direct: input.direct,
+              },
             })
             .json<{ token?: string }>();
           return { action: 'invite', token: result.token };
@@ -143,12 +213,12 @@ export class PageShareMutationHandler
           });
           return { action: 'cancel-invitation' };
         case 'edit': {
-          const { revision } = await client
+          const { revision, locked } = await client
             .put(path, {
               json: { revision: input.revision, content: input.content },
             })
-            .json<{ revision?: string }>();
-          return { action: 'edit', revision };
+            .json<{ revision?: string; locked?: boolean }>();
+          return { action: 'edit', revision, ...(locked && { locked }) };
         }
       }
     } catch (error) {

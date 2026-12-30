@@ -15,7 +15,9 @@ import {
   recordAgentEvent,
   readAgentCredential,
 } from '@colanode/server/lib/agent-keys';
-import { config } from '@colanode/server/lib/config';
+import { setTransactionActor } from '@colanode/server/lib/change-actor';
+import { currentKeyUse } from '@colanode/server/lib/request-address';
+import { isServerOperator } from '@colanode/server/lib/server-operators';
 
 type Tx = Transaction<DatabaseSchema>;
 export const managementMetadata = [
@@ -46,9 +48,7 @@ export async function canDelegateManagement(
     .where('status', '=', AccountStatus.Active)
     .forShare()
     .executeTakeFirst();
-  return (
-    !!account && config.administration.operatorAccountIds.includes(accountId)
-  );
+  return !!account && (await isServerOperator(accountId, tx));
 }
 
 export async function membershipGrant(
@@ -214,6 +214,11 @@ export async function withManagementKey<T>(
         .executeTakeFirst();
       if (!workspace) return null;
     }
+    await setTransactionActor(tx, {
+      type: 'management_key',
+      accountId: key.account_id,
+      keyId: key.id,
+    });
     const result = await work(tx, {
       ...key,
       managedSpaceIds: grant?.managed_space_ids ?? [],
@@ -230,7 +235,7 @@ export async function withManagementKey<T>(
     );
     await tx
       .updateTable('agent_management_keys')
-      .set({ last_used_at: new Date() })
+      .set(currentKeyUse())
       .where('id', '=', key.id)
       .execute();
     return result;

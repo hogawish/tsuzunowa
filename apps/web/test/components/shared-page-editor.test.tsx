@@ -43,18 +43,16 @@ const blocks: RichTextContent['blocks'] = {
 
 it('serializes edits while preserving toggle IDs and block backgrounds', async () => {
   let completeFirstSave!: () => void;
-  const firstSave = new Promise<void>((resolve) => {
-    completeFirstSave = resolve;
+  const firstSave = new Promise<boolean>((resolve) => {
+    completeFirstSave = () => resolve(false);
   });
-  const save = vi
-    .fn()
-    .mockReturnValueOnce(firstSave)
-    .mockResolvedValue(undefined);
+  const save = vi.fn().mockReturnValueOnce(firstSave).mockResolvedValue(false);
   render(
     <SharedPageEditor
       pageId={pageId}
       content={{ type: 'rich_text', blocks }}
       onSave={save}
+      onLocked={() => {}}
       onUnsupported={() => {}}
     />
   );
@@ -113,6 +111,7 @@ it('prevents saving a page with a node outside the shared editor schema', async 
       pageId={pageId}
       content={content}
       onSave={save}
+      onLocked={() => {}}
       onUnsupported={() => {}}
     />
   );

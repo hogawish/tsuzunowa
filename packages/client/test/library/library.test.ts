@@ -1,9 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { sql } from 'kysely';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { FileStatus, generateId, IdType } from '@colanode/core';
+import {
+  FileStatus,
+  generateId,
+  getSpaceChildIndex,
+  IdType,
+} from '@colanode/core';
 
 import {
   addFile,
@@ -17,7 +23,10 @@ import {
   readBody,
   startDevice,
 } from './device';
+import { workspaceDatabaseMigrations } from '../../src/databases/workspace';
+import { mapNode } from '../../src/lib/mappers';
 import { libraryDatabaseMigrations } from '../../src/services/libraries/library-database';
+import type { LocalSpaceNode } from '../../src/types';
 import { LIBRARY_DOMAIN } from '../../src/types/servers';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -607,18 +616,21 @@ it('moves a page with everything below it, and only where it may go', async () =
     action: 'preview' | 'apply',
     nodeId: string,
     originalParentId: string,
-    parentId: string
+    parentId: string,
+    after?: string | null
   ) => {
-    const candidate = {
-      kind: 'parent' as const,
-      nodeId,
-      originalParentId,
-      parentId,
-    };
+    const candidate = { nodeId, originalParentId, parentId, after };
     return library.nodes.moveHere(
       action === 'preview'
         ? { type: 'node.move', userId, action, candidate }
-        : { type: 'node.move', userId, action, candidate, approval: 'library' }
+        : {
+            type: 'node.move',
+            userId,
+            action,
+            candidate,
+            shares: 'keep',
+            approval: 'library',
+          }
     );
   };
   const parentOf = async (id: string) =>
@@ -649,24 +661,50 @@ it('moves a page with everything below it, and only where it may go', async () =
     [home, detail, 'cycle'],
     [home, plan, 'cycle'],
     [home, other, 'different-space'],
+    [home, home, 'same-parent'],
     [detail, archive, 'parent-changed'],
   ] as const) {
-    expect(await ask('apply', plan, from, to)).toMatchObject({
-      result: { status: 'blocked', details: { reason } },
+    expect(await ask('preview', plan, from, to)).toEqual({
+      action: 'preview',
+      result: { status: 'blocked', reason },
     });
+    await expect(ask('apply', plan, from, to)).rejects.toThrow('Review it');
     expect(await parentOf(plan)).toBe(home);
   }
 
   expect(await ask('preview', plan, home, archive)).toMatchObject({
-    result: { status: 'ready', details: { subtreeCount: 2 } },
+    result: {
+      status: 'ready',
+      itemCount: 2,
+      from: [expect.any(String)],
+      to: [expect.any(String), 'Archive'],
+      isSameSpace: true,
+    },
   });
   expect(await parentOf(plan)).toBe(home);
   expect(await ask('apply', plan, home, archive)).toMatchObject({
-    result: { status: 'applied' },
+    result: { status: 'applied', itemCount: 2 },
   });
-  expect(await ask('apply', plan, home, archive)).toMatchObject({
-    result: { status: 'already-applied' },
+
+  // Dropped between others, it goes exactly there.
+  const first = await addPage(library, archive, 'First');
+  const last = await addPage(library, archive, 'Last');
+  const between = await addPage(library, home, 'Between');
+  expect(await ask('preview', between, home, archive, other)).toMatchObject({
+    result: { reason: 'position-changed' },
   });
+  await ask('apply', between, home, archive, first);
+  const space = mapNode(
+    await library.database
+      .selectFrom('nodes')
+      .selectAll()
+      .where('id', '=', home)
+      .executeTakeFirstOrThrow()
+  );
+  const { children } = space as LocalSpaceNode;
+  expect(
+    getSpaceChildIndex(children ?? {}, [plan, first, last], between, first)
+  ).toBe(children?.[between]?.index);
 
   // It is still so after a restart, for the row and for what it is made from.
   await library.mutations.sync();
@@ -767,4 +805,71 @@ it('hands out an attachment from the disk, and no address of a server', async ()
   });
   fs.rmSync(file.path);
   expect(await ask(file.id)).toBeNull();
+});
+
+it('opens a library of version 0.0.2 with everything in it', async () => {
+  const library = await device.libraries.create('Notes');
+  const { workspaceId } = library;
+  const home = await homeOf(library);
+  const page = await addPage(library, home, 'Plan');
+  await (
+    await openEditor(library, page)
+  )('one', 'Hello');
+  const file = await addFile(device, library, page, 'hello');
+  const deleted = await addPage(library, home, 'Deleted');
+  await library.nodes.deleteNode(deleted);
+  await library.mutations.sync();
+
+  // As that version left it: it had the text tables, and not the later ones.
+  const later = [
+    '00027-create-record-results-tables',
+    '00026-drop-text-indexes',
+  ];
+  for (const name of later) {
+    await workspaceDatabaseMigrations[name]!.down!(library.database);
+    await sql`delete from kysely_migration where name = ${name}`.execute(
+      library.database
+    );
+  }
+  await sql`insert into node_texts (id, name) values (${page}, 'Plan')`.execute(
+    library.database
+  );
+  await device.stop();
+
+  device = await startDevice(root);
+  const opened = await device.libraries.open(workspaceId);
+  expect(await readBody(opened, page)).toMatchObject({
+    blocks: { one: { content: [{ text: 'Hello' }] } },
+  });
+  expect(fs.readFileSync(file.path, 'utf8')).toBe('hello');
+  expect(await opened.trash.restore(deleted)).toBe('restored');
+  expect(await countRows(opened, 'nodes')).toBe(4);
+  const { rows } = await sql<{ name: string }>`
+    select name from sqlite_master where name like '%_texts'
+  `.execute(opened.database);
+  expect(rows).toEqual([]);
+});
+
+it('is not cleared together with what a browser keeps', async () => {
+  const library = await device.libraries.create('Notes');
+  const page = await addPage(library, await homeOf(library), 'Plan');
+  await (
+    await openEditor(library, page)
+  )('one', 'Hello');
+  const file = await addFile(device, library, page, 'hello');
+  await library.database
+    .updateTable('local_files')
+    .set({ opened_at: new Date(0).toISOString() })
+    .execute();
+
+  const { storage } = device.app;
+  storage.startClear();
+  await expect
+    .poll(async () => (await storage.getUsage()).clearing)
+    .toBe(false);
+  await library.files.clearFiles(() => false);
+
+  expect((await storage.getUsage()).workspaces).toEqual([]);
+  expect(await readBody(library, page)).not.toBeNull();
+  expect(fs.readFileSync(file.path, 'utf8')).toBe('hello');
 });

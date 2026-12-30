@@ -1,7 +1,7 @@
 import { Check, ChevronDown } from 'lucide-react';
 import { useState } from 'react';
 
-import { FieldAttributes, FieldType } from '@colanode/core';
+import { getFieldKind, FieldAttributes } from '@colanode/core';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -41,7 +41,7 @@ export const FieldSelect = ({ fields, value, onChange }: FieldSelectProps) => {
         >
           <span className="flex flex-row items-center gap-1">
             <FieldIcon
-              type={selectedField?.type as FieldType}
+              type={selectedField && getFieldKind(selectedField)}
               className="size-4"
             />
             {value ? selectedField?.name : 'Select field...'}
@@ -64,7 +64,7 @@ export const FieldSelect = ({ fields, value, onChange }: FieldSelectProps) => {
                   }}
                 >
                   <div className="flex w-full flex-row items-center gap-2">
-                    <FieldIcon type={field.type} className="size-4" />
+                    <FieldIcon type={getFieldKind(field)} className="size-4" />
                     <p>{field.name}</p>
                     <Check
                       className={cn(

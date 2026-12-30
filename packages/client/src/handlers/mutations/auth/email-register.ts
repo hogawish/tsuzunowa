@@ -33,11 +33,13 @@ export class EmailRegisterMutationHandler
         password: input.password,
       };
 
+      const { setupToken } = input;
       const revision = this.captureSessionRevision();
       const response = await this.app.client
-        .post(`${server.httpBaseUrl}/v1/auth/email/register`, {
-          json: body,
-        })
+        .post(
+          `${server.httpBaseUrl}/v1/auth/${setupToken ? 'setup' : 'email/register'}`,
+          { json: setupToken ? { ...body, token: setupToken } : body }
+        )
         .json<LoginOutput>();
 
       if (response.type === 'verify') {
@@ -45,6 +47,8 @@ export class EmailRegisterMutationHandler
       }
 
       await this.handleLoginSuccess(response, server, revision);
+      // The server is open to everyone from now on.
+      if (setupToken) await server.sync().catch(() => false);
 
       return response;
     } catch (error) {

@@ -17,11 +17,13 @@ import { useRecordField } from '@colanode/ui/hooks/use-record-field';
 interface RecordMultiSelectValueProps {
   field: MultiSelectFieldAttributes;
   readOnly?: boolean;
+  wrap?: boolean;
 }
 
 export const RecordMultiSelectValue = ({
   field,
   readOnly,
+  wrap,
 }: RecordMultiSelectValueProps) => {
   const record = useRecord();
 
@@ -46,6 +48,7 @@ export const RecordMultiSelectValue = ({
             key={option.id}
             name={option.name}
             color={option.color}
+            wrap={wrap}
           />
         ))}
         {selectedOptions?.length === 0 && ' '}
@@ -62,6 +65,7 @@ export const RecordMultiSelectValue = ({
               key={option.id}
               name={option.name}
               color={option.color}
+              wrap={wrap}
             />
           ))}
           {selectedOptions?.length === 0 && ' '}

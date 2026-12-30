@@ -2,11 +2,19 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 import { ReactNode, useContext } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
-import { extractNodeRole, getIdType, IdType } from '@colanode/core';
+import {
+  extractNodeRole,
+  getIdType,
+  IdType,
+  type NodeRole,
+} from '@colanode/core';
 import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
+import { type Archive, useArchives } from '@colanode/ui/contexts/archives';
 import { NodeContext, NodeContextValue } from '@colanode/ui/contexts/node';
 import { useChatEnabled } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
+import { useNodeAhead } from '@colanode/ui/hooks/use-node-ahead';
 import { useRootsSyncing } from '@colanode/ui/hooks/use-roots-syncing';
 
 // Only this provider can attest to the workspace and chat policy under
@@ -20,17 +28,38 @@ type ResolvedNode = NodeContextValue & {
   };
 };
 
+/** Nobody writes to what is archived, whatever they may do otherwise. */
+const resolveRole = (
+  root: LocalNode,
+  userId: string,
+  groupRoles: Record<string, NodeRole> | undefined,
+  isArchived: boolean
+) => {
+  const role = extractNodeRole(root, userId, groupRoles);
+  return role && isArchived ? 'viewer' : role;
+};
+
 const buildContextValue = (
   node: LocalNode,
   parentContext: NodeContextValue | null,
   userId: string,
-  groupRoles?: Record<string, import('@colanode/core').NodeRole>
+  groupRoles: Record<string, NodeRole> | undefined,
+  archives: ReadonlyMap<string, Archive>
 ): NodeContextValue | null => {
   const breadcrumb = parentContext
     ? [...parentContext.breadcrumb, node]
     : [node];
   const root = parentContext ? parentContext.root : node;
-  const role = extractNodeRole(root, userId, groupRoles);
+  const entry = archives.get(node.id);
+  const archived =
+    parentContext?.archived ??
+    (entry && {
+      id: node.id,
+      name: ('name' in node && node.name) || 'Untitled',
+      at: entry.at,
+      by: entry.by,
+    });
+  const role = resolveRole(root, userId, groupRoles, !!archived);
 
   if (!role) return null;
 
@@ -39,6 +68,7 @@ const buildContextValue = (
     breadcrumb,
     root,
     role,
+    ...(archived && { archived }),
   };
 };
 
@@ -51,26 +81,56 @@ type NodeProviderProps = {
   readError?: ReactNode;
 };
 
+/** A node that is not here can still be on its way, or be asked for. */
+const useMissingNode = (userId: string, nodeId: string) => {
+  const syncing = useRootsSyncing(userId);
+  useNodeAhead(userId, nodeId, syncing);
+  const isFile = getIdType(nodeId) === IdType.File;
+  const file = useFilesAhead(userId, 'id', nodeId, isFile);
+  // What is archived is not on this device either, until it is opened.
+  const mayBeArchived = useArchives().size > 0 && !isFile;
+  const archived = useFilesAhead(userId, 'node', nodeId, mayBeArchived);
+  if (isFile && file === 'offline') return 'offline';
+  if (syncing || (isFile && file !== 'none')) return 'coming';
+  if (!mayBeArchived || archived === 'none') return 'gone';
+  return archived === 'offline' ? 'offline' : 'coming';
+};
+
 // Subscribe only for missing embeds. A resolved permission denial goes
 // straight to the fallback, even while another root is still syncing.
 const MissingEmbed = ({
   userId,
+  nodeId,
   loading,
   fallback,
 }: {
   userId: string;
+  nodeId: string;
   loading: ReactNode;
   fallback: ReactNode;
-}) => (useRootsSyncing(userId) ? loading : fallback);
+}) => (useMissingNode(userId, nodeId) === 'gone' ? fallback : loading);
 
-const MissingNodeStatus = ({ userId }: { userId: string }) => {
+const MissingNodeStatus = ({
+  userId,
+  nodeId,
+}: {
+  userId: string;
+  nodeId: string;
+}) => {
   const syncing = useRootsSyncing(userId);
+  const missing = useMissingNode(userId, nodeId);
   return (
     <div className="p-6">
-      {syncing ? (
+      {missing !== 'gone' ? (
         <SyncIndicator
           kind="loading"
-          message="This content is not on this device. Workspace sync is pending."
+          message={
+            syncing
+              ? 'This content is not on this device. Workspace sync is pending.'
+              : missing === 'offline'
+                ? 'This content is not on this device yet. It will open once you are connected.'
+                : 'Loading…'
+          }
         />
       ) : (
         <p role="status" className="text-sm text-muted-foreground">
@@ -103,8 +163,12 @@ export const NodeProvider = (props: NodeProviderProps) => {
   if (
     ancestor &&
     ancestor.node.id === props.nodeId &&
-    extractNodeRole(ancestor.root, workspace.userId, workspace.groupRoles) ===
-      ancestor.role
+    resolveRole(
+      ancestor.root,
+      workspace.userId,
+      workspace.groupRoles,
+      !!ancestor.archived
+    ) === ancestor.role
   ) {
     return (
       <NodeContext.Provider value={ancestor}>
@@ -126,6 +190,7 @@ const NodeLookup = ({
 }: NodeProviderProps & { ancestor: NodeContextValue | null }) => {
   const workspace = useWorkspace();
   const chatEnabled = useChatEnabled();
+  const archives = useArchives();
 
   const nodeQuery = useLiveQuery(
     (q) =>
@@ -169,11 +234,16 @@ const NodeLookup = ({
       return (
         <MissingEmbed
           userId={workspace.userId}
+          nodeId={nodeId}
           loading={loading}
           fallback={fallback}
         />
       );
-    return fallback ?? <MissingNodeStatus userId={workspace.userId} />;
+    return (
+      fallback ?? (
+        <MissingNodeStatus userId={workspace.userId} nodeId={nodeId} />
+      )
+    );
   }
 
   const renderNode = (parentContext: NodeContextValue | null) => {
@@ -181,7 +251,8 @@ const NodeLookup = ({
       node,
       parentContext,
       workspace.userId,
-      workspace.groupRoles
+      workspace.groupRoles,
+      archives
     );
     if (!value) {
       if (fallback !== undefined) return fallback;

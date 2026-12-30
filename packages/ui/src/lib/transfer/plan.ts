@@ -4,6 +4,12 @@ import {
   generateId,
   getIdType,
   IdType,
+  isConvertibleField,
+  isFormula,
+  mapFormulaFields,
+  previousFields,
+  readFieldCell,
+  SpecialId,
   TRANSFER_ORIGIN_KEY,
   type Block,
   type DatabaseAttributes,
@@ -155,30 +161,51 @@ type PlannedDatabase = {
   companion: ((field: FieldAttributes) => string) | null;
 };
 
+/** The columns by id, with what each was before its type was changed. */
+const columnsOf = (database: TransferDatabase) =>
+  new Map(
+    database.fields
+      .flatMap((field) => [field, ...previousFields(field)])
+      .map((field) => [field.id, field])
+  );
+
 const planDatabase = (
   database: TransferDatabase,
   resolve: Pick<DatabaseMap, 'node' | 'person'>
 ): PlannedDatabase => {
   const fieldIds = new Map<string, string>();
   const optionIds = new Map<string, string>();
+  const mapOptions = (options: Record<string, SelectOptionAttributes>) =>
+    Object.fromEntries(
+      Object.values(options)
+        .sort((a, b) => compareString(a.index, b.index))
+        .map((option) => {
+          // An option keeps its id when the type of its column is changed.
+          const optionId =
+            optionIds.get(option.id) ?? generateId(IdType.SelectOption);
+          optionIds.set(option.id, optionId);
+          return [optionId, { ...option, id: optionId }];
+        })
+    );
   const fields: Record<string, FieldAttributes> = {};
   for (const field of database.fields) {
     const id = generateId(IdType.Field);
     fieldIds.set(field.id, id);
     const mapped = { ...field, id };
     if (mapped.type === 'select' || mapped.type === 'multi_select') {
-      if (mapped.options)
-        mapped.options = Object.fromEntries(
-          Object.values(mapped.options)
-            .sort((a, b) => compareString(a.index, b.index))
-            .map((option) => {
-              const optionId = generateId(IdType.SelectOption);
-              optionIds.set(option.id, optionId);
-              return [optionId, { ...option, id: optionId }];
-            })
-        );
+      if (mapped.options) mapped.options = mapOptions(mapped.options);
     } else if (mapped.type === 'relation' && mapped.databaseId)
       mapped.databaseId = resolve.node(mapped.databaseId);
+    if (isConvertibleField(mapped) && mapped.previous)
+      mapped.previous = mapped.previous.map((version) => {
+        const versionId = generateId(IdType.Field);
+        fieldIds.set(version.id, versionId);
+        return {
+          ...version,
+          id: versionId,
+          ...(version.options && { options: mapOptions(version.options) }),
+        };
+      });
     fields[id] = mapped;
   }
 
@@ -190,7 +217,7 @@ const planDatabase = (
   return {
     fields,
     map: {
-      fields: new Map(database.fields.map((field) => [field.id, field])),
+      fields: columnsOf(database),
       field: (id) => fieldIds.get(id) ?? null,
       option: (id) => optionIds.get(id) ?? null,
       ...resolve,
@@ -212,6 +239,34 @@ const planDatabase = (
       return id;
     },
   };
+};
+
+/**
+ * Points the rollups and formulas of a planned database at the new ids of its
+ * own columns and of the columns they read. Run once every database has its new
+ * ids.
+ */
+const planRollups = (
+  { fields, map }: PlannedDatabase,
+  databases: ReadonlyMap<string, PlannedDatabase>
+) => {
+  for (const field of Object.values(fields)) {
+    if (field.type !== 'rollup') continue;
+    if (isFormula(field))
+      field.expression = mapFormulaFields(field.expression, (id) =>
+        id === SpecialId.Name ? id : (map.field(id) ?? id)
+      );
+    if (!field.relationFieldId) continue;
+    const relation = map.fields.get(field.relationFieldId);
+    const target =
+      relation?.type === 'relation' && relation.databaseId
+        ? databases.get(relation.databaseId)
+        : undefined;
+    field.relationFieldId = map.field(field.relationFieldId);
+    // A database that is not in the file keeps its columns.
+    if (target && field.targetFieldId)
+      field.targetFieldId = target.map.field(field.targetFieldId);
+  }
 };
 
 const optionsOf = (field: FieldAttributes) =>
@@ -345,7 +400,7 @@ const fitDatabase = (
   const planned: PlannedDatabase = {
     fields: into.fields,
     map: {
-      fields: new Map(database.fields.map((field) => [field.id, field])),
+      fields: columnsOf(database),
       field: (id) => match.columns.get(id) ?? null,
       option: (id) => optionIds.get(id) ?? null,
       ...resolve,
@@ -461,12 +516,29 @@ export const planTransfer = (
       databases.set(item.id, fit.planned);
     } else databases.set(item.id, planDatabase(item, { node, person }));
   }
+  for (const [id, planned] of databases)
+    if (!isInto(id)) planRollups(planned, databases);
 
+  const currentFields = new Map(
+    manifest.nodes.flatMap((item) =>
+      item.kind === 'database'
+        ? item.fields.map((field) => [field.id, field] as const)
+        : []
+    )
+  );
   const planValues = (
     record: Extract<TransferNode, { kind: 'record' }>
   ): Record<string, FieldValue> => {
     const database = databases.get(record.parentId!)!;
     const values: Record<string, FieldValue> = {};
+    if (fit)
+      for (const field of currentFields.values())
+        if (readFieldCell(record.values, field).original !== null)
+          notes.push({
+            code: 'unsupported-value',
+            item: record.name,
+            detail: field.name,
+          });
     for (const [id, value] of Object.entries(record.values)) {
       const field = database.map.fields.get(id);
       if (!field) {
@@ -474,6 +546,8 @@ export const planTransfer = (
         continue;
       }
       const target = database.map.field(id);
+      // The other database never had this earlier version of the column.
+      if (!target && !currentFields.has(id)) continue;
       if (!target) {
         notes.push({
           code: fit?.match.openColumns.has(id)
@@ -641,7 +715,14 @@ export const planTransfer = (
     };
     switch (item.kind) {
       case 'page':
-        return { ...planned, attributes: { type: 'page', ...base } };
+        return {
+          ...planned,
+          attributes: {
+            type: 'page',
+            ...base,
+            ...(item.locked && { locked: true }),
+          },
+        };
       case 'folder':
         return { ...planned, attributes: { type: 'folder', ...base } };
       case 'record':

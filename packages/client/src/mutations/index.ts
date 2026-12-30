@@ -6,19 +6,26 @@ export * from './accounts/account-update';
 export * from './accounts/workspace-creation-grant';
 export * from './accounts/agent-key';
 export * from './accounts/account-approval';
+export * from './accounts/account-suspension';
 export * from './accounts/account-verification';
+export * from './accounts/ip-restriction';
 export * from './accounts/server-appearance';
+export * from './accounts/server-browser-storage';
+export * from './accounts/server-notice';
+export * from './accounts/server-storage';
 export * from './auth/email-login';
 export * from './auth/email-password-reset-complete';
 export * from './auth/email-password-reset-init';
 export * from './auth/email-register';
 export * from './auth/email-verify';
 export * from './auth/google-login';
+export * from './apps/browser-storage-clear';
 export * from './apps/metadata-delete';
 export * from './apps/metadata-update';
 export * from './avatars/avatar-upload';
 export * from './changes/undone-changes-clear';
 export * from './chats/chat-create';
+export * from './documents/document-restore';
 export * from './documents/document-update';
 export * from './files/file-create';
 export * from './files/file-download';
@@ -33,13 +40,17 @@ export * from './nodes/node-reaction-delete';
 export * from './nodes/board-card-reorder';
 export * from './nodes/table-order-update';
 export * from './nodes/database-ahead-fetch';
+export * from './nodes/node-ahead-fetch';
+export * from './nodes/file-ahead-fetch';
 export * from './servers/server-create';
 export * from './servers/server-delete';
+export * from './spaces/space-admin-become';
 export * from './spaces/space-child-archive';
 export * from './spaces/space-invitation';
+export * from './users/invitee-search';
 export * from './spaces/space-child-reorder';
 export * from './workspaces/workspace-create';
-export * from './workspaces/space-creation-policy';
+export * from './workspaces/space-creation';
 export * from './workspaces/workspace-browse-pin';
 export * from './workspaces/workspace-delete';
 export * from './workspaces/workspace-update';
@@ -56,6 +67,8 @@ export * from './nodes/node-create';
 export * from './nodes/node-duplicate';
 export * from './nodes/node-update';
 export * from './nodes/node-move';
+export * from './nodes/field-change';
+export * from './nodes/node-archive';
 export * from './nodes/page-share';
 export * from './nodes/record-field-set';
 export * from './nodes/database-options-add';
@@ -119,6 +132,7 @@ export enum MutationErrorCode {
   ServerDeleteForbidden = 'server_delete_forbidden',
   ServerUrlInvalid = 'server_url_invalid',
   ServerInitFailed = 'server_init_failed',
+  ServerNoticeChanged = 'server_notice_changed',
   ChannelNotFound = 'channel_not_found',
   ChannelUpdateForbidden = 'channel_update_forbidden',
   ChannelUpdateFailed = 'channel_update_failed',
@@ -161,6 +175,9 @@ export enum MutationErrorCode {
   NodeCollaboratorUpdateFailed = 'node_collaborator_update_failed',
   UserNotFound = 'user_not_found',
   NodeNotFound = 'node_not_found',
+  DocumentInvalid = 'document_invalid',
+  DocumentUpdateForbidden = 'document_update_forbidden',
+  DocumentUpdateFailed = 'document_update_failed',
   RootNotFound = 'root_not_found',
   FileCreateForbidden = 'file_create_forbidden',
   FileCreateFailed = 'file_create_failed',

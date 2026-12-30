@@ -26,7 +26,11 @@ import {
 } from '../../.claude/notion-connected-migration/database.mjs';
 import { createNotionApi } from '../../.claude/notion-connected-migration/notion-api.mjs';
 import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
+import { keepsNotionResults } from '../../packages/ui/src/lib/notion-import-fields';
 import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
+
+/** What follows the name of a column of text kept beside a typed one. */
+const KEPT_TEXT = '(文字列変換)';
 
 export const enrichmentSchema = z.strictObject({
   databaseId: z.string().regex(/^[a-z0-9]{28}$/),
@@ -210,7 +214,7 @@ export async function enrichDatabase(
         return null;
       }
       const original = before ? virtualFields[before.id] : undefined;
-      const preservedName = property.name + '(文字列変換)';
+      const preservedName = property.name + KEPT_TEXT;
       if (
         before &&
         (!original ||
@@ -616,7 +620,7 @@ export async function enrichDatabase(
           )
             rangeBindings[property.id] = endId;
         }
-        const { settings, details } = convertExistingView(
+        const { settings: converted, details } = convertExistingView(
           databaseId,
           { ...view, id },
           source.properties,
@@ -630,7 +634,27 @@ export async function enrichDatabase(
             source: { id },
           }))
         );
-        if (!settings) continue;
+        if (!converted) continue;
+        // Notion has no such column, so its view says nothing about it. It
+        // holds what another column could not, and is shown when asked for.
+        const settings = {
+          ...converted,
+          fields: {
+            ...converted.fields,
+            ...Object.fromEntries(
+              Object.values(virtualFields)
+                .filter(
+                  ({ name, type }) =>
+                    type === 'text' &&
+                    (name.endsWith(KEPT_TEXT) || keepsNotionResults(name)) &&
+                    !properties.some((property) => property.name === name)
+                )
+                .map(({ id }) => [id, { id, display: false }])
+            ),
+          },
+        };
+        if (!Object.keys(settings.fields).length)
+          delete (settings as Partial<typeof settings>).fields;
         const viewId = stableId('dv', databaseId, 'notion-view', id);
         const existing = views.find((entry) => entry.id === viewId);
         const next: DatabaseViewAttributes = {
@@ -643,7 +667,15 @@ export async function enrichDatabase(
             generateFractionalIndex(lastIndex, importedIndex),
         };
         if (existing) {
-          if (isDeepStrictEqual(next, existing.attributes)) counts.unchanged++;
+          // A view saved before kept columns were hidden is not a conflict.
+          if (
+            isDeepStrictEqual(next, existing.attributes) ||
+            isDeepStrictEqual(
+              { ...next, fields: converted.fields },
+              { fields: undefined, ...existing.attributes }
+            )
+          )
+            counts.unchanged++;
           else
             differences.push({
               code: 'view-destination-conflict',

@@ -115,6 +115,7 @@ export function normalizeRuns(input, side) {
         run[key] &&
         ![
           'gray',
+          'brown',
           'orange',
           'yellow',
           'green',

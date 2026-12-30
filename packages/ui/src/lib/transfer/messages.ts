@@ -9,7 +9,7 @@ const messages: Record<ImportNoteCode, string> = {
   'file-missing':
     'Attachments that are not in the file are replaced by a line with the name.',
   'icon-unavailable':
-    'Uploaded icons that could not be carried over are replaced by the default icon.',
+    'Uploaded icons that could not be carried over are replaced by the default icon. A container goes without one.',
   'value-without-column':
     'Values of columns that no longer exist are left out.',
   'unsupported-value':

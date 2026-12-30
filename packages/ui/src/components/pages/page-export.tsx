@@ -11,6 +11,7 @@ import {
 
 import { getIdType, IdType } from '@colanode/core';
 import { NotionTransfer } from '@colanode/ui/components/pages/notion-transfer';
+import { StaticSiteExport } from '@colanode/ui/components/pages/static-site-export';
 import { TsuzunowaExport } from '@colanode/ui/components/pages/tsuzunowa-export';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -147,6 +148,7 @@ export const PageExport = ({
       const result = await buildNotionTreeZip(nodeId, {
         read: reader.read,
         resolveImage: reader.readFile,
+        resolveIcon: reader.readIcon,
         sourceUrl: (id) =>
           new URL(
             `/${encodeURIComponent(workspaceId)}/${encodeURIComponent(id)}`,
@@ -164,6 +166,7 @@ export const PageExport = ({
       const resolveImage = (id: string) => reader.readFile(id, signal);
       const result = await buildPageExport(body.current, title, {
         resolveImage,
+        resolveIcon: (id) => reader.readIcon(id, signal),
         includeAttachments: format === 'notion',
       });
       const zip =
@@ -277,6 +280,9 @@ export const PageExport = ({
             </Button>
           )}
           {error && <p role="alert">{error}</p>}
+          {hasServer && nodeId && open && (
+            <StaticSiteExport nodeId={nodeId} disabled={busy} />
+          )}
           {hasServer &&
             nodeId &&
             open &&

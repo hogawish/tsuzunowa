@@ -160,10 +160,9 @@ export function createNotionReader(token, options) {
       return items.map((item) => {
         const annotations = item.annotations ?? {};
         const appearance = calloutAppearance(null, annotations.color);
-        const unsupportedHighlight = appearance.attrs.blockBackground === 'brown';
         if (item.type === 'equation' || (annotations.color && annotations.color !== 'default' &&
-          (!colored || appearance.differences.length || unsupportedHighlight))) differences.add('inline-format');
-        if (colored && (appearance.differences.length || unsupportedHighlight)) differences.add('callout-color');
+          (!colored || appearance.differences.length))) differences.add('inline-format');
+        if (colored && appearance.differences.length) differences.add('callout-color');
         const href = safeLink(item.href ?? item.text?.link?.url);
         if ((item.href || item.text?.link?.url) && !href) differences.add('unusable-link');
         const mention = item.mention;
@@ -179,7 +178,7 @@ export function createNotionReader(token, options) {
           href, page: page ?? undefined,
           marks: code ? ['code'] : hasCode ? marks.filter(mark => mark !== 'code') : marks,
           ...(colored && !code && appearance.textColor && { color: appearance.textColor }),
-          ...(colored && !code && appearance.attrs.blockBackground && !unsupportedHighlight && { highlight: appearance.attrs.blockBackground }) };
+          ...(colored && !code && appearance.attrs.blockBackground && { highlight: appearance.attrs.blockBackground }) };
       });
     }
     const placedNodes = new Set();

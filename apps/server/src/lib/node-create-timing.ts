@@ -1,11 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import {
+  CompiledQuery,
   PostgresDialect,
   PostgresDriver,
   type DatabaseConnection,
   type PostgresDialectConfig,
+  type TransactionSettings,
 } from 'kysely';
+
+import { beginStatement } from '@colanode/server/lib/change-actor';
 
 export const nodeTimingEnabled = process.env.TSUZUNOWA_NODE_TIMING === '1';
 
@@ -48,9 +52,25 @@ export class NodeCreateTiming {
 
 export const nodeTiming = new AsyncLocalStorage<NodeCreateTiming>();
 
+// Every transaction carries who is acting, for the record of access changes.
+class ActorDriver extends PostgresDriver {
+  override async beginTransaction(
+    connection: DatabaseConnection,
+    settings: TransactionSettings
+  ) {
+    if (settings.isolationLevel || settings.accessMode) {
+      await super.beginTransaction(connection, settings);
+      const [, setActor] = beginStatement().split(/^begin; /);
+      if (setActor) await connection.executeQuery(CompiledQuery.raw(setActor));
+      return;
+    }
+    await connection.executeQuery(CompiledQuery.raw(beginStatement()));
+  }
+}
+
 // Measure the driver's actual acquisition and COMMIT calls. These are nested
 // inside the application stages and must not be added to them.
-class TimingDriver extends PostgresDriver {
+class TimingDriver extends ActorDriver {
   override acquireConnection() {
     const timing = nodeTiming.getStore();
     if (!timing) return super.acquireConnection();
@@ -70,18 +90,18 @@ class TimingDriver extends PostgresDriver {
   }
 }
 
-class NodeTimingDialect extends PostgresDialect {
+class ServerDialect extends PostgresDialect {
   constructor(private readonly options: PostgresDialectConfig) {
     super(options);
   }
 
   override createDriver() {
-    return new TimingDriver(this.options);
+    return nodeTimingEnabled
+      ? new TimingDriver(this.options)
+      : new ActorDriver(this.options);
   }
 }
 
 export function nodeCreateDialect(options: PostgresDialectConfig) {
-  return nodeTimingEnabled
-    ? new NodeTimingDialect(options)
-    : new PostgresDialect(options);
+  return new ServerDialect(options);
 }

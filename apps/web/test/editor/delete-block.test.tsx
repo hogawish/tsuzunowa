@@ -187,6 +187,18 @@ const open = async (content: JSONContent[], canEdit = true) => {
   };
   const menu = async (id: string) => {
     const pos = at(id);
+    const { doc } = editor.state;
+    if (doc.nodeAt(pos)!.attrs.container) {
+      // Its handle is on the strip above its first block, so that takes a layout.
+      const place = (at: number, top: number) => {
+        (editor.view.nodeDOM(at) as HTMLElement).getBoundingClientRect = () =>
+          new DOMRect(100, top, 400, 5);
+      };
+      doc.forEach((_, offset) =>
+        place(offset, offset < pos ? 40 : offset > pos ? 60 : 45)
+      );
+      place(pos + 1, 55);
+    }
     vi.spyOn(editor.view, 'posAtCoords').mockReturnValue({
       pos: editor.state.doc.nodeAt(pos)!.isLeaf ? pos : pos + 1,
       inside: pos,
@@ -341,9 +353,9 @@ describe('deleting a block', () => {
     }
   );
 
-  // The handle points at a Container or a table as a whole.
+  // The handle points at a table as a whole.
   const withHandle = structures.filter(
-    ([name]) => !/of a (Container|table cell)/.test(name)
+    ([name]) => !/of a table cell/.test(name)
   );
   it.each(withHandle)('takes %s, from the menu', async (_, ...rest) => {
     const [content, id, after, caret] = rest;
@@ -700,10 +712,16 @@ describe('undoing the paste of a database cut from another page', () => {
       await new Promise((resolve) => setTimeout(resolve, 800));
       const result =
         outcome === 'refused'
-          ? { status: 'blocked', details: {} }
+          ? { status: 'blocked', reason: 'cycle' }
           : input.action === 'preview'
-            ? { status: 'ready', approval: 'yes', details: {} }
-            : { status: 'applied', details: {} };
+            ? {
+                status: 'ready',
+                approval: 'yes',
+                isSameSpace: true,
+                invitedAbove: 0,
+                audience: { keep: { gains: [], loses: [], changes: [] } },
+              }
+            : { status: 'applied', itemCount: 1 };
       return { success: true, output: { action: input.action, result } };
     });
     const { editor, caret, press } = await open([text('a'), text('z')]);

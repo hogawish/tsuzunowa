@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Migration-side normalization of the legacy-compatible Container contract.
-// Only emoji and the editor's named palette become decoration attributes.
+// Only emoji and the editor's named palette become decoration attributes. A ZIP
+// importer adds an image itself, once the image has been uploaded.
 const emoji =
-  /^(?:\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3|\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)$/u;
+  /^(?:\p{Regional_Indicator}{2}|\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{1,10}\u{E007F}|[0-9#*]\uFE0F?\u20E3|\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)$/u;
 export const calloutColors = [
   'gray',
   'brown',
@@ -60,9 +61,6 @@ export function calloutAppearance(icon, color) {
       );
     if (!match) differences.push('callout-color');
     else if (match[2]) background = match[1];
-    // The current inline text/highlight palette has no brown entry.
-    // Container backgrounds have their own brown presentation.
-    else if (match[1] === 'brown') differences.push('callout-color');
     else textColor = match[1];
   }
   return {

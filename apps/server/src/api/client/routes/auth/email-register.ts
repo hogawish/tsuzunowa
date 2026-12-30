@@ -18,8 +18,9 @@ import {
   syncAccountMemberNames,
 } from '@colanode/server/lib/accounts';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
+import { config } from '@colanode/server/lib/config';
 import { eventBus } from '@colanode/server/lib/event-bus';
-import { isAuthEmailRateLimited } from '@colanode/server/lib/rate-limits';
+import { isRegisterRateLimited } from '@colanode/server/lib/rate-limits';
 
 export const emailRegisterRoute: FastifyPluginCallbackZod = (
   instance,
@@ -41,7 +42,7 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
       const input = request.body;
       const email = input.email.toLowerCase();
 
-      const isEmailRateLimited = await isAuthEmailRateLimited(email);
+      const isEmailRateLimited = await isRegisterRateLimited(email);
       if (isEmailRateLimited) {
         return reply.code(429).send({
           code: ApiErrorCode.TooManyRequests,
@@ -72,6 +73,18 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
         if (created)
           return { account: created, users: [], claimed: false, mode };
 
+        // An invited account is handed over once the emailed code is entered.
+        // Until then nothing changes, so the invited person can still register.
+        if (mode !== 'manual' && config.email.enabled) {
+          const invited = await tx
+            .selectFrom('accounts')
+            .selectAll()
+            .where('email', '=', email)
+            .where('status', '=', AccountStatus.Pending)
+            .executeTakeFirst();
+          return invited ? { invited } : null;
+        }
+
         const claimed = await tx
           .updateTable('accounts')
           .set({
@@ -97,6 +110,12 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
           message: 'Email already exists. Login or use another email.',
         });
       }
+      if (result.invited) {
+        return await buildLoginVerifyOutput(result.invited, {
+          password,
+          name: input.name,
+        });
+      }
       const account = result.account;
       if (result.claimed && account.status === AccountStatus.Active) {
         eventBus.publish({ type: 'account.updated', accountId: account.id });
@@ -105,7 +124,10 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
 
       if (account.status === AccountStatus.Unverified) {
         if (result.mode === 'email') {
-          const output = await buildLoginVerifyOutput(account);
+          const output = await buildLoginVerifyOutput(account, {
+            password,
+            name: input.name,
+          });
           return output;
         }
 
@@ -116,7 +138,11 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      const output = await buildLoginSuccessOutput(account, request.client);
+      const output = await buildLoginSuccessOutput(
+        account,
+        request.client,
+        password
+      );
       if (!output)
         return reply.code(400).send({
           code: ApiErrorCode.AccountPendingVerification,

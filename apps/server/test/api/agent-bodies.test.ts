@@ -460,3 +460,26 @@ it('leaves the older routes as they were', async () => {
   expect(edited.statusCode).toBe(200);
   expect(await words()).toEqual(['edited']);
 });
+
+it('takes an emoji or an uploaded image as the icon of a container', async () => {
+  const image = '01jhzbza2kpyfc2qerwxx8vm06av';
+  const box = (icon: string) => [{ type: 'container', icon, text: 'note' }];
+  for (const icon of [
+    'https://example.com/icon.png',
+    'two words',
+    '📌📌',
+    image.slice(0, -2) + 'pg',
+    image.toUpperCase(),
+  ]) {
+    const refused = await insert(box(icon));
+    expect(refused.statusCode, icon).toBeGreaterThanOrEqual(400);
+    expect(refused.statusCode, icon).toBeLessThan(500);
+  }
+  expect(await top()).toEqual([]);
+  const response = await insert(box(image));
+  expect(response.statusCode, response.body).toBe(200);
+  expect((await top())[0]!.attrs).toMatchObject({
+    container: true,
+    icon: image,
+  });
+});

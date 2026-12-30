@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { z } from 'zod/v4';
@@ -58,17 +58,22 @@ export async function readLinkedRepairCandidate(
 }
 
 const archivePath = z.string().min(1);
+// A separate plan of the same ZIP, made by a later version of the importer.
+// It vouches for an item the original import did not report.
+const proposedOutput = z.string().refine(isAbsolute).optional();
 export const followupSelectionSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('row-body'),
     sourcePath: archivePath,
     recordPath: archivePath.optional(),
     mode: z.enum(['fill-empty', 'append']).default('fill-empty'),
+    proposedOutput,
   }),
   z.strictObject({
     kind: z.literal('parent'),
     nodePath: archivePath,
     parentPath: archivePath,
+    proposedOutput,
   }),
   // Views the planner made for a table embedded in a page, taken in a fixed
   // order so a run can be repeated and resumed. The batch is the operator's
@@ -117,11 +122,23 @@ export async function readFollowupCandidate(
         const matches = (summary.rowBodyDifferences ?? []).filter(
           (item) => item.path === selection.sourcePath
         );
+        const planned =
+          matches.length === 0 && selection.proposedOutput
+            ? await readProposed(
+                output,
+                selection.proposedOutput,
+                binding,
+                selection.sourcePath
+              )
+            : undefined;
         assert(
-          matches.length === 1,
-          'Select one independent body from the original row-body differences.'
+          matches.length === 1 || planned?.type === 'record',
+          'Select one independent body from the original row-body differences, or one that the plan in proposedOutput made a row.'
         );
-        const warning = matches[0]!;
+        const warning = matches[0] ?? {
+          code: 'row-in-proposed-plan',
+          databasePath: planned!.parentPath,
+        };
         const source = applied(selection.sourcePath);
         const page = attributes(source);
         assert(
@@ -186,9 +203,21 @@ export async function readFollowupCandidate(
         );
       }
       case 'parent': {
+        const reported = (summary.unresolvedParents ?? []).includes(
+          selection.nodePath
+        );
+        const planned =
+          !reported && selection.proposedOutput
+            ? await readProposed(
+                output,
+                selection.proposedOutput,
+                binding,
+                selection.nodePath
+              )
+            : undefined;
         assert(
-          (summary.unresolvedParents ?? []).includes(selection.nodePath),
-          'Select an item listed as parent-unresolved by the original import.'
+          reported || planned?.parentPath === selection.parentPath,
+          'Select an item listed as parent-unresolved by the original import, or one that the plan in proposedOutput placed under the selected parent.'
         );
         const source = applied(selection.nodePath);
         const parentId =
@@ -208,7 +237,7 @@ export async function readFollowupCandidate(
             parentId,
           },
           {
-            code: 'parent-unresolved',
+            code: reported ? 'parent-unresolved' : 'parent-in-proposed-plan',
             notionId: source.source_id ?? notionId(stem(source.path)) ?? null,
           }
         );
@@ -353,6 +382,38 @@ export async function readFollowupCandidate(
         );
       }
     }
+  } finally {
+    db.close();
+  }
+}
+
+/** What a later plan of the same ZIP made of one entry. */
+async function readProposed(
+  originalOutput: string,
+  proposedOutput: string,
+  binding: Binding,
+  path: string
+) {
+  const original = await realpath(join(originalOutput, 'migration.sqlite'));
+  const checkpoint = await realpath(join(proposedOutput, 'migration.sqlite'));
+  assert.notEqual(original, checkpoint, 'Use a separately planned copy.');
+  const db = new DatabaseSync(checkpoint, { readOnly: true });
+  try {
+    db.exec('BEGIN');
+    verifyBinding(db, binding, true);
+    const row = db
+      .prepare(
+        `SELECT node.attrs, parent.path parentPath FROM nodes node
+           LEFT JOIN nodes parent ON parent.id=node.parent_id WHERE node.path=?`
+      )
+      .get(path);
+    return (
+      row && {
+        type: attributes(row as unknown as PlannedNode).type,
+        parentPath:
+          row.parentPath === null ? undefined : String(row.parentPath),
+      }
+    );
   } finally {
     db.close();
   }

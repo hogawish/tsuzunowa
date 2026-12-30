@@ -14,6 +14,10 @@ export class TauriFileSystem implements FileSystem {
     return this.invoke('file_exists', { path });
   }
 
+  public size(path: string): Promise<number> {
+    return this.invoke('file_size', { path });
+  }
+
   public delete(path: string): Promise<void> {
     return this.invoke('file_delete', { path });
   }

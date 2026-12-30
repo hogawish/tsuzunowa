@@ -19,7 +19,7 @@ who can work with it.
 > or service. We retain the upstream Apache 2.0 license and attribution.
 > See [FORK.md](FORK.md) for the development history and changes.
 
-[Latest alpha release](https://github.com/hogawish/tsuzunowa/releases/tag/v0.2.0-alpha.3)
+[Latest alpha release](https://github.com/hogawish/tsuzunowa/releases/tag/v0.4.0-alpha.3)
 · [Roadmap](https://github.com/hogawish/tsuzunowa/issues/1)
 · [Community discussions](https://github.com/hogawish/tsuzunowa/discussions)
 · [Report a problem](https://github.com/hogawish/tsuzunowa/issues)
@@ -105,7 +105,7 @@ browser profile. Desktop and older clients continue to use root-wide sync.
 After upgrading an existing server, [body search may be temporarily
 unavailable while the index is built](docs/body-search-index.md#prepare-an-existing-database).
 
-**Tsuzunowa is in alpha.** `v0.2.0-alpha.3` provides matched, versioned
+**Tsuzunowa is in alpha.** `v0.4.0-alpha.3` provides matched, versioned
 `linux/amd64` container images for the self-hosted Web client and API.
 Earlier source-preview tags remain available. Native desktop/mobile installers
 are not included. The official Colanode apps and cloud service
@@ -116,19 +116,22 @@ do not include these fork-specific features.
 With Git, Docker, and Docker Compose installed:
 
 ```sh
-git clone --branch v0.2.0-alpha.3 https://github.com/hogawish/tsuzunowa.git tsuzunowa
+git clone --branch v0.4.0-alpha.3 https://github.com/hogawish/tsuzunowa.git tsuzunowa
 cd tsuzunowa
 docker compose -p tsuzunowa -f hosting/docker/release.yaml pull
 docker compose -p tsuzunowa -f hosting/docker/release.yaml up -d --wait
 ```
 
 1. Open the [local Web app](http://localhost:4000).
-2. In **Add a server**, enter `http://localhost:3000/config`.
+2. In **Add a server**, enter `http://localhost:4000/config`.
 3. Create a local account and a Workspace.
 
-The preview binds to loopback ports 3000 and 4000 and stores the database and
-uploaded files in named Docker volumes. The examples use the Compose project
-name `tsuzunowa` for a fresh installation.
+Setting up a server for an organization? One more setting makes sure that nobody
+registers before you do: see [the first operator](docs/first-operator.md).
+
+The built-in Caddy gateway binds to loopback ports 4000 and 4443. HTTP uses
+port 4000 by default. The database and uploaded files use named Docker volumes.
+The examples use the Compose project name `tsuzunowa` for a fresh installation.
 This configuration is for local evaluation; review the configuration before
 exposing a server to other people.
 
@@ -139,7 +142,7 @@ docker compose -p tsuzunowa -f hosting/docker/release.yaml down
 ```
 
 For upgrades and recovery, follow the
-[release notes](docs/releases/v0.2.0-alpha.3.md) and
+[release notes](https://github.com/hogawish/tsuzunowa/releases/tag/v0.4.0-alpha.3) and
 [container guide](docs/container-images.md), including backing up both
 the database and uploaded files. Deploy matching Web and API versions.
 
@@ -204,11 +207,11 @@ Claude Code discovers the skills in `.claude/skills/`. Codex and Antigravity
 discover the same three workflows in `.agents/skills/`. All use the same
 local migration runners.
 
-| Skill | Source | Guide |
-| --- | --- | --- |
-| `notion-to-tsuzunowa` | Notion HTML ZIP | [ZIP migration](.claude/skills/notion-to-tsuzunowa/RUN.md) |
-| `notion-to-tsuzunowa-api` | User-configured read-only Notion API | [Connected migration](.claude/notion-connected-migration/RUN.md#via-notion-api) |
-| `notion-to-tsuzunowa-plugin` | Authorized Notion MCP connection | [MCP migration](.claude/notion-connected-migration/RUN.md#via-notion-plugin) |
+| Skill                        | Source                               | Guide                                                                           |
+| ---------------------------- | ------------------------------------ | ------------------------------------------------------------------------------- |
+| `notion-to-tsuzunowa`        | Notion HTML ZIP                      | [ZIP migration](.claude/skills/notion-to-tsuzunowa/RUN.md)                      |
+| `notion-to-tsuzunowa-api`    | User-configured read-only Notion API | [Connected migration](.claude/notion-connected-migration/RUN.md#via-notion-api) |
+| `notion-to-tsuzunowa-plugin` | Authorized Notion MCP connection     | [MCP migration](.claude/notion-connected-migration/RUN.md#via-notion-plugin)    |
 
 Start migration workflows by explicitly selecting a skill, as in Claude Code.
 In Codex, select a skill with `$notion-to-tsuzunowa`, for example. In Claude
@@ -233,15 +236,11 @@ cd tsuzunowa
 npm ci
 ```
 
-The monorepo keeps apps under `apps/` and shared code under `packages/`.
-Internal workspace packages currently use `@colanode/*` names.
-
-- `apps/server`: Fastify API, Postgres, Redis-compatible service, and file storage.
-- `apps/web`: browser client.
-- `apps/desktop` and `apps/mobile`: inherited client sources; not part of this
-  preview's validated release targets.
-- `packages/core`, `client`, `crdt`, and `ui`: shared types, local data and sync,
-  Yjs documents, and interface components.
+[Architecture](docs/architecture.md) explains with diagrams what runs, where
+the code lives, how an edit reaches other people, and how data is stored.
+Internal workspace packages currently use `@colanode/*` names. `apps/desktop`
+and `apps/mobile` are inherited client sources and not part of this preview's
+validated release targets.
 
 The inherited client architecture caches data locally and uses Yjs CRDTs for
 collaborative editing. Individual sharing and migration operations also use

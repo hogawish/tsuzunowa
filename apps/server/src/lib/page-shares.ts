@@ -14,10 +14,19 @@ export const getPageAncestors = (nodes: readonly Node[]): string[] => {
 
 export type PageShareRole = 'viewer' | 'editor';
 
+export type PageGrant = {
+  page_id: string;
+  role: PageShareRole;
+  include_folder_descendants: boolean;
+  /** The group that was given the page, and its name. */
+  groupId?: string;
+  name?: string;
+};
+
 export const getSharedPageGrants = async (
   nodes: readonly Node[],
   viewerId: string
-) => {
+): Promise<PageGrant[]> => {
   const pageIds = getPageAncestors(nodes);
   if (!pageIds.length) return [];
   const individual = await database

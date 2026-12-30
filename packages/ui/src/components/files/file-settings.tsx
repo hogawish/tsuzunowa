@@ -10,6 +10,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@colanode/ui/components/ui/dropdown-menu';
+import { useNode } from '@colanode/ui/contexts/node';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 interface FileSettingsProps {
@@ -20,8 +21,12 @@ interface FileSettingsProps {
 export const FileSettings = ({ file, role }: FileSettingsProps) => {
   const workspace = useWorkspace();
   const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const { breadcrumb } = useNode();
+  const parent = breadcrumb.find(({ id }) => id === file.parentId);
+  // The page would look different, and the file cannot be brought back.
+  const inLockedPage = parent?.type === 'page' && !!parent.locked;
   const canDelete =
-    file.parentId === file.parentId &&
+    !inLockedPage &&
     (file.createdBy === workspace.userId || hasNodeRole(role, 'editor'));
 
   return (
@@ -47,7 +52,7 @@ export const FileSettings = ({ file, role }: FileSettingsProps) => {
             disabled={!canDelete}
           >
             <Trash2 className="size-4" />
-            Delete
+            {inLockedPage ? 'Delete (unlock the page first)' : 'Delete'}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

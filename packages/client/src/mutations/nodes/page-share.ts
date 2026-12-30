@@ -6,9 +6,13 @@ import type {
   FileSubtype,
   RecordNode,
   RichTextContent,
+  RollupResults,
   PageExportSnapshot,
   PageShareSubject,
   PageShareFolderPreview,
+  KeptStaticSite,
+  SiteList,
+  StaticSiteProgress,
 } from '@colanode/core';
 
 type NamedItem = { id: string; name: string };
@@ -16,10 +20,16 @@ type SharedChild = NamedItem & { avatar?: string };
 export type SharedPlacement = Pick<Block, 'id' | 'parentId' | 'index'> & {
   indent?: number;
 };
+export type SharedFilePlacement = SharedPlacement & {
+  imageAlign?: string;
+  imageWidth?: string;
+};
 export type SharedDatabase = {
   database: DatabaseNode;
   nodes: (DatabaseViewNode | RecordNode | FileNode)[];
   initialViewId?: string;
+  /** Left out by a server that does not work rollups out. */
+  rollups?: RollupResults;
 };
 export type SharedFile = NamedItem & {
   mimeType?: string;
@@ -31,6 +41,8 @@ export type SharedPage = {
   content: RichTextContent | null;
   revision: string | null;
   canEdit: boolean;
+  /** Why it cannot be edited here. Left out by an older server. */
+  locked?: boolean;
   groupSources?: import('@colanode/core').GroupAccessSource[];
   pages: SharedChild[];
   /** Folder-only paths of the additional pages in pages. No folder access. */
@@ -40,7 +52,7 @@ export type SharedPage = {
   databasePlacements?: (SharedPlacement & { inline: boolean })[];
   linkedDatabasePlacements?: SharedPlacement[];
   files: SharedFile[];
-  filePlacements?: SharedPlacement[];
+  filePlacements?: SharedFilePlacement[];
 };
 export type PageShareRole = 'viewer' | 'editor';
 export type PageShareInvitation = { email: string; role: PageShareRole };
@@ -67,6 +79,24 @@ type PageShareAction =
        */
       reportLimit?: boolean;
     }
+  | {
+      action: 'start-static-site';
+      /** Also takes the rows and columns that no view shows. */
+      everything: boolean;
+      /** The largest attachment to take, in bytes. Null takes all. */
+      maxFileSize: number | null;
+    }
+  | {
+      /** The same, written on the server to be downloaded later. */
+      action: 'keep-static-site';
+      everything: boolean;
+      maxFileSize: number | null;
+      /** The list of an earlier export, to get only what changed. */
+      previous?: SiteList;
+    }
+  | { action: 'list-static-sites' }
+  | { action: 'download-static-site' | 'delete-static-site'; exportId: string }
+  | { action: 'read-static-site'; exportId: string }
   | { action: 'read' }
   | { action: 'read-database'; databaseId: string }
   | { action: 'read-linked-database'; blockId: string }
@@ -80,7 +110,11 @@ type PageShareAction =
       previewToken?: string;
     }
   | { action: 'preview-folder-descendants'; subject: PageShareSubject }
-  | ({ action: 'invite' } & PageShareInvitation)
+  | ({
+      action: 'invite';
+      /** Adds a registered person as a guest at once, without a link. */
+      direct?: boolean;
+    } & PageShareInvitation)
   | { action: 'cancel-invitation'; email: string }
   | { action: 'edit'; revision: string | null; content: RichTextContent };
 
@@ -106,6 +140,13 @@ export type PageShareMutationOutput =
       };
     }
   | { action: 'read-export'; snapshot: PageExportSnapshot }
+  /** The address works once, and only for a minute. */
+  | { action: 'start-static-site'; exportId: string; url: string }
+  | { action: 'download-static-site'; url: string }
+  | { action: 'keep-static-site'; exportId: string }
+  | { action: 'list-static-sites'; exports: KeptStaticSite[] }
+  | { action: 'delete-static-site' }
+  | { action: 'read-static-site'; progress: StaticSiteProgress }
   | { action: 'read'; page: SharedPage }
   | { action: 'read-database'; database: SharedDatabase }
   | { action: 'list-user'; pages: ManagedPageShare[] }
@@ -117,7 +158,7 @@ export type PageShareMutationOutput =
     }
   | { action: 'invite'; token?: string }
   | { action: 'set' | 'cancel-invitation' }
-  | { action: 'edit'; revision?: string };
+  | { action: 'edit'; revision?: string; locked?: boolean };
 
 declare module '@colanode/client/mutations' {
   interface MutationMap {

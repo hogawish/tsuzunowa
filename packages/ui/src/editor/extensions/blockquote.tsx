@@ -1,5 +1,5 @@
 import { mergeAttributes, wrappingInputRule } from '@tiptap/core';
-import { Blockquote, inputRegex } from '@tiptap/extension-blockquote';
+import { Blockquote } from '@tiptap/extension-blockquote';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import type { Selection } from '@tiptap/pm/state';
 
@@ -35,7 +35,8 @@ export const BlockquoteNode = Blockquote.extend({
   addInputRules() {
     return [
       wrappingInputRule({
-        find: inputRegex,
+        // ">" starts a toggle.
+        find: /^\s*"\s$/,
         type: this.type,
         joinPredicate: (_, previous) => !isContainer(previous),
       }),
@@ -108,7 +109,7 @@ export const BlockquoteNode = Blockquote.extend({
         rendered: false,
         parseHTML: (element) =>
           element.dataset.type === 'container'
-            ? containerIcon(element.dataset.icon)
+            ? containerIcon(element.dataset.iconImage ?? element.dataset.icon)
             : null,
       },
     };

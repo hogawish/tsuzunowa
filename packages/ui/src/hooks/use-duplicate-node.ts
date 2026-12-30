@@ -6,6 +6,7 @@ import type { LocalPageNode, LocalRecordNode } from '@colanode/client/types';
 import { generateId, IdType } from '@colanode/core';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { describeCopies, requestCopy } from '@colanode/ui/lib/duplicate-node';
+import { overThisPage } from '@colanode/ui/lib/node-modal';
 
 const NODE_ROUTE = '/workspace/$userId/$nodeId';
 const MODAL_ROUTE = '/workspace/$userId/$nodeId/modal/$modalNodeId';
@@ -46,6 +47,12 @@ export const useDuplicateNode = () => {
           return router.navigate({
             to: MODAL_ROUTE,
             params: { userId, nodeId: host, modalNodeId: nodeId },
+            // The notice can also be used from another page.
+            state:
+              (router.state.matches.at(-1)?.params as typeof params)?.nodeId ===
+              host
+                ? overThisPage
+                : undefined,
           });
         }
         return router.navigate({ to: NODE_ROUTE, params: { userId, nodeId } });

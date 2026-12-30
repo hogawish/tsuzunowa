@@ -19,6 +19,10 @@ export const updateScrollView = (container: HTMLElement, item: HTMLElement) => {
   }
 };
 
+/** The day a date is on where the reader is, as midnight in UTC. */
+export const toUTCDate = (date: Date): Date =>
+  new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+
 export const getDisplayedDates = (
   month: Date
 ): {

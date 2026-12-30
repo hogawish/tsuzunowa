@@ -1,10 +1,21 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
 
+// How long `waitFor` and `findBy` keep trying. One second is too short for a
+// debounced search and a redraw on a busy runner.
+configure({ asyncUtilTimeout: 5_000 });
+
+// Tests may leave fake timers on.
+const setRealTimeout = globalThis.setTimeout;
+
 // Clean up after each test
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // An editor is destroyed by a 1 ms timer that starts when it is unmounted.
+  // After the last test that timer could run when jsdom is already gone. Timers
+  // of the same length run in order, so this one runs after it.
+  await new Promise((done) => setRealTimeout(done, 1));
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });

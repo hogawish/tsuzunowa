@@ -292,6 +292,7 @@ export class NodeReactionService {
         .updateTable('node_reactions')
         .returningAll()
         .set({
+          root_id: nodeReaction.rootId,
           revision: nodeReaction.revision,
         })
         .where('node_id', '=', nodeReaction.nodeId)

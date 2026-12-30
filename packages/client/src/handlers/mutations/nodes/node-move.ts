@@ -8,7 +8,7 @@ import {
   type NodeMoveMutationOutput,
 } from '@colanode/client/mutations';
 import { browseListSchema } from '@colanode/client/queries/workspaces/workspace-browse';
-import { notionRepairFollowupResultSchema } from '@colanode/core';
+import { spaceMovePreviewSchema, spaceMoveResultSchema } from '@colanode/core';
 
 export class NodeMoveMutationHandler
   extends WorkspaceMutationHandlerBase
@@ -36,20 +36,33 @@ export class NodeMoveMutationHandler
           .json();
         return { action: 'list', list: browseListSchema.parse(response) };
       }
-      // Parent repairs already validate the destination, access, ancestry
-      // and revision, then rebuild the entire moved subtree atomically.
+      if (input.action === 'preview') {
+        const response = await client
+          .post(base + '/space-moves/preview', {
+            retry: 0,
+            json: input.candidate,
+          })
+          .json();
+        return {
+          action: input.action,
+          result: spaceMovePreviewSchema.parse(response),
+        };
+      }
       const response = await client
-        .post(base + '/notion-repairs/followup/' + input.action, {
+        .post(base + '/space-moves/apply', {
           retry: 0,
-          json:
-            input.action === 'preview'
-              ? input.candidate
-              : { candidate: input.candidate, approval: input.approval },
+          // A page can hold thousands of rows, all moved in one go.
+          timeout: 120_000,
+          json: {
+            candidate: input.candidate,
+            shares: input.shares,
+            approval: input.approval,
+          },
         })
         .json();
       return {
         action: input.action,
-        result: notionRepairFollowupResultSchema.parse(response),
+        result: spaceMoveResultSchema.parse(response),
       };
     } catch (error) {
       const parsed = await parseApiError(error);

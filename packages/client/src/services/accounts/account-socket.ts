@@ -7,6 +7,7 @@ import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import {
   ApiErrorCode,
+  IP_NOT_ALLOWED_SOCKET_CODE,
   Message,
   SESSION_EXPIRED_SOCKET_CODE,
   SocketInitOutput,
@@ -132,6 +133,12 @@ export class AccountSocket {
       }
       debug(`Socket connection for account ${this.account.id} closed`);
       this.backoffCalculator.increaseError();
+      if (event.code === IP_NOT_ALLOWED_SOCKET_CODE) {
+        // Asks the server right away, which also tells the person why.
+        void this.account.server
+          .sync()
+          .catch((error) => debug('Could not check the server', error));
+      }
       eventBus.publish({
         type: 'account.connection.closed',
         accountId: this.account.id,
@@ -184,6 +191,17 @@ export class AccountSocket {
     this.close();
     this.backoffCalculator.reset();
     this.checkConnection();
+  }
+
+  /** Opens a new connection and tells whether that worked. */
+  public async testConnection(timeout: number): Promise<boolean> {
+    const deadline = Date.now() + timeout;
+    this.reconnect();
+    while (!this.isConnected()) {
+      if (Date.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return true;
   }
 
   public checkConnection(): void {

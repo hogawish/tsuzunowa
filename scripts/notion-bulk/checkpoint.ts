@@ -204,6 +204,21 @@ async function runCheckpoint<T>(
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
         location TEXT, hash TEXT
       );
+      -- What an unfinished verification has already found in order, so the
+      -- next one carries on from there. Emptied when a verification ends.
+      CREATE TABLE IF NOT EXISTS verify_checks (id TEXT PRIMARY KEY, result TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS icons (
+        node_id TEXT PRIMARY KEY, path TEXT NOT NULL, avatar TEXT
+      );
+      -- Which container shows which image. Its body is planned without the
+      -- icon, and gets one more update once the server has named the image.
+      CREATE TABLE IF NOT EXISTS callout_icons (
+        block_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, path TEXT NOT NULL, avatar TEXT
+      );
+      CREATE INDEX IF NOT EXISTS pending_callout_icons ON callout_icons(path)
+        WHERE avatar IS NULL;
+      -- The export can hold the same image at several paths.
+      CREATE TABLE IF NOT EXISTS uploaded_icons (hash TEXT PRIMARY KEY, avatar TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS node_files ON files(owner);
       CREATE INDEX IF NOT EXISTS pending_files ON files(hash) WHERE hash IS NULL;
       CREATE TABLE IF NOT EXISTS zip_source_entries (
@@ -282,6 +297,12 @@ export function commit(db: DatabaseSync, write: () => void) {
   }
 }
 
+/** Forget how far an unfinished verification got. Call inside a commit. */
+export function forgetVerifyChecks(db: DatabaseSync) {
+  db.exec('DELETE FROM verify_checks');
+  db.exec("DELETE FROM meta WHERE name='verify-started'");
+}
+
 /** Whether this run has written anything to a destination yet. */
 export function hasMigrationWrites(db: DatabaseSync) {
   return !!db
@@ -307,8 +328,12 @@ export function clearPlan(db: DatabaseSync) {
     db.exec('DELETE FROM destination_links');
     db.exec('DELETE FROM body_updates');
     db.exec('DELETE FROM files');
+    db.exec('DELETE FROM icons');
+    db.exec('DELETE FROM callout_icons');
+    db.exec('DELETE FROM uploaded_icons');
     db.exec('DELETE FROM nodes');
     db.exec('DELETE FROM zip_source_entries');
+    forgetVerifyChecks(db);
     db.exec(
       "DELETE FROM meta WHERE name IN ('summary', 'database-column-types', 'verification', 'portableDestination', 'source-roots')"
     );

@@ -91,6 +91,14 @@ the comparable columns identify a unique match in both directions. Check
 `pairRowsByTitle: true` only when you have checked that the export needs
 title-based row matching. Review `titlePairedRows` before applying that plan.
 
+Before Notion's answer is used, a body is paired with the one CSV row that its
+title and the values shown on its page fit. At least one value has to agree,
+none may differ, and no other page may fit that row. `rowBodyAssignments.values`
+counts these. Where two rows or two pages fit, nothing is chosen.
+
+A database with several tables is read table by table, with the Notion API
+version that knows them. The rows file lists each table under its own ID.
+
 The CLI is a preview for self-hosted Tsuzunowa. Start with a private test
 destination and an account that can edit its saved parent page. Confirm who
 can read that destination before applying. The CLI uses normal Tsuzunowa
@@ -451,7 +459,8 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   owner IDs. Previously checkpointed uploads are excluded. A file exactly at
   the limit is accepted. Resume the same checkpoint after an administrator
   adjusts the limit, or deliberately review a fresh plan with `maxFileBytes`
-  in a new output directory. A fresh import allocates new IDs, so use a
+  in a new output directory. `skipAttachmentsOver` [leaves them for later](#leave-large-attachments-for-later)
+  on the same checkpoint. A fresh import allocates new IDs, so use a
   separate destination if the previous import already created nodes.
   Older APIs may omit the limit, and total storage limits still apply.
 - **Apply** creates a new root, then creates nodes with IDs allocated during
@@ -476,9 +485,10 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   server made the run wait from the time the migration itself took.
 - **Status** reports completed nodes, documents, and uploads between runs.
   **Verify** signs in again and checks the server's saved hierarchy, document
-  blocks and links, database fields and records, attachment references, and
-  original attachment SHA-256 hashes. Its page count includes the import root
-  and the parent review page if one was created.
+  blocks and links, database fields and records, and that the server holds
+  every attachment that was sent. Its page count includes the import root
+  and the parent review page if one was created. See
+  [Verify a large import](#verify-a-large-import).
 
 By default, up to four attachments are transferred concurrently. Set
 `"uploadConcurrency": 1` in the run configuration for serial uploads, or
@@ -529,6 +539,38 @@ different source ZIP are not reused. The cache can be deleted after a run
 has stopped to reclaim local disk space; it is rebuilt if needed. Keep the
 SQLite checkpoint. Older `zip-parts-*` scratch directories can also be removed
 once their previous process has exited.
+
+### Leave large attachments for later
+
+Set `skipAttachmentsOver` in the run JSON to a number of bytes to import
+without the attachments larger than that. One exactly at the limit is sent.
+Without the setting, every attachment is sent.
+
+```json
+{ "skipAttachmentsOver": 20000000 }
+```
+
+A skipped attachment keeps its ID and its place on the page. Only its
+contents are not sent. `skipped-attachments.json` in the output directory
+lists each one with its ID, archive path, size and page, with the count and
+total size. The plan writes it too, so the totals can be checked before
+anything is sent. `status`, `verify` and the reports give the number as
+`attachmentsSkipped` and `attachmentsSkippedBytes`, apart from pending and
+failed attachments. Verification checks that each skipped attachment still has
+its place at the destination.
+
+To add them later, raise the limit or remove the setting, and run **apply**
+with the same output directory. Only the attachments not sent before are sent,
+to the same pages, and page bodies are not written again. Use the account that
+made the import: the server accepts contents only from the account that created
+the file. Verify again afterwards, with `--destination-in-use` when people have
+been working in the pages. An attachment deleted since the import is named in
+`attachmentsNotFound`, and the others are still sent. The run then stays
+`paused`, and **verify** waits for it, because the server gives the same answer
+for an attachment the account can no longer read.
+
+This differs from `maxFileBytes`, which is part of the plan: it replaces the
+attachment with its name as text, and a later run cannot add it.
 
 ### Reuse the checks made on an unchanged ZIP
 
@@ -662,7 +704,8 @@ The CLI still checks the uploaded byte count and records the source SHA-256.
 `uploaded` counts transferred attachments, `attachmentsVerified` counts
 attachments whose downloaded SHA-256 matched, and
 `attachmentsPendingVerification` counts transferred attachments awaiting
-that check. Run `verify` after applying to check every attachment's contents.
+that check. Run `verify` after applying to check the contents of those
+attachments.
 
 To resume, use the same ZIP, configuration, and run directory, with the flag
 again to defer checks on the remaining uploads. The flag can be combined with
@@ -670,9 +713,41 @@ again to defer checks on the remaining uploads. The flag can be combined with
 existing upload before attempting another creation. Existing checkpoints
 upgrade in place.
 
-The CLI pauses when the API returns a rate-limit response. Full verification
-reads every imported document and original attachment, so plan time for a
-large migration and its readback.
+The CLI pauses when the API returns a rate-limit response.
+
+### Verify a large import
+
+`verify` reads every imported page, row and database, four at a time. Set
+`"verifyConcurrency"` (1 to 16) in the run configuration to suit the
+destination's capacity. It reports progress and the time left at the same
+interval as **apply**.
+
+When the server's request limit is reached, all requests wait together until
+it is lifted. The run then continues by itself.
+
+Attachment contents are not downloaded again by default. **Apply** already
+compared each one with its SHA-256, and a page only names an attachment whose
+contents the server holds, so a missing one still stops the run. Attachments
+sent with `--defer-upload-verification` have not been compared yet, so
+`verify` reads those. To read all of them again, for example after moving the
+server's storage, ask for it:
+
+```sh
+node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts verify /absolute/private/location/run.json --check-attachments
+```
+
+`attachments` counts the attachments that are there, and
+`attachmentsReadBack` those whose contents this verification compared. The
+report has the same numbers in `attachmentVerification`. As many are read at
+once as `"uploadConcurrency"` allows.
+
+A verification that stops before the end, on a difference, a lost connection or
+Ctrl+C, keeps what it checked. Run it again to check only the rest. The result
+then has `checkedSince`, the time the first part began: changes made since then
+to pages already checked are not seen. Use `--from-start` to read everything
+again. It also starts over after one that finished, after another attachment
+was sent, and when a strict run follows one that allowed changes. A strict run
+that stopped at an edited page can be continued with `--destination-in-use`.
 
 ## Sync one verified database from Notion
 
@@ -758,14 +833,19 @@ from a confirmed HTML row can retain types such as multi-select, select, number,
 checkbox and date. A date column that holds ranges becomes two: the start keeps
 the column's name and the last day goes to `<name>(終了)`. Ranges with a time of
 day stay as text. Multi-select uses the exported tags and colors where
-available. Ambiguous values stay as text, and any typed-field fallback appears
+available; a row with only its CSV is split at the commas where every part is
+an option the column is known to have. Ambiguous values stay as text, and any typed-field fallback appears
 in the local report.
 
 Where the exported rows cannot settle a column's type and the harvest holds
 Notion's own schema for that database, the column is built from the schema
 instead. Cells the resulting type cannot hold keep their text in a column
 beside it named `<name>(文字列変換)`, so widening a type never drops a value;
-without a free name for that column the column stays text, whole. Web
+without a free name for that column the column stays text, whole. It also stays
+text where not one cell can be read as the type, as in a column of percentages.
+The kept columns are hidden in every view the import makes and can be shown
+from the view's column settings; `fieldsTypedFromApi` in the plan report counts
+the cells in each. Web
 addresses, email addresses and phone numbers can only arrive this way, since a
 CSV cannot tell them from any other text.
 
@@ -779,11 +859,71 @@ it names. Those names are listed in `relationsWithheld` in the plan
 report, which stays with the run, and counted in
 `relationsWithheldCount`. Where no
 target of a column can be found at all, nothing says which database it points
-at; the column is still a relation and stands empty.
+at; the column is still a relation and stands empty. A row that becomes an
+ordinary page, because its database is not settled, follows the same rule in
+the table of values at its top: rows the import holds are links, and the
+others are only in `relationsWithheld`, there without a `database`.
+
+A rollup is plain text in the export, whether it shows the names of related
+rows or something else of theirs. The names it holds are compared with the rows
+that relations in the export point at. The name of one the import does not hold
+is taken out and listed in `relationsWithheld`. Counts, sums, shares and dates
+always stay. Other text in a row whose relations are all empty cannot be
+checked, so it is left out and listed with the reason `not-checked`.
+
+#### Formulas and rollups that go on calculating
+
+An export has the results of formulas and rollups, not the formulas. With the
+settings from `notion-rows.json` or `values`, the plan turns those it can into columns that
+the app calculates. It then works out every row of the import and compares it
+with the result in the export. **A column is only made when the results of all
+rows are known and agree.** Otherwise the results stay as text, as before.
+
+- Differences in how a value is written do not count: separators, percent signs,
+  the number of decimals a column shows, or the wording of a date.
+- Any other difference does, also in one row. An empty result agrees only with
+  an empty one. A row that someone could not see during the export therefore
+  keeps the column as text.
+- A database without rows, or without the results of the column, has nothing to
+  compare. No column is made. An export of a whole workspace lacks relations,
+  formulas and rollups altogether; `values` supplies them.
+- Results from `values` are not rounded and have to agree exactly.
+- One row whose result is not known keeps the column as text too, also when all
+  others agree. The results that are known stay as they are. An empty result
+  that Notion gave is known. `unknown` in the report counts the rows by reason:
+  `not-read` (Notion did not give the row, or not this value), `incomplete`
+  (Notion did not give all of it) and `withheld` (it may name a row the import
+  does not hold). For rows that were not read, or not completely, read the
+  values again and plan again.
+- The results of Notion are kept in `<name>(Notionの値)`, a text column that the
+  imported views do not show. **Whoever can open the table can show it**, also
+  where the calculated column asks for access to a related database.
+
+A rollup needs its relation and the related database in the same import, and can
+count rows or give the sum, average, minimum or maximum of a number column. A
+formula cannot use lists, rows of a relation, the current time or a time of day.
+A column that reads one that stayed text stays text too.
+
+`calculations` in the plan report lists every formula and rollup: the new
+column, or the reasons. For a column that differs it has the number of rows and
+up to five examples, with values from the export. The reasons are `syntax`,
+`column` (it reads a column that is not there or cannot be read), `function`,
+`list`, `time`, `type`, `length`, `results` (nothing to compare), `unknown`
+(the results of some rows are not known), `relation`, `aggregation` and
+`different`. A column can have both of `different` and `unknown`.
+
+A `notion-rows.json` from before this has no settings. The next harvest reads
+the columns of those databases again, and not their rows.
 
 A time of day is read on the clock the run's `timeZone` names. Notion writes a
 time with no zone after it, so without that setting the machine running the
-import decides, and the plan warns once that it did. When the row was made and
+import decides, and the plan warns once that it did. A zone written in the cell,
+as in `(UTC)` or `(GMT+9)`, is used instead; the HTML may show it where its
+own `datetime` leaves it out. A row with only its CSV is read the same way,
+from `March 4, 2030 11:26 AM`, `March 4, 2030 17:00` or `2030/03/04 17:00`.
+A date such as `02/03/2026` does not say whether the day or the month comes
+first, and other zone names are not read, so those stay text. A range with a
+time in it gives the date columns its days, and its text is kept as well. When the row was made and
 when it was last touched arrive as ordinary date columns, never as the app's
 own created_at and updated_at, which here would show the day of the import.
 
@@ -800,6 +940,26 @@ with the destination database and field IDs and field type.
   The database's `notionApi` entry gives the source database ID and snapshot
   timestamp. API types are retained alongside the HTML observations. Field
   creation still uses the ZIP's evidence and values.
+
+An export can leave out columns the database has, relations and formulas
+among them. `columnsNotExported` in the plan report lists those it can tell, and
+each is a `zip-column-not-exported` difference. It needs the snapshot of the
+database's columns, or the page of a row that shows the column;
+`databasesWithoutSchema` counts the databases with no snapshot. `enrich` does
+not supply their values.
+
+`values` in the configuration supplies relations, formulas and rollups that were
+read from Notion separately. It is the absolute path of a folder with one JSON
+file for each database, named by its ID; `notion-values.ts` has the format. It
+can be a list of folders, where a later one replaces what it has again. A
+row is matched by its ID, never by its title, and a column the export does have
+keeps the values of the export. A relation becomes a relation column; a formula
+or a rollup becomes text. A related row that is not in this import is left out,
+and so is the text of a result that may name one; both are listed in
+`relationsWithheld`. `addedFromNotion` in the plan report says how much was
+added and when it was read, which can be later than the export. The files also
+describe the other columns of their databases, so `rows` is not needed for that.
+The values are part of the plan: use a new empty `output` to change them.
 
 Properties seen only in row HTML or in the API snapshot also appear, with no
 destination field ID when the export lacks that column. Keep the reports and
@@ -826,7 +986,24 @@ Existing `--allow-edited-bodies` runs keep strict hierarchy verification.
 This explicitly does not prove that changed bodies
 retain all source text. Missing or invalid bodies still fail, even with the
 flag; a valid empty body is a reportable edit. Imported nodes found under
-the wrong parent also fail. Use a
+the wrong parent also fail.
+
+`verify` also compares the icon of every page, row and database. A strict run
+stops at one that differs. With either flag it is listed in `editedIcons` and as
+`icon-comparison-mismatch`. A server from before icons were part of its export
+cannot be compared: the number of icons is then in `uncheckedIcons`, and the
+status is `incomplete`. The bytes of an icon image are not compared. The icon of
+a Callout is part of the body and is compared with it. Its image is uploaded
+before the pages, as the icons of pages are, and a stopped `apply` goes on
+without uploading it again.
+
+Titles are handled the same way. A strict run stops at a page, row or database
+that has been renamed. With either flag it is listed in `editedTitles`, with the
+imported title and the current one, and as `title-comparison-mismatch`. Values
+changed in an imported row, and columns changed in an imported database, still
+stop the run with either flag.
+
+Use a
 Tsuzunowa API built from this branch, an
 account that can edit the imported database, and a read-only
 Notion integration connected to the original database. Use the same ZIP run
@@ -938,7 +1115,47 @@ the text already shows them. `rowPropertyFiles` counts them.
 
 Check the plan warnings for CSV rows without paired body pages. If the export
 has no page for a row, `row-body-not-exported` in the report lists the row by
-name under its database. Its values are imported, but its text is not. A body can be
+name under its database. Its values are imported, but its text is not.
+`row-body-undecided` lists the rows whose page may be one of the pages the
+export has, where nothing in the export says which. Its message gives the
+number of those pages. They are kept apart from the rows.
+
+A page of a row is also found by its values. Its title and every value it
+lists have to fit the row. Rows that hold the very same values count as one,
+because it makes no difference which of them a page is joined to. Where rows
+with different values fit, none is chosen.
+
+A page that finds no row stays a page. It is kept on a page made beside its
+database, not among the other pages there.
+
+- A template of the database goes under `templates`, on a page with the name
+  of the database. The databases of one parent share one `templates` page,
+  and a page of that name in the export is not touched. Text, attachments and
+  subpages stay, and the values the template presets are a table above its
+  text. Its metadata names its database in Notion
+  (`notion.template.database`) and here (`import.template.database`), and
+  `templates` in the report lists them.
+- Any other page goes on a page for those whose row could not be told.
+
+A page counts as a template only if the `rows` file has the rows of its
+database and does not list it, and every row has its page. The report
+lists each as `row-page-kept-as-page` with the reason, and `rowPages` gives
+the totals, also when they are zero: `keptAsPages`, and `rowsWithoutPage` for
+the rows no page was joined to. Check both before `apply`. `verify` compares
+the server with the plan, so it cannot find a page that the plan misplaced.
+
+| Reason            | Meaning                                                                     |
+| ----------------- | --------------------------------------------------------------------------- |
+| `template`        | Notion does not list the page as a row, and every row already has its page. |
+| `likely-template` | Only one of the two is so, or the rows Notion has are not known.            |
+| `no-values`       | The export gives the page no values, and no row is left that it could be.   |
+| `several-rows`    | Rows with different values fit the page.                                    |
+| `several-pages`   | More pages fit a row than there are rows like it.                           |
+| `no-row`          | No row has the title and values of the page.                                |
+| `no-table`        | The export has no table for the page.                                       |
+
+A row that Notion lists and the CSV leaves out is made from its page.
+`addedFromPages` counts these. A body can be
 paired through the database's export folder, a body reference in the row, or a
 matching link in the database's companion HTML table. If the same row appears
 in multiple HTML tables, the planner collects every occurrence first. An exact

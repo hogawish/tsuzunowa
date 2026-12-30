@@ -41,6 +41,9 @@ it('asks the local worker for a bounded ranked prefix and refreshes it when reco
       initialData: [],
     })
   );
+  // A row can only be edited once the collection has it.
+  const hold = vi.fn();
+  Object.assign(nodes.utils, { hold });
   let listener: ((event: unknown) => void) | undefined;
   const queries: RankedRecordsQueryInput[] = [];
   let ordered = [...rows];
@@ -109,6 +112,7 @@ it('asks the local worker for a bounded ranked prefix and refreshes it when reco
       rows.slice(0, 10).map((row) => row.id)
     )
   );
+  expect(hold).toHaveBeenLastCalledWith(rows.slice(0, 11));
   expect(queries.map((query) => query.limit)).toEqual([11]);
   expect(queries[0]!.predicate).toMatchObject({ type: 'func', name: 'eq' });
   block = true;

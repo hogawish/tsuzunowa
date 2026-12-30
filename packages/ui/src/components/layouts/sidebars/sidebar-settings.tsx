@@ -1,6 +1,7 @@
 import { count, inArray, useLiveQuery } from '@tanstack/react-db';
 import {
   Download,
+  HardDrive,
   Info,
   LogOut,
   Palette,
@@ -21,10 +22,13 @@ import { useApp } from '@colanode/ui/contexts/app';
 import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useQuery } from '@colanode/ui/hooks/use-query';
+import { useStorageTitle } from '@colanode/ui/hooks/use-storage-title';
+import { serverAdministrationMenus } from '@colanode/ui/lib/server-administration';
 
 export const SidebarSettings = () => {
   const app = useApp();
   const hasServer = useHasServer();
+  const storageTitle = useStorageTitle();
   const workspace = useWorkspace();
   const serverCapability = useQuery(
     {
@@ -169,21 +173,32 @@ export const SidebarSettings = () => {
       {isServerOperator && (
         <div className="flex w-full min-w-0 flex-col gap-1">
           <SidebarHeader title="Server administration" />
-          <Link from="/workspace/$userId" to="server-administration">
-            {({ isActive }) => (
-              <SidebarSettingsItem
-                title="Access management"
-                unreadBadge={{
-                  count: approvalCount,
-                  unread: approvalCount > 0,
-                  maxCount: 99,
-                  className: 'bg-red-500',
-                }}
-                icon={Settings}
-                isActive={isActive}
-              />
-            )}
-          </Link>
+          {serverAdministrationMenus.map(({ section, title, icon }) => (
+            <Link
+              key={section}
+              from="/workspace/$userId"
+              to="server-administration/$section"
+              params={{ section }}
+            >
+              {({ isActive }) => (
+                <SidebarSettingsItem
+                  title={title}
+                  unreadBadge={
+                    section === 'accounts'
+                      ? {
+                          count: approvalCount,
+                          unread: approvalCount > 0,
+                          maxCount: 99,
+                          className: 'bg-red-500',
+                        }
+                      : undefined
+                  }
+                  icon={icon}
+                  isActive={isActive}
+                />
+              )}
+            </Link>
+          ))}
         </div>
       )}
       <div className="flex w-full min-w-0 flex-col gap-1">
@@ -208,6 +223,17 @@ export const SidebarSettings = () => {
             />
           )}
         </Link>
+        {hasServer && (
+          <Link from="/workspace/$userId" to="storage">
+            {({ isActive }) => (
+              <SidebarSettingsItem
+                title={storageTitle}
+                icon={HardDrive}
+                isActive={isActive}
+              />
+            )}
+          </Link>
+        )}
         <Link from="/workspace/$userId" to="info">
           {({ isActive }) => (
             <SidebarSettingsItem title="Info" icon={Info} isActive={isActive} />

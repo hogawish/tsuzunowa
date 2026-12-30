@@ -6,11 +6,16 @@ import {
   JobOutput,
   JobConcurrencyConfig,
 } from '@colanode/client/jobs';
-import { eventBus, mapLocalFile, mapNode } from '@colanode/client/lib';
+import {
+  eventBus,
+  isFileUnavailable,
+  mapLocalFile,
+  mapNode,
+} from '@colanode/client/lib';
 import { AppService } from '@colanode/client/services/app-service';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import { DownloadStatus, LocalFileNode } from '@colanode/client/types';
-import { FileStatus } from '@colanode/core';
+import { ApiErrorCode, FileStatus } from '@colanode/core';
 
 export type LocalFileDownloadInput = {
   type: 'local.file.download';
@@ -28,9 +33,7 @@ declare module '@colanode/client/jobs' {
 
 const DOWNLOAD_RETRIES_LIMIT = 10;
 
-export class LocalFileDownloadJobHandler
-  implements JobHandler<LocalFileDownloadInput>
-{
+export class LocalFileDownloadJobHandler implements JobHandler<LocalFileDownloadInput> {
   private readonly app: AppService;
 
   constructor(app: AppService) {
@@ -109,24 +112,37 @@ export class LocalFileDownloadJobHandler
         download_status: DownloadStatus.Downloading,
         download_progress: 0,
         download_completed_at: null,
-        download_error_code: null,
-        download_error_message: null,
       });
 
+      // One after the other, and all before the end: a page that hears of the
+      // progress last would show a download that never finishes.
+      let progressUpdates = Promise.resolve();
       const response = await workspace.account.client.get(
         `v1/workspaces/${workspace.workspaceId}/files/${file.id}`,
         {
-          onDownloadProgress: async (progress, _chunk) => {
+          onDownloadProgress: (progress) => {
             const percentage = Math.round((progress.percent || 0) * 100);
-            await this.updateLocalFile(workspace, localFile.id, {
-              download_progress: percentage,
-            });
+            progressUpdates = progressUpdates
+              .then(() =>
+                this.updateLocalFile(workspace, localFile.id, {
+                  download_progress: percentage,
+                  download_error_code: null,
+                  download_error_message: null,
+                })
+              )
+              .catch(() => {});
           },
         }
       );
 
-      const writeStream = await this.app.fs.writeStream(localFile.path);
-      await response.body?.pipeTo(writeStream);
+      const { files } = await this.app.storage.getLimits(workspace);
+      if (files.keep || this.app.meta.type !== 'web') {
+        const writeStream = await this.app.fs.writeStream(localFile.path);
+        await response.body?.pipeTo(writeStream);
+      } else {
+        await workspace.files.holdFile(file, await response.blob());
+      }
+      await progressUpdates;
 
       await this.updateLocalFile(workspace, localFile.id, {
         download_status: DownloadStatus.Completed,
@@ -139,7 +155,18 @@ export class LocalFileDownloadJobHandler
       return {
         type: 'success',
       };
-    } catch {
+    } catch (error) {
+      if (isFileUnavailable(error)) {
+        // The file is still there, so waiting does not use up the retries.
+        await this.updateLocalFile(workspace, localFile.id, {
+          download_status: DownloadStatus.Pending,
+          download_error_code: ApiErrorCode.FileUnavailable,
+          download_error_message: 'The file cannot be read right now',
+        });
+
+        return { type: 'retry', delay: ms('1 minute') };
+      }
+
       const newRetries = localFile.download_retries + 1;
 
       if (newRetries >= DOWNLOAD_RETRIES_LIMIT) {
@@ -200,7 +227,7 @@ export class LocalFileDownloadJobHandler
       return;
     }
 
-    const url = await this.app.fs.url(updatedLocalFile.path);
+    const url = await workspace.files.getFileUrl(updatedLocalFile);
     eventBus.publish({
       type: 'local.file.updated',
       workspace: {

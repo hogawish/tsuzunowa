@@ -2,7 +2,12 @@ import { Check, ChevronDown } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
-import { findWorkspaceRoleChangeDenial, WorkspaceRole } from '@colanode/core';
+import {
+  findWorkspaceRoleChangeDenial,
+  getWorkspaceRoleName,
+  type WorkspaceRole,
+  workspaceRoleTexts,
+} from '@colanode/core';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,42 +25,12 @@ import {
   DropdownMenuTrigger,
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
+import { MemberSpaceAdminWarning } from '@colanode/ui/components/workspaces/space-admin-warning';
+import { WorkspaceUserReturnDialog } from '@colanode/ui/components/workspaces/workspace-user-return-dialog';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 
-interface WorkspaceRoleItem {
-  name: string;
-  value: WorkspaceRole;
-  description: string;
-}
-
-export const workspaceRoles: WorkspaceRoleItem[] = [
-  {
-    name: 'Owner',
-    value: 'owner',
-    description: 'Full access',
-  },
-  {
-    name: 'Admin',
-    value: 'admin',
-    description: 'Administration access',
-  },
-  {
-    name: 'Collaborator',
-    value: 'collaborator',
-    description: 'Can contribute in content',
-  },
-  {
-    name: 'Guest',
-    value: 'guest',
-    description: 'Can view content',
-  },
-  {
-    name: 'No access',
-    value: 'none',
-    description: 'No access to workspace',
-  },
-];
+const workspaceRoles = Object.keys(workspaceRoleTexts) as WorkspaceRole[];
 
 interface WorkspaceUserRoleDropdownProps {
   userId: string;
@@ -69,38 +44,42 @@ export const WorkspaceUserRoleDropdown = ({
   canEdit,
 }: WorkspaceUserRoleDropdownProps) => {
   const [confirming, setConfirming] = useState<'owner' | 'none' | null>(null);
+  const [returning, setReturning] = useState<WorkspaceRole | null>(null);
   const workspace = useWorkspace();
   const { mutate, isPending } = useMutation();
-  const currentRole = workspaceRoles.find((role) => role.value === value);
 
   const choices = workspaceRoles.filter(
     (role) =>
-      role.value !== value &&
+      role !== value &&
       !findWorkspaceRoleChangeDenial({
         actor: { userId: workspace.userId, role: workspace.role },
         target: { userId, role: value },
-        role: role.value,
+        role,
         kind: workspace.kind,
       })
   );
 
   if (!canEdit || choices.length === 0) {
     return (
-      <p className="p-1 text-sm text-muted-foreground">{currentRole?.name}</p>
+      <p className="p-1 text-sm text-muted-foreground">
+        {getWorkspaceRoleName(value)}
+      </p>
     );
   }
 
-  const name = confirming
-    ? (workspace.collections.users.get(userId)?.name ?? 'this user')
-    : '';
+  const name =
+    confirming || returning
+      ? (workspace.collections.users.get(userId)?.name ?? 'this user')
+      : '';
 
-  const updateRole = (role: WorkspaceRole) => {
+  const updateRole = (role: WorkspaceRole, restoreAccess = false) => {
     mutate({
       input: {
         type: 'user.role.update',
         userId: workspace.userId,
         targetUserId: userId,
         role,
+        ...(restoreAccess ? { restoreAccess } : {}),
       },
       onError(error) {
         toast.error(error.message);
@@ -112,7 +91,7 @@ export const WorkspaceUserRoleDropdown = ({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <p className="flex cursor-pointer flex-row items-center p-1 text-sm text-muted-foreground hover:bg-accent">
-          {currentRole?.name}
+          {getWorkspaceRoleName(value)}
           {isPending ? (
             <Spinner className="ml-2 size-4 text-muted-foreground" />
           ) : (
@@ -122,41 +101,56 @@ export const WorkspaceUserRoleDropdown = ({
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-56">
         {workspaceRoles
-          .filter((role) => role.value === value || choices.includes(role))
+          .filter((role) => role === value || choices.includes(role))
           .map((role) => (
             <DropdownMenuItem
-              key={role.value}
+              key={role}
               onSelect={() => {
                 if (isPending) {
                   return;
                 }
 
-                if (role.value === value) {
+                if (role === value) {
                   return;
                 }
 
-                if (role.value === 'owner' || role.value === 'none') {
-                  setConfirming(role.value);
+                if (value === 'none') {
+                  setReturning(role);
                   return;
                 }
 
-                updateRole(role.value);
+                if (role === 'owner' || role === 'none') {
+                  setConfirming(role);
+                  return;
+                }
+
+                updateRole(role);
               }}
             >
               <div className="flex w-full flex-row items-center justify-between">
                 <div className="flex flex-1 w-full flex-col">
                   <p className="mb-1 text-sm font-medium leading-none">
-                    {role.name}
+                    {workspaceRoleTexts[role].name}
                   </p>
                   <p className="text-sm text-muted-foreground">
-                    {role.description}
+                    {workspaceRoleTexts[role].description}
                   </p>
                 </div>
-                {value === role.value && <Check className="size-4" />}
+                {value === role && <Check className="size-4" />}
               </div>
             </DropdownMenuItem>
           ))}
       </DropdownMenuContent>
+      {returning && (
+        <WorkspaceUserReturnDialog
+          userId={workspace.userId}
+          targetUserId={userId}
+          name={name}
+          roleName={getWorkspaceRoleName(returning)}
+          onCancel={() => setReturning(null)}
+          onConfirm={(restoreAccess) => updateRole(returning, restoreAccess)}
+        />
+      )}
       {confirming && (
         <AlertDialog open onOpenChange={() => setConfirming(null)}>
           <AlertDialogContent>
@@ -166,10 +160,20 @@ export const WorkspaceUserRoleDropdown = ({
                   ? `Make ${name} an owner of the workspace?`
                   : `Remove ${name} from the workspace?`}
               </AlertDialogTitle>
-              <AlertDialogDescription>
-                {confirming === 'owner'
-                  ? 'They will be able to change the workspace settings, choose owners and admins, change your role, and delete the workspace. You stay an owner.'
-                  : 'They lose access to this workspace right away. To let them back in, choose another role for them here.'}
+              <AlertDialogDescription asChild>
+                <div className="space-y-2">
+                  <p>
+                    {confirming === 'owner'
+                      ? 'They will be able to change the workspace settings, choose owners and admins, change your role, and delete the workspace. You stay an owner.'
+                      : 'They lose access to this workspace right away. To let them back in, choose another role for them here.'}
+                  </p>
+                  {confirming === 'none' && (
+                    <MemberSpaceAdminWarning
+                      userId={workspace.userId}
+                      targetUserId={userId}
+                    />
+                  )}
+                </div>
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

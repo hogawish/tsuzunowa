@@ -17,6 +17,10 @@ import {
   canViewSharedPage,
   isSharedFileBlock,
 } from '@colanode/server/lib/page-shares';
+import {
+  answerRollups,
+  readResults,
+} from '@colanode/server/lib/record-results';
 
 const kinds = new Set(['page', 'folder', 'database', 'record']);
 
@@ -56,6 +60,21 @@ export const canReadExportTree = async (
   return false;
 };
 
+/** Whether this person can read a node, looked up by its id alone. */
+export const canReadExportNode = async (
+  workspaceId: string,
+  userId: string,
+  nodeId: string
+): Promise<boolean> => {
+  if (!(await canReadChatNode(workspaceId, nodeId))) return false;
+  const rows = await fetchNodeTree(nodeId);
+  return (
+    rows.at(-1)?.id === nodeId &&
+    rows.every((row) => row.workspace_id === workspaceId) &&
+    canReadExportTree(rows.map(mapNode), userId)
+  );
+};
+
 const readTransfer = async (
   workspaceId: string,
   node: Node,
@@ -89,8 +108,9 @@ const readTransfer = async (
   if (originId) transfer.originId = originId;
   if ('avatar' in node && node.avatar) transfer.avatar = node.avatar;
   if (coverFileId) transfer.coverFileId = coverFileId;
+  if ((node.type === 'page' || node.type === 'database') && node.locked)
+    transfer.locked = true;
   if (node.type === 'database') {
-    if (node.locked) transfer.locked = true;
     const rows = await database
       .selectFrom('nodes')
       .selectAll()
@@ -188,6 +208,21 @@ export const readPageExport = async (
       });
     }
   }
+  const parent = tree.at(-2);
+  const holder =
+    node.type === 'database'
+      ? node
+      : node.type === 'record' && parent?.type === 'database'
+        ? parent
+        : null;
+  const read =
+    holder &&
+    (await readResults(
+      database,
+      holder,
+      node.type === 'record' ? [node] : [],
+      (id) => canReadExportNode(workspaceId, userId, id)
+    ));
   return {
     id: nodeId,
     name: node.name ?? 'Untitled',
@@ -200,11 +235,12 @@ export const readPageExport = async (
       transfer: await readTransfer(workspaceId, node, fileNodes, files),
     }),
     ...(node.type === 'database' && {
-      fields: node.fields,
+      fields: read!.fields,
       nameField: node.nameField?.name ?? 'Name',
     }),
     ...(node.type === 'record' && {
       values: node.fields,
+      ...(read && { rollups: answerRollups(read, node.id) }),
       metadata: {
         createdAt: node.createdAt,
         updatedAt: node.updatedAt,

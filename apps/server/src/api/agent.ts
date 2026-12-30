@@ -5,12 +5,14 @@ import { z } from 'zod/v4';
 import {
   FileStatus,
   AccountStatus,
+  clearCell,
   generateFractionalIndex,
   generateId,
   getNodeModel,
   IdType,
   richTextContentSchema,
   recordAttributesSchema,
+  type Node,
   type RecordAttributes,
   type RichTextContent,
 } from '@colanode/core';
@@ -29,7 +31,9 @@ import {
   readAgentCredential,
   recordAgentEvent,
   withAgentKey,
+  refuseLockedPage,
 } from '@colanode/server/lib/agent-keys';
+import { isArchived } from '@colanode/server/lib/archive-filter';
 import { persistDocumentUpdate } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import {
@@ -39,7 +43,17 @@ import {
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
-import { storage } from '@colanode/server/lib/storage';
+import {
+  answerRollups,
+  readResults,
+} from '@colanode/server/lib/record-results';
+import { currentKeyUse } from '@colanode/server/lib/request-address';
+import { setFileHeaders } from '@colanode/server/lib/storage/file-response';
+import { sendReadFailure } from '@colanode/server/lib/storage/read-failure';
+import {
+  readStoredFile,
+  storedFileColumns,
+} from '@colanode/server/lib/storage/stored-files';
 
 const workspaceParams = z.object({ workspaceId: agentId });
 const nodeParams = workspaceParams.extend({ nodeId: agentId });
@@ -53,6 +67,9 @@ const visibleTypes = [
   'record',
   'file',
 ] as const;
+
+const isLocked = (node: Node) =>
+  (node.type === 'page' || node.type === 'database') && !!node.locked;
 
 export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
   instance.addHook('onRequest', async (request, reply) => {
@@ -85,7 +102,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
       }
       await tx
         .updateTable('agent_keys')
-        .set({ last_used_at: new Date() })
+        .set(currentKeyUse())
         .where('id', '=', key.id)
         .execute();
       await recordAgentEvent(
@@ -151,6 +168,23 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           if (!tree) return null;
           const node = mapNode(tree.at(-1)!);
           if (!visibleTypes.some((type) => type === node.type)) return null;
+          const parentRow = tree.at(-2);
+          const parent = parentRow && mapNode(parentRow);
+          const holder =
+            node.type === 'database'
+              ? node
+              : node.type === 'record' && parent?.type === 'database'
+                ? parent
+                : null;
+          const read =
+            holder &&
+            (await readResults(
+              tx,
+              holder,
+              node.type === 'record' ? [node] : [],
+              async (id) =>
+                (await authorizedAgentTree(tx, workspace, scopes, id)) !== null
+            ));
           return {
             id: node.id,
             type: node.type,
@@ -158,10 +192,15 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             rootId: tree[0]!.id,
             name: 'name' in node ? node.name : null,
             revision: tree.at(-1)!.revision,
+            ...(isLocked(node) ? { locked: true } : {}),
             ...(node.type === 'record'
-              ? { databaseId: node.databaseId, fields: node.fields }
+              ? {
+                  databaseId: node.databaseId,
+                  fields: node.fields,
+                  ...(read && { rollups: answerRollups(read, node.id) }),
+                }
               : {}),
-            ...(node.type === 'database' ? { fields: node.fields } : {}),
+            ...(node.type === 'database' ? { fields: read!.fields } : {}),
             ...(node.type === 'file'
               ? {
                   size: node.size,
@@ -179,7 +218,14 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
 
   instance.get(
     '/workspaces/:workspaceId/nodes/:nodeId/children',
-    { schema: { params: nodeParams, querystring: cursor } },
+    {
+      schema: {
+        params: nodeParams,
+        querystring: cursor.extend({
+          includeArchived: z.enum(['true', 'false']).optional(),
+        }),
+      },
+    },
     async (request, reply) => {
       const result = await withAgentKey(
         request.headers.authorization,
@@ -193,11 +239,21 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           );
           if (!tree) return null;
           const parent = tree.at(-1)!;
+          const parentArchived = await tx
+            .selectNoFrom(isArchived(sql`${parent.id}::varchar`).as('value'))
+            .executeTakeFirstOrThrow();
           const rows = await tx
             .selectFrom('nodes')
             .selectAll()
+            .select(isArchived(sql.ref('nodes.id')).as('archived'))
             .where('workspace_id', '=', workspace.id)
             .where('parent_id', '=', parent.id)
+            .$if(
+              // Whoever asks inside an archive knows where they are.
+              request.query.includeArchived !== 'true' && !parentArchived.value,
+              (query) =>
+                query.where((eb) => eb.not(isArchived(sql.ref('nodes.id'))))
+            )
             .where('root_id', '=', tree[0]!.id)
             .where('type', 'in', [...visibleTypes])
             .where('id', '>', request.query.after ?? '')
@@ -219,6 +275,8 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
               id: node.id,
               type: node.type,
               name: 'name' in node ? node.name : null,
+              ...(row.archived ? { archived: true } : {}),
+              ...(isLocked(node) ? { locked: true } : {}),
             });
           }
           return {
@@ -270,6 +328,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           return {
             id: leaf.id,
             revision: doc?.revision ?? null,
+            ...(isLocked(mapNode(leaf)) ? { locked: true } : {}),
             content: content?.data
               ? {
                   type: 'rich_text',
@@ -315,6 +374,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           if (!tree) return null;
           const leaf = tree.at(-1)!;
           if (leaf.type !== 'page' && leaf.type !== 'record') return null;
+          refuseLockedPage(leaf);
           const node = mapNode(leaf);
           const model = getNodeModel(leaf.type);
           if (
@@ -454,7 +514,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           const fields = { ...record.fields };
           for (const [id, value] of Object.entries(request.body.fields)) {
             if (parent.fields[id]?.type !== 'text') return null;
-            if (value === null) delete fields[id];
+            if (value === null) clearCell(fields, id, parent.fields[id]);
             else fields[id] = { type: 'text', value };
           }
           const ydoc = new YDoc(
@@ -500,6 +560,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
         body: z.object({
           q: z.string().trim().min(2).max(120),
           after: agentId.optional(),
+          includeArchived: z.boolean().default(false),
         }),
       },
     },
@@ -533,6 +594,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
         from scoped s join nodes n on n.id = s.id
         left join documents d on d.id = n.id and d.workspace_id = n.workspace_id
         where n.id > ${request.body.after ?? ''} and n.type in ('page','record')
+          and (${request.body.includeArchived}::boolean or not ${isArchived(sql.ref('n.id'))})
           and (strpos(lower(coalesce(n.attributes->>'name','')), lower(${request.body.q})) > 0
             or exists (select 1 from public.tsuzunowa_body_search_lines(d.id, d.content) l
               where strpos(lower(l.line), lower(${request.body.q})) > 0))
@@ -557,7 +619,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
     '/workspaces/:workspaceId/files/:nodeId',
     { schema: { params: nodeParams } },
     async (request, reply) => {
-      const path = await withAgentKey(
+      const stored = await withAgentKey(
         request.headers.authorization,
         request.params.workspaceId,
         async (tx, workspace, scopes) => {
@@ -572,20 +634,22 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             return null;
           const upload = await tx
             .selectFrom('uploads')
-            .select(['path', 'uploaded_at'])
+            .select([...storedFileColumns, 'uploaded_at'])
             .where('file_id', '=', file.id)
             .where('workspace_id', '=', workspace.id)
             .where('version_id', '=', file.version)
             .executeTakeFirst();
-          return upload?.uploaded_at ? upload.path : null;
+          return upload?.uploaded_at ? { upload, name: file.name } : null;
         }
       );
-      if (!path) return reply.code(404).send(unavailable);
+      if (!stored) return reply.code(404).send(unavailable);
       try {
-        const download = await storage.download(path);
-        return reply.type('application/octet-stream').send(download.stream);
-      } catch {
-        return reply.code(404).send(unavailable);
+        const download = await readStoredFile(stored.upload);
+        // An agent reads the bytes, so no type is passed on.
+        setFileHeaders(reply, { name: stored.name });
+        return reply.send(download.stream);
+      } catch (error) {
+        return sendReadFailure(request, reply, error, unavailable);
       }
     }
   );

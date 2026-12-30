@@ -5,6 +5,15 @@ import { SyncCollaborationData, createDebugger } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:collaboration');
 
+const REMOVE_BATCH = 100;
+
+type RevokedRoot = {
+  nodeId: string;
+  deletedAt: string;
+  deletedBy: string;
+  revision: string;
+};
+
 export class CollaborationService {
   private readonly workspace: WorkspaceService;
   private readonly collaborations = new Map<string, SelectCollaboration>();
@@ -42,6 +51,28 @@ export class CollaborationService {
     return this.collaborations.get(nodeId);
   }
 
+  /**
+   * Removes what is left of roots whose access ended while this device could
+   * not finish removing them. A finished removal leaves no row behind.
+   */
+  public async finishRevocations(): Promise<void> {
+    for (const row of [...this.collaborations.values()]) {
+      const deletedAt = row.deleted_at;
+      // Access may have been given again in the meantime.
+      if (!deletedAt || this.collaborations.get(row.node_id) !== row) continue;
+      try {
+        await this.removeRevokedRoot({
+          nodeId: row.node_id,
+          deletedAt,
+          deletedBy: this.workspace.userId,
+          revision: row.revision,
+        });
+      } catch (error) {
+        debug(`Could not finish removing ${row.node_id}: ${error}`);
+      }
+    }
+  }
+
   public async syncServerCollaboration(collaboration: SyncCollaborationData) {
     debug(
       `Applying server collaboration: ${collaboration.nodeId} for workspace ${this.workspace.workspaceId}`
@@ -73,59 +104,28 @@ export class CollaborationService {
       )
       .executeTakeFirst();
 
-    if (!upsertedCollaboration) return;
-    this.collaborations.set(collaboration.nodeId, upsertedCollaboration);
+    if (upsertedCollaboration) {
+      this.collaborations.set(collaboration.nodeId, upsertedCollaboration);
+    } else {
+      // The same revocation again: an earlier attempt stopped halfway.
+      const stored = await this.workspace.database
+        .selectFrom('collaborations')
+        .select(['revision', 'deleted_at'])
+        .where('node_id', '=', collaboration.nodeId)
+        .executeTakeFirst();
+      if (
+        !stored?.deleted_at ||
+        String(stored.revision) !== collaboration.revision
+      )
+        return;
+    }
 
     if (collaboration.deletedAt) {
-      this.collaborations.delete(collaboration.nodeId);
-      await this.workspace.synchronizer.revokeRoot(collaboration.nodeId);
-      const revokedNodes = await this.workspace.database
-        .selectFrom('nodes')
-        .select('id')
-        .where('root_id', '=', collaboration.nodeId)
-        .execute();
-      // Reuse ordinary node deletion so documents, indexes, local files, and
-      // node-backed queries are invalidated as well as the sidebar rows.
-      for (const node of revokedNodes)
-        await this.workspace.nodes.syncServerNodeDelete({
-          id: node.id,
-          rootId: collaboration.nodeId,
-          workspaceId: this.workspace.workspaceId,
-          deletedBy: collaboration.deletedBy ?? collaboration.createdBy,
-          deletedAt: collaboration.deletedAt,
-          revision: collaboration.revision,
-        });
-      // Drop cursors even when no live root synchronizer existed (e.g. reconnect).
-      await this.workspace.database
-        .deleteFrom('cursors')
-        .where('key', 'like', collaboration.nodeId + '.%')
-        .execute();
-
-      await this.workspace.database
-        .deleteFrom('nodes')
-        .where('root_id', '=', collaboration.nodeId)
-        .execute();
-
-      await this.workspace.database
-        .deleteFrom('node_interactions')
-        .where('root_id', '=', collaboration.nodeId)
-        .execute();
-
-      await this.workspace.database
-        .deleteFrom('node_reactions')
-        .where('root_id', '=', collaboration.nodeId)
-        .execute();
-
-      // A later grant may have started a new synchronizer during cleanup.
-      if (this.collaborations.has(collaboration.nodeId)) return;
-      eventBus.publish({
-        type: 'collaboration.deleted',
-        workspace: {
-          workspaceId: this.workspace.workspaceId,
-          userId: this.workspace.userId,
-          accountId: this.workspace.accountId,
-        },
+      await this.removeRevokedRoot({
         nodeId: collaboration.nodeId,
+        deletedAt: collaboration.deletedAt,
+        deletedBy: collaboration.deletedBy ?? collaboration.createdBy,
+        revision: collaboration.revision,
       });
     } else {
       eventBus.publish({
@@ -138,5 +138,74 @@ export class CollaborationService {
         nodeId: collaboration.nodeId,
       });
     }
+  }
+
+  private async removeRevokedRoot(collaboration: RevokedRoot): Promise<void> {
+    this.collaborations.delete(collaboration.nodeId);
+    await this.workspace.synchronizer.revokeRoot(collaboration.nodeId);
+    const revokedNodes = await this.workspace.database
+      .selectFrom('nodes')
+      .select('id')
+      .where('root_id', '=', collaboration.nodeId)
+      .execute();
+    // Reuse ordinary node deletion so documents, indexes, local files, and
+    // node-backed queries are invalidated as well as the sidebar rows.
+    const tombstones = revokedNodes.map((node) => ({
+      id: node.id,
+      rootId: collaboration.nodeId,
+      workspaceId: this.workspace.workspaceId,
+      deletedBy: collaboration.deletedBy,
+      deletedAt: collaboration.deletedAt,
+      revision: collaboration.revision,
+    }));
+    // Together, as access given in the meantime waits for this to end.
+    for (let index = 0; index < tombstones.length; ) {
+      const batch = tombstones.slice(index, index + REMOVE_BATCH);
+      const removed = await this.workspace.nodes.trySyncServerNodeDeleteBatch(
+        batch,
+        () => true
+      );
+      if (removed === 0)
+        await this.workspace.nodes.syncServerNodeDelete(batch[0]!);
+      index += removed || 1;
+    }
+    // Drop cursors even when no live root synchronizer existed (e.g. reconnect).
+    await this.workspace.database
+      .deleteFrom('cursors')
+      .where('key', 'like', collaboration.nodeId + '.%')
+      .execute();
+
+    await this.workspace.database
+      .deleteFrom('nodes')
+      .where('root_id', '=', collaboration.nodeId)
+      .execute();
+
+    await this.workspace.database
+      .deleteFrom('node_interactions')
+      .where('root_id', '=', collaboration.nodeId)
+      .execute();
+
+    await this.workspace.database
+      .deleteFrom('node_reactions')
+      .where('root_id', '=', collaboration.nodeId)
+      .execute();
+
+    for (const table of ['record_results', 'result_progress'] as const)
+      await this.workspace.database
+        .deleteFrom(table)
+        .where('root_id', '=', collaboration.nodeId)
+        .execute();
+
+    // A later grant may have started a new synchronizer during cleanup.
+    if (this.collaborations.has(collaboration.nodeId)) return;
+    eventBus.publish({
+      type: 'collaboration.deleted',
+      workspace: {
+        workspaceId: this.workspace.workspaceId,
+        userId: this.workspace.userId,
+        accountId: this.workspace.accountId,
+      },
+      nodeId: collaboration.nodeId,
+    });
   }
 }

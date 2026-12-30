@@ -4,7 +4,9 @@ import TiptapDocument from '@tiptap/extension-document';
 import TiptapText from '@tiptap/extension-text';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { findNodePosById } from '@colanode/client/lib';
 import { BlockIndentExtension } from '@colanode/ui/editor/extensions/block-indent';
+import { BlockquoteNode } from '@colanode/ui/editor/extensions/blockquote';
 import { BulletListNode } from '@colanode/ui/editor/extensions/bullet-list';
 import {
   ColumnListNode,
@@ -13,7 +15,9 @@ import {
 import { IdExtension } from '@colanode/ui/editor/extensions/id';
 import { ListItemNode } from '@colanode/ui/editor/extensions/list-item';
 import { ParagraphNode } from '@colanode/ui/editor/extensions/paragraph';
+import { ToggleNode } from '@colanode/ui/editor/extensions/toggle';
 import { ActionMenu } from '@colanode/ui/editor/menus/action-menu';
+import { handleFrame } from '@colanode/ui/lib/block-handle';
 
 vi.mock('@colanode/ui/hooks/use-copy-block-link', () => ({
   useCopyBlockLink: () => vi.fn(),
@@ -36,6 +40,12 @@ const wrap = (type: string, id: string, ...content: JSONContent[]) => ({
   attrs: { id },
   content,
 });
+
+const container = (id: string, ...content: JSONContent[]) => ({
+  ...wrap('blockquote', id, ...content),
+  attrs: { id, container: true },
+});
+const page = (id: string) => ({ type: 'page', attrs: { id } });
 
 // The editor starts at x=200, inside a page with a sidebar on its left.
 // Every block as [left, top, right, bottom].
@@ -77,6 +87,9 @@ describe('the block handle', () => {
         PageBlock,
         BulletListNode,
         ListItemNode,
+        BlockquoteNode,
+        // Its view is drawn by React, inside an editor component.
+        ToggleNode.extend({ addNodeView: () => null }),
         ColumnListNode,
         ColumnNode,
         BlockIndentExtension,
@@ -91,10 +104,7 @@ describe('the block handle', () => {
           wrap(
             'columnList',
             'layout',
-            wrap('column', 'column-left', text('left'), {
-              type: 'page',
-              attrs: { id: 'left-page' },
-            }),
+            wrap('column', 'column-left', text('left'), page('left-page')),
             wrap('column', 'column-right', text('right'))
           ),
           wrap(
@@ -141,8 +151,8 @@ describe('the block handle', () => {
   const handle = () => screen.queryByRole('button', { name: 'Block actions' });
   const element = (id: string) =>
     document.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
-  const page = () => document.getElementById('page')!;
-  const move = (x: number, y: number, target: Element = page(), init = {}) =>
+  const around = () => document.getElementById('page')!;
+  const move = (x: number, y: number, target: Element = around(), init = {}) =>
     fireEvent.mouseMove(target, { clientX: x, clientY: y, ...init });
   /** The block the handle works on: the one it selects when it is opened. */
   const shownFor = () => {
@@ -252,7 +262,7 @@ describe('the block handle', () => {
 
   it('does not follow while a button is down or the menu is open', () => {
     move(170, 115);
-    move(170, 155, page(), { buttons: 1 });
+    move(170, 155, around(), { buttons: 1 });
     expect(hoveredBlock()).toBe(element('one'));
     fireEvent.click(handle()!);
     expect(screen.getByRole('menu')).toBeVisible();
@@ -266,7 +276,7 @@ describe('the block handle', () => {
     shift = -40;
     fireEvent.scroll(document.getElementById('sidebar')!);
     expect(handle()).not.toBeNull();
-    fireEvent.scroll(page());
+    fireEvent.scroll(around());
     expect(handle()).toBeNull();
     move(170, 115);
     expect(hoveredBlock()).toBe(element('two'));
@@ -274,7 +284,7 @@ describe('the block handle', () => {
 
   it('passes the wheel on to the page under it', () => {
     const scrollBy = vi.fn();
-    page().scrollBy = scrollBy;
+    around().scrollBy = scrollBy;
     move(170, 115);
     fireEvent.wheel(handle()!, { deltaY: 120 });
     expect(scrollBy).toHaveBeenCalledWith(0, 120);
@@ -285,7 +295,7 @@ describe('the block handle', () => {
     fireEvent.dragStart(handle()!, {
       dataTransfer: { clearData() {}, setData() {}, setDragImage() {} },
     });
-    fireEvent.scroll(page());
+    fireEvent.scroll(around());
     expect(handle()).not.toBeNull();
     fireEvent.dragEnd(handle()!);
     await act(() => new Promise((resolve) => setTimeout(resolve, 1)));
@@ -304,5 +314,145 @@ describe('the block handle', () => {
     expect(hoveredBlock()).toBe(element('p15'));
     expect(measure.mock.calls.length).toBeLessThan(60);
     many.forEach((_, i) => delete layout[`p${i}`]);
+  });
+
+  describe('with containers', () => {
+    const boxes: typeof layout = {
+      box: [200, 100, 800, 330],
+      'box-line': [217, 113, 783, 143],
+      'box-page': [217, 143, 783, 173],
+      'box-list': [217, 173, 783, 203],
+      'box-item': [249, 173, 783, 203],
+      'box-item-text': [249, 173, 783, 203],
+      'box-layout': [217, 203, 783, 233],
+      'box-left': [217, 203, 490, 233],
+      'box-left-text': [226, 203, 490, 233],
+      'box-right': [510, 203, 783, 233],
+      'box-right-text': [519, 203, 783, 233],
+      inner: [217, 243, 783, 309],
+      'inner-one': [234, 256, 766, 286],
+      'inner-page': [234, 286, 766, 296],
+      quote: [200, 340, 800, 400],
+      'quote-one': [212, 350, 800, 370],
+      'quote-two': [212, 370, 800, 390],
+      'outer-toggle': [200, 410, 800, 520],
+      summary: [228, 410, 800, 440],
+      'toggle-box': [228, 440, 800, 510],
+      'toggle-one': [245, 453, 783, 483],
+      'toggle-two': [245, 483, 783, 497],
+    };
+    beforeEach(() => {
+      Object.assign(layout, boxes);
+      editor.commands.setContent({
+        type: 'doc',
+        content: [
+          container(
+            'box',
+            text('box-line'),
+            page('box-page'),
+            wrap(
+              'bulletList',
+              'box-list',
+              wrap('listItem', 'box-item', text('box-item-text'))
+            ),
+            wrap(
+              'columnList',
+              'box-layout',
+              wrap('column', 'box-left', text('box-left-text')),
+              wrap('column', 'box-right', text('box-right-text'))
+            ),
+            container('inner', text('inner-one'), page('inner-page'))
+          ),
+          wrap('blockquote', 'quote', text('quote-one'), text('quote-two')),
+          wrap(
+            'toggle',
+            'outer-toggle',
+            text('summary'),
+            container('toggle-box', text('toggle-one'), text('toggle-two'))
+          ),
+        ],
+      });
+    });
+    afterEach(() => {
+      Object.keys(boxes).forEach((id) => delete layout[id]);
+    });
+    const over = (x: number, y: number, id: string) => {
+      vi.mocked(editor.view.posAtCoords).mockImplementation(() => {
+        const pos = editor.view.posAtDOM(element(id), 0);
+        return { pos, inside: pos - 1 };
+      });
+      return beside(x, y, element(id));
+    };
+
+    it('finds each block over its text, but a quote as a whole', () => {
+      expect(over(300, 128, 'box-line')).toBe('box-line');
+      expect(over(300, 188, 'box-item-text')).toBe('box-item');
+      expect(over(300, 218, 'box-left-text')).toBe('box-left-text');
+      expect(over(600, 218, 'box-right-text')).toBe('box-right-text');
+      expect(over(300, 270, 'inner-one')).toBe('inner-one');
+      expect(over(300, 468, 'toggle-one')).toBe('toggle-one');
+      expect(over(300, 380, 'quote-two')).toBe('quote');
+    });
+
+    it('finds each block from the margin and the padding', () => {
+      for (const [y, id] of [
+        [128, 'box-line'],
+        [158, 'box-page'],
+        [188, 'box-item'],
+        [218, 'box-left-text'],
+        [270, 'inner-one'],
+        [290, 'inner-page'],
+        [328, 'inner-page'],
+        [360, 'quote'],
+        [425, 'outer-toggle'],
+        [468, 'toggle-one'],
+      ] as const)
+        expect([y, beside(170, y)]).toEqual([y, id]);
+      expect(beside(208, 158, element('box'))).toBe('box-page');
+      expect(beside(790, 158, element('box'))).toBe('box-page');
+    });
+
+    it('takes the container itself above its first block', () => {
+      expect(beside(400, 106, element('box'))).toBe('box');
+      expect(beside(170, 106)).toBe('box');
+      expect(beside(400, 250, element('inner'))).toBe('inner');
+      expect(beside(400, 446, element('toggle-box'))).toBe('toggle-box');
+    });
+
+    it('goes from the handle of the container to that of its first block', () => {
+      move(170, 106);
+      expect(hoveredBlock()).toBe(element('box'));
+      move(170, 120);
+      expect(hoveredBlock()).toBe(element('box-line'));
+      move(170, 108);
+      expect(hoveredBlock()).toBe(element('box'));
+    });
+
+    it('adds a line inside the container', () => {
+      move(170, 158);
+      fireEvent.click(handle()!.parentElement!.querySelector('svg')!);
+      const box = editor.state.doc.firstChild!;
+      expect(box.childCount).toBe(6);
+      expect(box.child(1).type.name).toBe('paragraph');
+      expect(box.child(2).attrs.id).toBe('box-page');
+      expect(editor.state.selection.$from.node(1)).toBe(box);
+    });
+
+    it('keeps the handle outside the border, and beside a right column', () => {
+      const placed = (id: string) =>
+        handleFrame(
+          editor.view,
+          findNodePosById(editor.state.doc, id) as number
+        )?.left;
+      for (const id of ['box', 'box-line', 'box-page', 'box-item', 'inner-one'])
+        expect([id, placed(id)]).toEqual([id, 200]);
+      expect(placed('box-left-text')).toBe(200);
+      expect(placed('box-right-text')).toBeUndefined();
+      expect(placed('toggle-one')).toBe(228);
+      expect(placed('quote')).toBeUndefined();
+      // One below the other on a narrow page.
+      layout['box-right'] = [217, 233, 490, 243];
+      expect(placed('box-right-text')).toBe(200);
+    });
   });
 });

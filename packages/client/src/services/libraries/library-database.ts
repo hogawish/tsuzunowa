@@ -156,6 +156,8 @@ export const migrateLibrary = async (
   workspace: Migrations = workspaceDatabaseMigrations,
   library: Migrations = libraryDatabaseMigrations
 ): Promise<void> => {
+  // As in every workspace: what is deleted is overwritten in the file.
+  await sql`pragma secure_delete = on`.execute(db);
   for (const { table, migrations } of steps(workspace, library)) {
     const { error } = await new Migrator({
       db,

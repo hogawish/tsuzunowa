@@ -290,6 +290,12 @@ export class NodeDuplicateService {
         ? Promise.resolve(null)
         : this.readBody(item.source)
     );
+    // All at once, so that they go in few requests.
+    await Promise.all(
+      items.map((item) =>
+        this.workspace.fileAhead?.fetch('parent', item.source.id)
+      )
+    );
     const missing = new Map<string, string>();
     const missingFiles: string[] = [];
     const wanted: { parentId: string; source: LocalFileNode }[] = [];
@@ -509,6 +515,9 @@ export class NodeDuplicateService {
     while (level.length > 0) {
       const next: string[] = [];
       for (const parentId of level) {
+        // What is archived is not here before it is asked for.
+        if ((await this.workspace.archives?.open(parentId)) === 'failed')
+          return { children: [], complete: false };
         const rows = await database
           .selectFrom('nodes')
           .selectAll()
@@ -815,7 +824,7 @@ export class NodeDuplicateService {
     source: SourceNode | ChildNode,
     bodyFileIds: string[]
   ) {
-    const { database, nodes, account } = this.workspace;
+    const { database, nodes, account, fileAhead } = this.workspace;
     const shown = [
       ...new Set(
         source.type === 'record' && source.coverFileId
@@ -825,6 +834,16 @@ export class NodeDuplicateService {
     ];
     if (shown.length > 0 && account.server.isAvailable)
       await nodes.catchUpNodes(shown);
+    // A file that could not be asked for is not a file that is gone.
+    const asked = await Promise.all([
+      fileAhead?.fetch('parent', source.id),
+      ...shown.map((id) => fileAhead?.fetch('id', id)),
+    ]);
+    if (asked.includes('failed'))
+      throw new MutationError(
+        MutationErrorCode.ApiError,
+        'The files of this page are not on this device. Connect to the server and try again.'
+      );
 
     const rows = await database
       .selectFrom('nodes')

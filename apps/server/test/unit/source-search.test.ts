@@ -261,6 +261,8 @@ it('shares folder descendants in searches and online snapshots only with a live 
   await pg.exec(`
     create table public.documents(id text primary key,workspace_id text,revision text,content jsonb);
     create table public.body_search_documents(id text primary key,workspace_id text,grams text[]);
+    create table public.node_paths(ancestor_id text,descendant_id text);
+    create table public.node_archives(node_id text primary key,archived_at timestamptz);
   `);
   await createBodySearchFunctions.up(db);
   const sourceId = 'f'.repeat(32);

@@ -1,6 +1,5 @@
 import { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import ky from 'ky';
-import sharp from 'sharp';
 
 import {
   AccountStatus,
@@ -14,12 +13,15 @@ import {
 import { database } from '@colanode/server/data/database';
 import { UpdateAccount } from '@colanode/server/data/schema';
 import {
+  accountSuspendedError,
   buildLoginSuccessOutput,
   buildLoginVerifyOutput,
+  isPasswordConfirmed,
+  publishDevicesSignedOut,
 } from '@colanode/server/lib/accounts';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
+import { saveAvatar } from '@colanode/server/lib/avatars';
 import { config } from '@colanode/server/lib/config';
-import { storage } from '@colanode/server/lib/storage';
 import { AccountAttributes } from '@colanode/server/types/accounts';
 
 const GoogleUserInfoUrl = 'https://www.googleapis.com/oauth2/v1/userinfo';
@@ -48,7 +50,7 @@ interface GoogleUserResponse {
   picture?: string | null;
 }
 
-const fetchGoogleToken = async (
+export const fetchGoogleToken = async (
   code: string,
   clientId: string,
   clientSecret: string
@@ -78,7 +80,7 @@ const fetchGoogleToken = async (
   }
 };
 
-const fetchGoogleUser = async (
+export const fetchGoogleUser = async (
   accessToken: string
 ): Promise<GoogleUserResponse | null> => {
   try {
@@ -105,17 +107,7 @@ const uploadGooglePictureAsAvatar = async (
       .get(pictureUrl, { timeout: GoogleRequestTimeout })
       .arrayBuffer();
 
-    const originalBuffer = Buffer.from(arrayBuffer);
-
-    const jpegBuffer = await sharp(originalBuffer)
-      .resize({ width: 500, height: 500, fit: 'inside' })
-      .jpeg()
-      .toBuffer();
-
-    const avatarId = generateId(IdType.Avatar);
-    await storage.upload(`avatars/${avatarId}.jpeg`, jpegBuffer, 'image/jpeg');
-
-    return avatarId;
+    return await saveAvatar(Buffer.from(arrayBuffer));
   } catch {
     return null;
   }
@@ -187,13 +179,31 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
           const existingGoogleId = existingAccount.attributes?.googleId;
           if (existingGoogleId && existingGoogleId !== googleUser.id)
             return { error: 'duplicate' } as const;
+          if (existingAccount.status === AccountStatus.Suspended)
+            return { error: 'suspended' } as const;
           const updateAccount: UpdateAccount = {};
+          let removedDevices: { id: string }[] = [];
           if (existingGoogleId !== googleUser.id) {
+            if (!googleUser.verified_email)
+              return { error: 'unverified' } as const;
             const newAttributes: AccountAttributes = {
               ...existingAccount.attributes,
               googleId: googleUser.id,
             };
             updateAccount.attributes = JSON.stringify(newAttributes);
+          }
+          // Google proves who owns the address. A password nobody has confirmed
+          // may be somebody else's, so it and its sessions do not stay.
+          if (
+            existingAccount.password &&
+            !(await isPasswordConfirmed(tx, existingAccount))
+          ) {
+            updateAccount.password = null;
+            removedDevices = await tx
+              .deleteFrom('devices')
+              .where('account_id', '=', existingAccount.id)
+              .returning('id')
+              .execute();
           }
           if (
             !manual &&
@@ -215,7 +225,12 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
               .where('id', '=', existingAccount.id)
               .executeTakeFirstOrThrow();
           }
-          return { account: existingAccount, mode, created: false } as const;
+          return {
+            account: existingAccount,
+            mode,
+            created: false,
+            removedDevices,
+          } as const;
         }
         const status =
           (!manual && googleUser.verified_email) || mode === 'automatic'
@@ -235,16 +250,19 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
           })
           .returningAll()
           .executeTakeFirstOrThrow();
-        return { account, mode, created: true } as const;
+        return { account, mode, created: true, removedDevices: [] } as const;
       });
+      if ('error' in result && result.error === 'suspended')
+        return reply.code(400).send(accountSuspendedError);
       if ('error' in result)
         return reply.code(400).send({
           code: ApiErrorCode.GoogleAuthFailed,
           message:
             result.error === 'unverified'
-              ? 'A verified Google email is required for manual registration.'
+              ? 'A verified Google email is required.'
               : 'Google account already exists.',
         });
+      publishDevicesSignedOut(result.account.id, result.removedDevices);
       let newAccount = result.account;
       if (!newAccount.avatar && googleUser.picture) {
         const avatar = await uploadGooglePictureAsAvatar(googleUser.picture);

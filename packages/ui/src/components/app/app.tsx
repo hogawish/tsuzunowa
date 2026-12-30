@@ -29,6 +29,14 @@ export const App = ({ type }: AppProps) => {
         });
       } else if (event.type === 'sync.blocked.cleared') {
         toast.dismiss(event.streamId);
+      } else if (event.type === 'workspace.created' && event.invitedBy) {
+        // Stays until closed, as the person may not be looking right now.
+        toast.info(`You joined ${event.workspace.name}`, {
+          id: `joined-${event.workspace.userId}`,
+          description: `Invited by ${event.invitedBy}. Switch workspaces from the menu at the top of the sidebar.`,
+          duration: Infinity,
+          closeButton: true,
+        });
       }
     });
     return () => window.eventBus.unsubscribe(subscription);

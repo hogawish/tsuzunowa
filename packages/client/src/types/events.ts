@@ -156,6 +156,8 @@ export type AccountDeletedEvent = {
 export type WorkspaceCreatedEvent = {
   type: 'workspace.created';
   workspace: Workspace;
+  /** Set when someone else brought this person into the Workspace. */
+  invitedBy?: string;
 };
 
 export type WorkspaceUpdatedEvent = {
@@ -394,6 +396,11 @@ export type Event =
   | MetadataUpdatedEvent
   | MetadataDeletedEvent
   | DocumentUpdatedEvent
+  | {
+      type: 'record.results.updated';
+      workspace: WorkspaceEventData;
+      rootId: string;
+    }
   | {
       type: 'record.activity.updated';
       workspace: WorkspaceEventData;

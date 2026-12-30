@@ -17,7 +17,6 @@ import {
   createDebugger,
   DocumentContent,
   extractBlocksMentions,
-  extractDocumentText,
   getNodeModel,
   NodeAttributes,
   RichTextContent,
@@ -129,7 +128,6 @@ export class LibraryTrash {
         .select('id')
         .where('trash_id', '=', nodeId);
       await trx.deleteFrom('node_states').where('id', 'in', inTrash).execute();
-      await trx.deleteFrom('node_texts').where('id', 'in', inTrash).execute();
       await trx
         .deleteFrom('node_references')
         .where('node_id', 'in', inTrash)
@@ -137,10 +135,6 @@ export class LibraryTrash {
       await trx.deleteFrom('documents').where('id', 'in', inTrash).execute();
       await trx
         .deleteFrom('document_states')
-        .where('id', 'in', inTrash)
-        .execute();
-      await trx
-        .deleteFrom('document_texts')
         .where('id', 'in', inTrash)
         .execute();
       const nodes = await trx
@@ -437,7 +431,7 @@ export class LibraryTrash {
     }
   }
 
-  /** Writes what search and mentions read, which the trash does not keep. */
+  /** Writes what mentions read, which the trash does not keep. */
   private async index(
     trx: Transaction<LibraryDatabaseSchema>,
     nodes: SelectNode[]
@@ -445,13 +439,6 @@ export class LibraryTrash {
     for (const node of nodes) {
       const attributes = JSON.parse(node.attributes) as NodeAttributes;
       const model = getNodeModel(attributes.type);
-      const text = model.extractText(node.id, attributes);
-      if (text) {
-        await trx
-          .insertInto('node_texts')
-          .values({ id: node.id, name: text.name, attributes: text.attributes })
-          .execute();
-      }
       const mentions = [...model.extractMentions(node.id, attributes)];
 
       const document = await trx
@@ -461,10 +448,6 @@ export class LibraryTrash {
         .executeTakeFirst();
       if (document) {
         const content = JSON.parse(document.content) as DocumentContent;
-        await trx
-          .insertInto('document_texts')
-          .values({ id: node.id, text: extractDocumentText(node.id, content) })
-          .execute();
         mentions.push(...extractBlocksMentions(node.id, content.blocks));
       }
       if (mentions.length === 0) continue;

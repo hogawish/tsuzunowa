@@ -6,8 +6,11 @@ import {
   FieldValue,
   generateFractionalIndex,
   generateId,
+  getShownType,
   IdType,
   isStringArray,
+  notConvertedOperator,
+  previousFieldIds,
   MultiSelectFieldAttributes,
   SelectFieldAttributes,
   DatabaseViewFieldAttributes,
@@ -97,6 +100,24 @@ export const getDefaultViewFieldDisplay = (
 ): boolean => {
   return layout === 'table';
 };
+
+/**
+ * The filter that gives a new record a date in the days on show, so that it
+ * appears there: today when it is one of them, and otherwise the first.
+ * All three are days in UTC, which is how a date field holds one.
+ */
+export const getShownDateFilter = (
+  fieldId: string,
+  today: Date,
+  first: Date,
+  last: Date
+): DatabaseViewFilterAttributes => ({
+  id: 'shown_date',
+  type: 'field',
+  fieldId,
+  operator: 'is_equal_to',
+  value: (today >= first && today <= last ? today : first).toISOString(),
+});
 
 interface SelectOptionColor {
   label: string;
@@ -633,6 +654,7 @@ export const getFieldFilterOperators = (
     case 'multi_select':
       return multiSelectFieldFilterOperators;
     case 'number':
+    case 'rollup':
       return numberFieldFilterOperators;
     case 'phone':
       return phoneFieldFilterOperators;
@@ -642,11 +664,89 @@ export const getFieldFilterOperators = (
       return selectFieldFilterOperators;
     case 'text':
       return textFieldFilterOperators;
+    case 'updated_at':
+      return updatedAtFieldFilterOperators;
+    case 'updated_by':
+      return updatedByFieldFilterOperators;
     case 'url':
       return urlFieldFilterOperators;
     default:
       return [];
   }
+};
+
+/** Adds the filter that only a column whose type was changed can use. */
+export const withNotConverted = (
+  operators: FieldFilterOperator[],
+  field: FieldAttributes
+): FieldFilterOperator[] =>
+  previousFieldIds(field).length
+    ? [...operators, { label: 'Is Not Converted', value: notConvertedOperator }]
+    : operators;
+
+const filtersByList = (type: FieldType) =>
+  getFieldFilterOperators(type).some(({ value }) => value === 'is_in');
+
+/**
+ * What a filter compares with before anybody touches it. It waits for a value
+ * where it can, and leaves out no row until then.
+ */
+export const getInitialFilter = (
+  fieldId: string,
+  fields: FieldAttributes[]
+): Pick<DatabaseViewFieldFilterAttributes, 'operator' | 'value'> => {
+  const field = fields.find(({ id }) => id === fieldId);
+  const type = field && getShownType(field);
+  if (!type) return { operator: nameFieldFilterOperators[0]!.value, value: '' };
+  if (filtersByList(type)) return { operator: 'is_in', value: [] };
+  return {
+    operator:
+      getFieldFilterOperators(type).find(
+        ({ value }) => value !== 'is_empty' && value !== 'is_not_empty'
+      )?.value ?? 'is_equal_to',
+    // Not a blank text: a row added now would be given that text.
+    value: null,
+  };
+};
+
+/**
+ * Filters used to be saved with the operator `equals`, which no field knows,
+ * and with a blank text where a list belongs. Reads them as a filter that is
+ * waiting for a value, or as one that uses the value it has. A yes or no
+ * filter is left as it is: it has no value to complete, so reading it would
+ * hide rows in a view nobody changed.
+ */
+export const readFilters = (
+  filters: Record<string, DatabaseViewFilterAttributes>,
+  fields: FieldAttributes[]
+): Record<string, DatabaseViewFilterAttributes> => {
+  const read = (filter: DatabaseViewFieldFilterAttributes) => {
+    const field = fields.find(({ id }) => id === filter.fieldId);
+    const type = field && getShownType(field);
+    if (!type || type === 'boolean') return filter;
+
+    const initial = getInitialFilter(filter.fieldId, fields);
+    const known =
+      filter.operator === 'equals'
+        ? {
+            ...filter,
+            operator: initial.operator,
+            value: filter.value || initial.value,
+          }
+        : filter;
+    return filtersByList(type) && !isStringArray(known.value)
+      ? { ...known, value: [] }
+      : known;
+  };
+
+  return Object.fromEntries(
+    Object.entries(filters).map(([id, filter]) => [
+      id,
+      filter.type === 'group'
+        ? { ...filter, filters: filter.filters.map(read) }
+        : read(filter),
+    ])
+  );
 };
 
 export const filterRecords = (
@@ -1154,6 +1254,7 @@ export const isSortableField = (field: FieldAttributes) => {
     field.type === 'created_at' ||
     field.type === 'email' ||
     field.type === 'phone' ||
+    field.type === 'rollup' ||
     field.type === 'multi_select' ||
     field.type === 'select' ||
     field.type === 'url'

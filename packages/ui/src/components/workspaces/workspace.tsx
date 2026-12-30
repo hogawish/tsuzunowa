@@ -3,7 +3,10 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 import { WorkspaceKind, WorkspaceRole } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { ReauthenticateAccount } from '@colanode/ui/components/auth/reauthenticate-account';
+import { ArchivesProvider } from '@colanode/ui/components/nodes/archives-provider';
+import { ServerNotice } from '@colanode/ui/components/servers/server-notice';
 import { ServerProvider } from '@colanode/ui/components/servers/server-provider';
+import { ServerRefusal } from '@colanode/ui/components/servers/server-refusal';
 import {
   SyncStatus,
   SyncStatusBar,
@@ -75,12 +78,16 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
   }
   if (!account.token) {
     return (
-      <ReauthenticateAccount
-        key={account.id}
-        accountId={account.id}
-        email={account.email}
-        server={account.server}
-      />
+      <div className="flex min-h-full flex-col">
+        <ReauthenticateAccount
+          key={account.id}
+          accountId={account.id}
+          email={account.email}
+          server={account.server}
+        />
+        <ServerRefusal domain={account.server} sticky />
+        <ServerNotice domain={account.server} sticky />
+      </div>
     );
   }
 
@@ -142,7 +149,15 @@ const SignedInWorkspace = ({
       >
         <WorkspaceLocationTracker />
         <PageLinkPreferenceProvider>
-          <WorkspaceLayout />
+          <ArchivesProvider userId={userId}>
+            <div className="flex h-full w-full flex-col">
+              <div className="min-h-0 flex-1">
+                <WorkspaceLayout />
+              </div>
+              <ServerRefusal domain={server} />
+              <ServerNotice domain={server} />
+            </div>
+          </ArchivesProvider>
         </PageLinkPreferenceProvider>
       </WorkspaceContext.Provider>
     </ServerProvider>

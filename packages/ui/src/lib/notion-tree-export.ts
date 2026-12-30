@@ -1,6 +1,11 @@
 import { strToU8, zipSync } from 'fflate';
 
-import type { FieldAttributes, PageExportSnapshot } from '@colanode/core';
+import {
+  readFieldCell,
+  readRollupAnswer,
+  type FieldAttributes,
+  type PageExportSnapshot,
+} from '@colanode/core';
 import {
   exportBodyText,
   renderNotionExportDocument,
@@ -33,7 +38,12 @@ const valueText = (
     } as const
   )[field.type as 'created_at'];
   if (metadataKey) return record.metadata?.[metadataKey] ?? '';
-  const value = record.values?.[field.id]?.value;
+  const { original } = readFieldCell(record.values ?? {}, field);
+  if (original !== null) return original;
+  const value =
+    field.type === 'rollup'
+      ? readRollupAnswer(record.rollups?.[field.id])
+      : record.values?.[field.id]?.value;
   const single = (entry: string | number | boolean) => {
     if (
       (field.type === 'select' || field.type === 'multi_select') &&
@@ -64,6 +74,7 @@ export const buildNotionTreeZip = async (
       signal?: AbortSignal
     ) => Promise<PageExportSnapshot>;
     resolveImage: (id: string, signal?: AbortSignal) => Promise<Blob>;
+    resolveIcon?: (id: string, signal?: AbortSignal) => Promise<Blob | null>;
     resolveFile?: (id: string) => Promise<Blob>;
     sourceUrl: (id: string) => string;
     onProgress?: (count: number) => void;
@@ -142,6 +153,15 @@ export const buildNotionTreeZip = async (
       images.set(id, options.resolveImage(id, options.signal));
     return images.get(id)!;
   };
+  const icons = new Map<string, Promise<Blob | null>>();
+  const resolveIcon = async (id: string) => {
+    if (!icons.has(id))
+      icons.set(
+        id,
+        options.resolveIcon?.(id, options.signal) ?? Promise.resolve(null)
+      );
+    return icons.get(id)!;
+  };
   for (const [id, item] of items) {
     options.signal?.throwIfAborted();
     const path = paths.get(id)!;
@@ -198,6 +218,7 @@ export const buildNotionTreeZip = async (
     }
     const html = await buildPageExport(source, item.name, {
       resolveImage,
+      resolveIcon,
       includeAttachments: true,
     });
     const parsed = new DOMParser().parseFromString(html, 'text/html');

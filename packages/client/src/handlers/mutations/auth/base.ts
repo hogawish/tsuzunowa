@@ -27,7 +27,7 @@ export abstract class AuthMutationHandlerBase {
     revision: number
   ): Promise<void> {
     await this.applyLogin(login.account.id, revision, () =>
-      this.persistLogin(login, server)
+      this.persistLogin(login, server, revision)
     );
   }
 
@@ -55,7 +55,7 @@ export abstract class AuthMutationHandlerBase {
         );
       }
       this.app.accountSessions.advance(account.id);
-      await account.restoreSession(login);
+      await account.restoreSession(login, revision);
     });
   }
 
@@ -101,7 +101,8 @@ export abstract class AuthMutationHandlerBase {
 
   private async persistLogin(
     login: LoginSuccessOutput,
-    server: ServerService
+    server: ServerService,
+    revision: number
   ): Promise<void> {
     const existing = this.app.getAccount(login.account.id);
     if (existing) {
@@ -116,7 +117,7 @@ export abstract class AuthMutationHandlerBase {
       // account again would break on its primary key and surface as an
       // unexplained failure.
       this.app.accountSessions.advance(login.account.id);
-      await existing.replaceSession(login);
+      await existing.replaceSession(login, revision);
       return;
     }
 
@@ -139,7 +140,7 @@ export abstract class AuthMutationHandlerBase {
 
       this.app.accountSessions.advance(login.account.id);
       const rebuilt = await this.app.initAccount(mapAccount(stored));
-      await rebuilt.replaceSession(login);
+      await rebuilt.replaceSession(login, revision);
       return;
     }
 

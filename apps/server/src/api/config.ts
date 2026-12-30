@@ -1,8 +1,14 @@
 import { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 
-import { build, ServerConfig, serverConfigSchema } from '@colanode/core';
+import {
+  browserStoragePolicySchema,
+  build,
+  ServerConfig,
+  serverConfigSchema,
+} from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
+import { isAwaitingSetup } from '@colanode/server/lib/server-setup-state';
 
 export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
   instance.route({
@@ -14,10 +20,27 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
       },
     },
     handler: async (request) => {
+      const browserStorage = await database
+        .selectFrom('server_browser_storage')
+        .select(['policy', 'version'])
+        .where('id', '=', 1)
+        .executeTakeFirstOrThrow();
+      const policy = browserStoragePolicySchema.safeParse(
+        browserStorage.policy
+      ).data;
       const output: ServerConfig = {
         appearance: await database
           .selectFrom('server_appearance')
           .select(['theme', 'version'])
+          .where('id', '=', 1)
+          .executeTakeFirstOrThrow(),
+        browserStorage: policy && {
+          ...policy,
+          version: browserStorage.version,
+        },
+        notice: await database
+          .selectFrom('server_notice')
+          .select(['message', 'tone', 'version'])
           .where('id', '=', 1)
           .executeTakeFirstOrThrow(),
         name: config.name,
@@ -26,12 +49,16 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
         sha: build.sha,
         ip: request.client.ip,
         pathPrefix: config.pathPrefix,
+        // Left out once people can sign in, which is nearly always.
+        awaitingSetup: (await isAwaitingSetup()) || undefined,
         bodySearch: true,
         workspaceBrowse: true,
         scopedDocumentSync: config.scopedDocumentSync,
         chatEnabled: config.chat.enabled,
         cachedNodeAccess: true,
         nodeStates: true,
+        filesOnOpen: true,
+        archives: true,
         integrations: config.integrations?.bridge
           ? { bridge: { baseUrl: config.integrations.bridge.baseUrl } }
           : undefined,

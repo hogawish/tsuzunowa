@@ -5,11 +5,12 @@ import { hasNodeRole } from '@colanode/core';
 import { ChannelContainer } from '@colanode/ui/components/channels/channel-container';
 import { ChatContainer } from '@colanode/ui/components/chats/chat-container';
 import { DatabaseContainer } from '@colanode/ui/components/databases/database-container';
-import { DocumentHistoryDialog } from '@colanode/ui/components/documents/document-history-dialog';
 import { FileContainer } from '@colanode/ui/components/files/file-container';
 import { FolderContainer } from '@colanode/ui/components/folders/folder-container';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { MessageContainer } from '@colanode/ui/components/messages/message-container';
+import { ArchivedNotice } from '@colanode/ui/components/nodes/archived-notice';
+import { HistoryDialog } from '@colanode/ui/components/nodes/history-dialog';
 import { NodeBreadcrumb } from '@colanode/ui/components/nodes/node-breadcrumb';
 import { NodeProvider } from '@colanode/ui/components/nodes/node-provider';
 import { NodeSettings } from '@colanode/ui/components/nodes/node-settings';
@@ -18,6 +19,7 @@ import { PageExportProvider } from '@colanode/ui/components/pages/page-export';
 import { RecordContainer } from '@colanode/ui/components/records/record-container';
 import { ContentReviewDialog } from '@colanode/ui/components/reviews/content-review-dialog';
 import { SpaceContainer } from '@colanode/ui/components/spaces/space-container';
+import { usePublishNodePath } from '@colanode/ui/contexts/active-node-path';
 import { ContainerType } from '@colanode/ui/contexts/container';
 import { useNode } from '@colanode/ui/contexts/node';
 import { useHasServer } from '@colanode/ui/contexts/server';
@@ -47,10 +49,12 @@ const NodeContent = ({ type, onFullscreen }: NodeContentProps) => {
     });
   }, [id, rootId, nodeType, userId]);
   useNodeRadar(data.node);
+  usePublishNodePath(data.breadcrumb, type === 'full');
 
   return (
     <Container
       type={type}
+      startsAtEnd={nodeType === 'channel' || nodeType === 'chat'}
       breadcrumb={<NodeBreadcrumb nodes={data.breadcrumb} />}
       actions={
         <div className="flex items-center gap-2">
@@ -65,8 +69,9 @@ const NodeContent = ({ type, onFullscreen }: NodeContentProps) => {
             !data.node.publicationId &&
             (hasNodeRole(data.role, 'editor') ||
               (data.node.type === 'record' &&
+                !data.archived &&
                 data.node.createdBy === userId)) && (
-              <DocumentHistoryDialog key={id} nodeId={id} />
+              <HistoryDialog key={id} node={data.node} role={data.role} />
             )}
           <NodeSettings
             node={data.node}
@@ -85,6 +90,7 @@ const NodeContent = ({ type, onFullscreen }: NodeContentProps) => {
           Published version · read-only
         </p>
       )}
+      {data.archived && <ArchivedNotice data={data} archived={data.archived} />}
       {data.node.type === 'space' && (
         <SpaceContainer space={data.node} role={data.role} />
       )}

@@ -59,19 +59,19 @@ export const parseToken = (token: string): TokenData | null => {
 export const verifyToken = async (
   tokenData: TokenData
 ): Promise<VerifyTokenResult> => {
+  const manual = (await readAccountVerificationMode()) === 'manual';
   const device = await database
     .selectFrom('devices')
     .selectAll()
     .where('id', '=', tokenData.deviceId)
-    .$if((await readAccountVerificationMode()) === 'manual', (query) =>
-      query.where((eb) =>
-        eb.exists(
-          eb
-            .selectFrom('accounts')
-            .select('id')
-            .whereRef('accounts.id', '=', 'devices.account_id')
-            .where('status', '=', AccountStatus.Active)
-        )
+    .where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom('accounts')
+          .select('id')
+          .whereRef('accounts.id', '=', 'devices.account_id')
+          .where('status', '!=', AccountStatus.Suspended)
+          .$if(manual, (q) => q.where('status', '=', AccountStatus.Active))
       )
     )
     .executeTakeFirst();

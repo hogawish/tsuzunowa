@@ -46,6 +46,7 @@ export const NodeCollaboratorSearch = ({
     type: 'user.search',
     searchQuery: query,
     exclude: excluded,
+    forInvitation: true,
     userId: workspace.userId,
   });
 
@@ -87,7 +88,7 @@ export const NodeCollaboratorSearch = ({
           <CommandInput
             value={query}
             onValueChange={setQuery}
-            placeholder="Search collaborators..."
+            placeholder="Search by name or email..."
             className="h-9"
           />
           <CommandEmpty>No collaborator found.</CommandEmpty>

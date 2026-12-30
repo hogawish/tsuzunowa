@@ -1,104 +1,89 @@
-import { X } from 'lucide-react';
-import { useState } from 'react';
-import { toast } from 'sonner';
+import { type FormEvent, useState } from 'react';
 
-import { isValidEmail } from '@colanode/core';
+import { InviteePicker } from '@colanode/ui/components/collaborators/invitee-picker';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
+import {
+  type Invitee,
+  isSameEmail,
+  readInvitees,
+  readRemainingText,
+} from '@colanode/ui/lib/invitees';
 
 export const WorkspaceUserInvite = () => {
   const workspace = useWorkspace();
   const { mutate, isPending } = useMutation();
 
-  const [input, setInput] = useState('');
-  const [emails, setEmails] = useState<string[]>([]);
-  const isInputValidEmail = isValidEmail(input);
+  const [people, setPeople] = useState<Invitee[]>([]);
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  const invitees = readInvitees(people, text);
+
+  const invite = (event: FormEvent) => {
+    event.preventDefault();
+    if (isPending || !invitees.length) return;
+
+    setError('');
+    mutate({
+      input: {
+        type: 'users.create',
+        users: invitees.map(({ email }) => ({ email, role: 'collaborator' })),
+        userId: workspace.userId,
+      },
+      onSuccess(output) {
+        setPeople(
+          invitees.filter((person) =>
+            output.errors.some(({ email }) => isSameEmail(email, person.email))
+          )
+        );
+        setText(readRemainingText);
+        setError(
+          output.errors
+            .map(({ email, error }) => `${email}: ${error}`)
+            .join('\n')
+        );
+      },
+      onError(cause) {
+        setError(cause.message);
+      },
+    });
+  };
 
   return (
-    <div className="flex flex-col space-y-2">
+    <form className="flex flex-col space-y-2" onSubmit={invite}>
       <p className="text-sm text-muted-foreground">
-        Write the email addresses of the people you want to invite
+        Search by name or email, or write the email addresses of the people you
+        want to invite
       </p>
-      <div className="flex flex-row items-center gap-1">
-        <div className="flex h-9 w-full flex-row gap-2 rounded-md border border-input bg-background p-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground">
-          {emails.map((email) => (
-            <p
-              key={email}
-              className="flex h-full flex-row items-center gap-1 border border-border bg-accent p-0.5 px-1 text-foreground shadow"
-            >
-              <span>{email}</span>
-              <X
-                className="size-3 text-muted-foreground cursor-pointer hover:text-foreground"
-                onClick={() => {
-                  setEmails((emails) => emails.filter((e) => e !== email));
-                }}
-              />
-            </p>
-          ))}
-          <input
-            value={input}
-            className="grow px-1 focus-visible:outline-none"
-            onChange={(e) => setInput(e.target.value.trim())}
-            placeholder="Enter email addresses"
-            onKeyUp={(e) => {
-              if (e.key === 'Enter') {
-                if (!input.length) {
-                  return;
-                }
-
-                if (emails.includes(input)) {
-                  return;
-                }
-
-                if (!isValidEmail(input)) {
-                  return;
-                }
-
-                setEmails((emails) => [...emails, input]);
-                setInput('');
-              }
-            }}
-          />
-        </div>
+      <div className="flex flex-row items-start gap-1">
+        <InviteePicker
+          target={{ type: 'workspace' }}
+          value={people}
+          onChange={setPeople}
+          text={text}
+          onTextChange={setText}
+          disabled={isPending}
+        />
         <Button
+          type="submit"
           variant="outline"
           className="w-32"
-          disabled={isPending || (emails.length == 0 && !isInputValidEmail)}
-          onClick={() => {
-            if (isPending) {
-              return;
-            }
-
-            const emailsToInvite = [...emails];
-            if (isInputValidEmail && !emails.includes(input)) {
-              emailsToInvite.push(input);
-            }
-
-            mutate({
-              input: {
-                type: 'users.create',
-                users: emailsToInvite.map((email) => ({
-                  email,
-                  role: 'collaborator',
-                })),
-                userId: workspace.userId,
-              },
-              onSuccess() {
-                setEmails([]);
-                setInput('');
-              },
-              onError(error) {
-                toast.error(error.message);
-              },
-            });
-          }}
+          disabled={isPending || !invitees.length}
         >
           {isPending && <Spinner className="mr-1" />}
           Invite
         </Button>
       </div>
-    </div>
+      {error && (
+        <p
+          role="alert"
+          className="whitespace-pre-line text-sm text-destructive"
+        >
+          {error}
+        </p>
+      )}
+    </form>
   );
 };

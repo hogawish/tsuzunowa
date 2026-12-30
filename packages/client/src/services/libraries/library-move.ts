@@ -3,15 +3,17 @@ import { fetchNodeTree } from '@colanode/client/lib/utils';
 import {
   MutationError,
   MutationErrorCode,
-  type NodeMoveCandidate,
   type NodeMoveMutationInput,
   type NodeMoveMutationOutput,
 } from '@colanode/client/mutations';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import type { LocalNode } from '@colanode/client/types';
 import {
+  getSpaceChildIndex,
   type NodeAttributes,
-  type NotionRepairFollowupResult,
+  type SpaceAttributes,
+  type SpaceMoveAudience,
+  type SpaceMoveInput,
 } from '@colanode/core';
 
 const PAGE_SIZE = 40;
@@ -36,14 +38,18 @@ const readTree = async (
 const findObstacle = (
   source: LocalNode,
   target: LocalNode[],
-  { originalParentId }: NodeMoveCandidate
+  { originalParentId, parentId }: SpaceMoveInput
 ): string | null => {
   const parent = target[target.length - 1]!;
   if (source.rootId !== parent.rootId) return 'different-space';
-  if (!['space', 'page', 'folder', 'record'].includes(parent.type))
+  if (
+    !['space', 'page', 'folder'].includes(parent.type) &&
+    !(parent.type === 'record' && source.type !== 'folder')
+  )
     return 'unsupported-parent';
-  if (target.some((node) => node.id === source.id)) return 'cycle';
   if (source.parentId !== originalParentId) return 'parent-changed';
+  if (source.parentId === parentId) return 'same-parent';
+  if (target.some((node) => node.id === source.id)) return 'cycle';
   return null;
 };
 
@@ -104,9 +110,40 @@ const listDestinations = async (
   };
 };
 
+/** Where the item goes in the order that its Space keeps. */
+const findIndex = async (
+  { database }: WorkspaceService,
+  space: LocalNode,
+  { nodeId, parentId, after }: SpaceMoveInput
+): Promise<string | null | undefined> => {
+  if (after === undefined || space.type !== 'space') return undefined;
+  const siblings = await database
+    .selectFrom('nodes')
+    .select('id')
+    .where('parent_id', '=', parentId)
+    .execute();
+  return getSpaceChildIndex(
+    space.children ?? {},
+    [...siblings.map(({ id }) => id), nodeId],
+    nodeId,
+    after
+  );
+};
+
+const names = (nodes: LocalNode[]) =>
+  nodes.map((node) => ('name' in node && node.name) || 'Untitled');
+
+// Only the owner reads a library, so a move changes nothing about access.
+const noChange: SpaceMoveAudience = { gains: [], loses: [], changes: [] };
+
+const refuse = (message: string): never => {
+  throw new MutationError(MutationErrorCode.PageUpdateFailed, message);
+};
+
 /**
- * Moves a page or a database within its Space. For a shared workspace the
- * server checks this, because others may see and change the same pages.
+ * Moves a page, a database or a folder within its Space. For a shared
+ * workspace the server checks this, because others may see and change the same
+ * pages.
  */
 export const moveInLibrary = async (
   workspace: WorkspaceService,
@@ -115,44 +152,65 @@ export const moveInLibrary = async (
   if (input.action === 'list') return listDestinations(workspace, input);
 
   const { action, candidate } = input;
-  const answer = (
-    status: NotionRepairFollowupResult['status'],
-    details: NotionRepairFollowupResult['details'] = {}
-  ): NodeMoveMutationOutput => ({
-    action,
-    result: {
-      status,
-      operationId: APPROVAL,
-      candidate,
-      details,
-      ...(status === 'ready' && { approval: APPROVAL }),
-    },
-  });
-
-  const source = (await readTree(workspace, candidate.nodeId)).pop()!;
+  const path = await readTree(workspace, candidate.nodeId);
+  const source = path[path.length - 1]!;
   const target = await readTree(workspace, candidate.parentId);
-  if (source.type !== 'page' && source.type !== 'database')
-    return answer('blocked', { reason: 'unsupported-parent' });
-  if (source.parentId === candidate.parentId) return answer('already-applied');
-  const reason = findObstacle(source, target, candidate);
-  if (reason) return answer('blocked', { reason });
+  const space = target[0]!;
+  const index = await findIndex(workspace, space, candidate);
+  const reason = !['page', 'database', 'folder'].includes(source.type)
+    ? 'unsupported-parent'
+    : (findObstacle(source, target, candidate) ??
+      (index === null ? 'position-changed' : null));
+  const itemCount = await countTree(workspace, source.id);
+
   if (action === 'preview') {
-    return answer('ready', {
-      subtreeCount: await countTree(workspace, source.id),
-    });
+    if (reason) return { action, result: { status: 'blocked', reason } };
+    const [spaceName] = names([space]);
+    return {
+      action,
+      result: {
+        status: 'ready',
+        approval: APPROVAL,
+        itemCount,
+        fromSpace: spaceName!,
+        toSpace: spaceName!,
+        from: names(path.slice(0, -1)),
+        to: names(target),
+        isSameSpace: true,
+        invitedAbove: 0,
+        shares: { people: 0, groups: 0, invitations: 0 },
+        audience: { keep: noChange, remove: noChange },
+      },
+    };
   }
 
-  const result = await workspace.nodes.updateNode<NodeAttributes>(
+  if (reason)
+    refuse('Something changed since you reviewed this move. Review it again.');
+  const moved = await workspace.nodes.updateNode<NodeAttributes>(
     source.id,
     (attributes) =>
       ({ ...attributes, parentId: candidate.parentId }) as NodeAttributes,
     { moves: true }
   );
-  if (result !== 'success') {
-    throw new MutationError(
-      MutationErrorCode.PageUpdateFailed,
-      'This item could not be moved. Please try again.'
+  if (moved !== 'success')
+    refuse('This item could not be moved. Please try again.');
+  if (index) {
+    const placed = await workspace.nodes.updateNode<SpaceAttributes>(
+      space.id,
+      (attributes) => ({
+        ...attributes,
+        children: {
+          ...attributes.children,
+          [source.id]: {
+            ...attributes.children?.[source.id],
+            id: source.id,
+            index,
+          },
+        },
+      })
     );
+    if (placed !== 'success')
+      refuse('The item was moved, but its place there could not be saved.');
   }
-  return answer('applied');
+  return { action, result: { status: 'applied', itemCount } };
 };

@@ -2,6 +2,12 @@ import {
   generateFractionalIndex,
   generateId,
   IdType,
+  readCheckboxText,
+  readDateText,
+  readNumberText,
+  shownDateText,
+  writtenZoneOffset,
+  zonelessTime,
   type DatabaseViewAttributes,
   type FieldAttributes,
   type FieldValue,
@@ -9,8 +15,14 @@ import {
 } from '@colanode/core';
 
 import type { NotionRowProperty } from './notion-import-html';
+import {
+  hasRelatedRows,
+  readRollup,
+  type RollupNames,
+} from './notion-import-rollups';
 
 export type NotionImportRow = {
+  path?: string;
   values?: string[];
   properties?: Map<string, NotionRowProperty | null>;
 };
@@ -84,7 +96,9 @@ export type WithheldRelation = {
   value: string;
   /** The row it names, as the export wrote that name. */
   target: string;
-  reason: 'not-found' | 'other-database';
+  reason: 'not-found' | 'other-database' | 'not-checked';
+  /** Set when the cell is a rollup and not the relation itself. */
+  rollup?: true;
 };
 
 /**
@@ -131,7 +145,14 @@ export function readRelationTargets(raw: string) {
 }
 
 /** A column as Notion's own schema describes it. */
-export type NotionApiField = { type: string; options?: readonly string[] };
+export type NotionApiField = {
+  type: string;
+  options?: readonly string[];
+  /** The database here that a relation points at, where that is known. */
+  databaseId?: string;
+  /** Set on a formula: it reads the other columns by their type. */
+  expression?: string;
+};
 
 const plainTypes = ['url', 'email', 'phone'] as const;
 const isPlain = (type: ApiType): type is (typeof plainTypes)[number] =>
@@ -146,35 +167,22 @@ function readTypedValue(
   type: ApiType,
   raw: string,
   property?: NotionRowProperty | null,
-  zone?: ImportZone
+  zone?: ImportZone,
+  /** The options the column is known to have, for a cell without tags. */
+  known?: ReadonlySet<string>
 ): ImportedValue | null | undefined {
   if (isPlain(type)) return (raw || property?.text || '').trim() || null;
   // A relation is not a value to be read: it names rows, and they are found
   // where the column is built, from the file each name is followed by. Saying
   // the cell cannot be held is the safe answer, since it keeps the text.
   if (type === 'relation') return undefined;
-  return readValue(type, raw, property, zone);
+  return readValue(type, raw, property, zone, known);
 }
 
 const propertyType = (property: NotionRowProperty) =>
   Object.hasOwn(notionTypes, property.type)
     ? notionTypes[property.type as keyof typeof notionTypes]
     : 'unsupported';
-
-const englishMonths = [
-  'january',
-  'february',
-  'march',
-  'april',
-  'may',
-  'june',
-  'july',
-  'august',
-  'september',
-  'october',
-  'november',
-  'december',
-];
 
 /**
  * Where a cell's wall clock is to be read. Notion writes a time of day with
@@ -184,78 +192,11 @@ const englishMonths = [
  */
 export type ImportZone = string | undefined;
 
-/** How far a zone is from UTC at an instant, in milliseconds. */
-function zoneOffset(zone: string, at: number) {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: zone,
-    hourCycle: 'h23',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).formatToParts(new Date(at));
-  const part = (type: string) =>
-    Number(parts.find((entry) => entry.type === type)?.value);
-  return (
-    Date.UTC(
-      part('year'),
-      part('month') - 1,
-      part('day'),
-      part('hour'),
-      part('minute'),
-      part('second')
-    ) - at
-  );
-}
-
-/**
- * The instant a wall clock named, in a zone. The offset is asked for twice:
- * the first answer is the offset at the wrong instant, and the two differ
- * across a change of clock.
- */
-function instantInZone(wall: string, zone: string) {
-  const guess = Date.parse(wall + 'Z');
-  if (!Number.isFinite(guess)) return undefined;
-  const instant = guess - zoneOffset(zone, guess - zoneOffset(zone, guess));
-  return Number.isFinite(instant) ? new Date(instant).toISOString() : undefined;
-}
-
-/** A time of day with nothing after it to say which clock it is. */
-export const zonelessTime = (raw: string) =>
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(raw.trim());
-
-function readDate(raw: string, zone?: ImportZone) {
-  const named = raw.match(/^@?\s*([a-z]+)\s+(\d{1,2}),\s*(\d{4})$/i);
-  if (named) {
-    const month = named[1]!.toLowerCase();
-    const index = englishMonths.findIndex(
-      (name) => month === name || month === name.slice(0, 3)
-    );
-    if (index < 0) return undefined;
-    raw = `${named[3]}-${String(index + 1).padStart(2, '0')}-${named[2]!.padStart(2, '0')}`;
-  }
-  // Notion writes a time of day with no zone after it, as the wall clock the
-  // workspace showed: 2026-03-27T17:42. Refused, the whole column falls back
-  // to text; read as UTC, every such cell moves by the offset. It is read
-  // where the import runs, which is where the workspace it came from is.
-  if (
-    !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(
-      raw
-    )
-  )
-    return undefined;
-  const day = new Date(raw.slice(0, 10) + 'T00:00:00Z');
-  if (
-    !Number.isFinite(day.getTime()) ||
-    day.toISOString().slice(0, 10) !== raw.slice(0, 10)
-  )
-    return undefined;
-  if (zone && zonelessTime(raw)) return instantInZone(raw, zone);
-  const date = new Date(raw);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
-}
+/** The day of a cell, or nothing where it shows a time of day as well. */
+export const readShownDay = (raw: string): string | undefined => {
+  const day = shownDateText(raw.trim()) ?? raw.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : undefined;
+};
 
 // Notion exports a range as "January 1, 2026 → January 5, 2026".
 function readDateRange(
@@ -268,19 +209,19 @@ function readDateRange(
     .filter(Boolean);
   if (!texts.some((text) => text.includes('→'))) return null;
   // A date-only column cannot retain a timed range's instant or timezone.
-  if (texts.some((text) => /T\d{2}:\d{2}/i.test(text))) return undefined;
+  if (texts.some((text) => /\d:\d{2}/.test(text))) return undefined;
   const [first, ...rest] = texts.map((text) => {
     const [start, end, ...more] = text
       .split('→')
-      .map((part) => readDate(part.trim(), zone));
+      .map((part) => readDateText(part.trim(), zone));
     return start && end && more.length === 0 && start <= end
       ? { start, end }
       : undefined;
   });
   if (!first) return undefined;
   if (
-    (property?.date && readDate(property.date, zone) !== first.start) ||
-    (property?.dateEnd && readDate(property.dateEnd, zone) !== first.end)
+    (property?.date && readDateText(property.date, zone) !== first.start) ||
+    (property?.dateEnd && readDateText(property.dateEnd, zone) !== first.end)
   )
     return undefined;
   return rest.every((e) => e?.start === first.start && e.end === first.end)
@@ -288,11 +229,49 @@ function readDateRange(
     : undefined;
 }
 
+/**
+ * The days of a range that has a time in it, which a date column can show
+ * while the text with its times is kept beside it. The days are taken as they
+ * are written, so no clock moves them. A last day only where it is another
+ * day, since a column that is not a day long needs none.
+ */
+function timedRangeDays(
+  raw: string,
+  property?: NotionRowProperty | null
+): { start: string; end?: string } | undefined {
+  const texts = [raw, property?.text ?? '']
+    .map((text) => text.trim())
+    .filter((text) => text.includes('→') && /\d:\d{2}/.test(text));
+  const day = (text: string) =>
+    readDateText(shownDateText(text)?.slice(0, 10) ?? '');
+  const [first, ...rest] = texts.map((text) => {
+    const [from, to, ...more] = text.split('→').map((part) => part.trim());
+    const start = day(from!);
+    // The second half of a range within one day is only its time.
+    const end =
+      to && /^\d{1,2}:[0-5]\d(?:\s*[ap]m)?(?:\s*\([^)]*\))?$/i.test(to)
+        ? start
+        : day(to ?? '');
+    return start && end && !more.length && start <= end
+      ? { start, end }
+      : undefined;
+  });
+  if (
+    !first ||
+    rest.some((e) => e?.start !== first.start || e.end !== first.end) ||
+    (property?.date && property.date.slice(0, 10) !== first.start.slice(0, 10))
+  )
+    return undefined;
+  return first.end === first.start ? { start: first.start } : first;
+}
+
 function readValue(
   type: ImportedType,
   raw: string,
   property?: NotionRowProperty | null,
-  zone?: ImportZone
+  zone?: ImportZone,
+  /** The options the column is known to have, for a cell without tags. */
+  known?: ReadonlySet<string>
 ): ImportedValue | null | undefined {
   const value = (raw || property?.text || '').trim();
   if (type === 'text') return raw;
@@ -309,10 +288,19 @@ function readValue(
     const range = readDateRange(raw, property, zone);
     if (range !== null) return range?.start;
     const html = property?.date || property?.text;
-    if (!html) return value ? readDate(value, zone) : null;
-    const date = readDate(html, zone);
-    const csv = readDate(raw.trim(), zone);
-    return csv && csv !== date ? undefined : date;
+    if (!html) return value ? readDateText(value, zone) : null;
+    // Only one of the two may name the zone: the datetime of the HTML never
+    // does, whatever the text beside it says.
+    const csvOffset = writtenZoneOffset(raw);
+    const offset = csvOffset ?? writtenZoneOffset(property?.text);
+    if (csvOffset === null || offset === null) return undefined;
+    const date = readDateText(html, zone, offset);
+    const csv = readDateText(raw.trim(), zone, offset);
+    // A CSV shows a time to the minute, and the HTML may hold its seconds.
+    const same = shownDateText(raw.trim())?.includes('T')
+      ? csv?.slice(0, 16) === date?.slice(0, 16)
+      : csv === date;
+    return csv && !same ? undefined : date;
   }
   if (type === 'select' || type === 'multi_select') {
     const names = property?.tags.map(({ name }) => name) ?? [];
@@ -327,23 +315,21 @@ function readValue(
           : undefined;
     }
     if (!value) return null;
-    // A CSV separator is also a valid character in an option name.
-    if (type === 'multi_select')
-      return value.includes(',') ? undefined : [value];
+    // A CSV separator is also a valid character in an option name, so the
+    // cell is only split where that gives options the column has.
+    if (type === 'multi_select') {
+      if (!value.includes(',')) return [value];
+      const parts = value.split(',').map((part) => part.trim());
+      return known &&
+        parts.every((part) => known.has(part)) &&
+        ![...known].some((name) => name.includes(','))
+        ? parts
+        : undefined;
+    }
     return value;
   }
   if (!value) return null;
-  if (type === 'number') {
-    const number = Number(value);
-    return /^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value) &&
-      Number.isFinite(number) &&
-      (!Number.isInteger(number) || Number.isSafeInteger(number))
-      ? number
-      : undefined;
-  }
-  if (/^(true|yes)$/i.test(value)) return true;
-  if (/^(false|no)$/i.test(value)) return false;
-  return undefined;
+  return type === 'number' ? readNumberText(value) : readCheckboxText(value);
 }
 
 type PlannedColumn = {
@@ -355,6 +341,8 @@ type PlannedColumn = {
   isSourceText?: boolean;
   /** Holds the last day of the date ranges in this column. */
   isRangeEnd?: boolean;
+  /** Holds what Notion gave for a column that is calculated here now. */
+  isHidden?: boolean;
   /**
    * Holds the original text of the cells the column beside it could not
    * hold, and the type that column was read as.
@@ -365,12 +353,16 @@ type PlannedColumn = {
    * of it finds them.
    */
   relation?: { databaseId?: string; lookup: RelationLookup };
+  /** Set on a rollup: the names its cells are held to. */
+  rollup?: RollupNames;
   /**
    * The clock the cells of this column were read on. It rides here so the
    * values built later cannot be read on a different one from the values
    * the column's own type was decided by.
    */
   zone?: ImportZone;
+  /** The options a cell without tags may name, for the same reason. */
+  known?: ReadonlySet<string>;
 };
 
 /** What the import did with a column the exported rows could not type. */
@@ -405,7 +397,9 @@ export function planNotionFields(
    * point at. Nothing of it reaches the record, so this is the only place
    * those names are kept, and it is read where the import runs.
    */
-  onRelationWithheld?: (withheld: WithheldRelation) => void
+  onRelationWithheld?: (withheld: WithheldRelation) => void,
+  /** The names a rollup is held to. Left out, a rollup stays as exported. */
+  rollupNames?: RollupNames
 ) {
   let index: string | null = null;
   const fallbackColumns: string[] = [];
@@ -421,12 +415,29 @@ export function planNotionFields(
   // for the export, not for each column: it is the export that is short of
   // the answer, whatever any column is finally built as.
   if (!zone && onZonelessTime) {
-    const anyZoneless = rows.some((row) =>
-      [...(row.properties?.values() ?? [])].some(
-        (property) =>
-          (property?.date && zonelessTime(property.date)) ||
-          (property?.dateEnd && zonelessTime(property.dateEnd))
-      )
+    const isZoneless = (cell: string) => {
+      const shown = shownDateText(cell.trim());
+      return !!shown && zonelessTime(shown) && !writtenZoneOffset(cell);
+    };
+    const dateColumns = headings.flatMap((heading, column) => {
+      const name = heading.trim().normalize('NFC');
+      const type = apiFields?.[heading]?.type;
+      return /^(?:date|created_time|last_edited_time)$/.test(type ?? '') ||
+        rows.some(({ properties }) => {
+          const property = properties?.get(name);
+          return property && propertyType(property) === 'date';
+        })
+        ? [column]
+        : [];
+    });
+    const anyZoneless = rows.some(
+      (row) =>
+        [...(row.properties?.values() ?? [])].some(
+          (property) =>
+            (property?.date && zonelessTime(property.date)) ||
+            (property?.dateEnd && zonelessTime(property.dateEnd))
+        ) ||
+        dateColumns.some((column) => isZoneless(row.values?.[column] ?? ''))
     );
     if (anyZoneless) onZonelessTime();
   }
@@ -435,6 +446,49 @@ export function planNotionFields(
   const described = new Map<string, NotionApiField>();
   for (const [heading, field] of Object.entries(apiFields ?? {}))
     described.set(heading.trim().normalize('NFC'), field);
+  const hasFormula = [...described.values()].some(
+    ({ expression }) => expression !== undefined
+  );
+  const knownOptions = (name: string) =>
+    new Set([
+      ...(described.get(name)?.options ?? []),
+      ...rows.flatMap(
+        (row) => row.properties?.get(name)?.tags.map((tag) => tag.name) ?? []
+      ),
+    ]);
+  /**
+   * A date column here holds one day, so the last day of a range gets its
+   * own. False when that name is taken: the column then stays text, rather
+   * than dropping the last day.
+   */
+  const keepRangeEnds = (name: string, column: number, heading: string) => {
+    if (
+      !rows.some((row) => {
+        const raw = row.values?.[column] ?? '';
+        const property = row.properties?.get(name);
+        return (
+          readDateRange(raw, property, zone) ||
+          timedRangeDays(raw, property)?.end
+        );
+      })
+    )
+      return true;
+    const endName = heading + '(終了)';
+    if (headingsSeen.has(endName.trim().normalize('NFC'))) return false;
+    index = generateFractionalIndex(index, null);
+    rangeEnds.push({
+      column,
+      name,
+      isRangeEnd: true,
+      field: {
+        id: generateId(IdType.Field),
+        name: endName,
+        index,
+        type: 'date',
+      },
+    });
+    return true;
+  };
   /**
    * The column as Notion's schema has it, for a column the exported rows
    * could not type on their own. A cell the type cannot hold keeps its
@@ -456,10 +510,10 @@ export function planNotionFields(
       row,
       targets: readRelationTargets(row.values?.[column] ?? ''),
     }));
-    // A relation points at one database, so the first target that is found
-    // says which. Anything found elsewhere is left as text and reported.
-    let databaseId: string | undefined;
-    for (const { row, targets } of cells) {
+    // A relation points at one database. Where Notion did not say which, the
+    // first target that is found does. Anything found elsewhere is reported.
+    let databaseId = described.get(name)?.databaseId;
+    for (const { row, targets } of databaseId ? [] : cells) {
       for (const { href } of targets) {
         const found = href ? lookup(row, href) : undefined;
         if (found) {
@@ -519,19 +573,38 @@ export function planNotionFields(
     // Text is where the column already is, so the schema adds nothing. Two
     // columns of one name cannot be told apart by name here either.
     if (!type || type === 'text' || duplicateHeadings.has(name)) return;
+    const known = type === 'multi_select' ? knownOptions(name) : undefined;
     const cell = (row: NotionImportRow) =>
       readTypedValue(
         type,
         row.values?.[column] ?? '',
         row.properties?.get(name),
-        zone
+        zone,
+        known
       );
     const unreadableRows = rows.filter((row) => cell(row) === undefined).length;
+    // Not one cell reads as the type, as in a column of percentages. The typed
+    // column would stand empty with every value in the one kept beside it,
+    // which views do not show, so the column stays the text it is.
+    if (
+      unreadableRows &&
+      !rows.some(
+        (row) =>
+          (cell(row) ?? null) !== null ||
+          (type === 'date' &&
+            timedRangeDays(
+              row.values?.[column] ?? '',
+              row.properties?.get(name)
+            ))
+      )
+    )
+      return;
     const keptName = common.name + '(文字列変換)';
     // Without a free name for the kept text, the column stays text whole,
     // rather than losing the cells the narrower type cannot hold.
     if (unreadableRows && headingsSeen.has(keptName.trim().normalize('NFC')))
       return;
+    if (type === 'date' && !keepRangeEnds(name, column, common.name)) return;
     let planned: PlannedColumn;
     if (type === 'select' || type === 'multi_select') {
       const options = new Map<string, SelectOptionAttributes>();
@@ -567,6 +640,7 @@ export function planNotionFields(
         column,
         name,
         options,
+        known,
         field: {
           ...common,
           type,
@@ -582,6 +656,7 @@ export function planNotionFields(
         column,
         name,
         keepsTextFor: type,
+        known,
         field: {
           id: generateId(IdType.Field),
           name: keptName,
@@ -610,6 +685,7 @@ export function planNotionFields(
       })
     );
     const [candidate] = evidence;
+    const known = candidate === 'multi_select' ? knownOptions(name) : undefined;
     // A column no cell of Notion’s own was matched to says nothing about
     // itself, and nothing is at stake in typing it here: the enrichment
     // gives an empty column its type afterwards, where a live Notion can
@@ -618,9 +694,10 @@ export function planNotionFields(
     // stays the text the export wrote, and those names go into the records
     // of a database that may be read by people who cannot see what they
     // name. Whether a cell of Notion’s own was matched decides nothing
-    // about that.
+    // about that. Nor can a formula of this database wait for the types of
+    // the columns it reads.
     const askApi = () =>
-      candidate || described.get(name)?.type === 'relation'
+      candidate || hasFormula || described.get(name)?.type === 'relation'
         ? typedFromApi(name, column, common)
         : undefined;
     if (!candidate || candidate === 'text') {
@@ -644,7 +721,8 @@ export function planNotionFields(
             candidate,
             row.values?.[column] ?? '',
             row.properties?.get(name),
-            zone
+            zone,
+            known
           ) === undefined
       )
     ) {
@@ -653,35 +731,9 @@ export function planNotionFields(
       fallbackColumns.push(common.name);
       return { column, name, field: { ...common, type: 'text' } };
     }
-    if (
-      candidate === 'date' &&
-      rows.some((row) =>
-        readDateRange(
-          row.values?.[column] ?? '',
-          row.properties?.get(name),
-          zone
-        )
-      )
-    ) {
-      // A date column here holds one day, so the last day gets its own. Kept
-      // as text when that name is taken, rather than dropping the last day.
-      const endName = common.name + '(終了)';
-      if (headingsSeen.has(endName.trim().normalize('NFC'))) {
-        fallbackColumns.push(common.name);
-        return { column, name, field: { ...common, type: 'text' } };
-      }
-      index = generateFractionalIndex(index, null);
-      rangeEnds.push({
-        column,
-        name,
-        isRangeEnd: true,
-        field: {
-          id: generateId(IdType.Field),
-          name: endName,
-          index,
-          type: 'date',
-        },
-      });
+    if (candidate === 'date' && !keepRangeEnds(name, column, common.name)) {
+      fallbackColumns.push(common.name);
+      return { column, name, field: { ...common, type: 'text' } };
     }
     if (candidate !== 'select' && candidate !== 'multi_select')
       return { column, name, field: { ...common, type: candidate } };
@@ -700,7 +752,8 @@ export function planNotionFields(
         candidate,
         row.values?.[column] ?? '',
         row.properties?.get(name),
-        zone
+        zone,
+        known
       );
       for (const option of typeof value === 'string'
         ? [value]
@@ -722,6 +775,7 @@ export function planNotionFields(
       column,
       name,
       options,
+      known,
       field: {
         ...common,
         type: candidate,
@@ -737,6 +791,27 @@ export function planNotionFields(
       `${databaseName}: kept ${fallbackColumns.join(', ')} as text because the exported types or values were ambiguous or unsupported.`
     );
   }
+  if (rollupNames)
+    for (const planned of columns) {
+      const isRollup =
+        described.get(planned.name)?.type === 'rollup' ||
+        rows.some(
+          ({ properties }) => properties?.get(planned.name)?.type === 'rollup'
+        );
+      if (!isRollup || planned.field.type !== 'text') continue;
+      planned.rollup = rollupNames;
+      for (const row of rows) {
+        const value = rollupText(planned, row);
+        for (const withheld of readRollupCell(value, row, rollupNames).withheld)
+          onRelationWithheld?.({
+            row,
+            name: planned.field.name,
+            value,
+            ...withheld,
+            rollup: true,
+          });
+      }
+    }
   // After the others, so a column's place still follows its heading's.
   // Every column carries the clock its cells were read on, so that building
   // the values later cannot pick a different one.
@@ -744,6 +819,58 @@ export function planNotionFields(
     zone ? { ...planned, zone } : planned
   );
 }
+
+const NOTION_RESULTS = '(Notionの値)';
+
+/** Whether a column has the name of one that keeps results of Notion. */
+export const keepsNotionResults = (name: string) =>
+  name.replace(/ \(\d+\)$/, '').endsWith(NOTION_RESULTS);
+
+/**
+ * Puts a calculated column where the text of its results was. The text is kept
+ * at the end, for what Notion showed cannot be had again later.
+ */
+export function replaceWithCalculation(
+  columns: PlannedColumn[],
+  textFieldId: string,
+  field: FieldAttributes
+) {
+  const at = columns.findIndex((column) => column.field.id === textFieldId);
+  const text = columns[at];
+  if (!text) return;
+  const names = new Set(columns.map((column) => column.field.name));
+  const base = text.field.name + NOTION_RESULTS;
+  let name = base;
+  for (let count = 2; names.has(name); count++) name = `${base} (${count})`;
+  const last = columns
+    .map((column) => column.field.index)
+    .sort()
+    .at(-1)!;
+  columns[at] = { column: text.column, name: text.name, field };
+  columns.push({
+    ...text,
+    isHidden: true,
+    field: {
+      ...text.field,
+      name,
+      index: generateFractionalIndex(last, null),
+    },
+  });
+}
+
+const rollupText = ({ column, name }: PlannedColumn, row: NotionImportRow) =>
+  row.values?.[column] || row.properties?.get(name)?.text || '';
+
+const readRollupCell = (
+  value: string,
+  row: NotionImportRow,
+  names: RollupNames
+) =>
+  readRollup(
+    value,
+    names,
+    hasRelatedRows({ path: row.path ?? '', ...row }, readRelationTargets)
+  );
 
 export function buildNotionRecordFields(
   columns: readonly PlannedColumn[],
@@ -758,9 +885,19 @@ export function buildNotionRecordFields(
     isRangeEnd,
     keepsTextFor,
     relation,
+    rollup,
     zone,
+    known,
   } of columns) {
     const raw = row.values?.[column] ?? '';
+    if (rollup) {
+      const value = raw || row.properties?.get(name)?.text || '';
+      fields[field.id] = {
+        type: 'text',
+        value: readRollupCell(value, row, rollup).text,
+      };
+      continue;
+    }
     if (relation) {
       // A row this column was not made to point at is left out of the
       // record entirely, its name included. The record travels to everyone
@@ -776,14 +913,17 @@ export function buildNotionRecordFields(
       continue;
     }
     if (isRangeEnd) {
-      const range = readDateRange(raw, row.properties?.get(name), zone);
-      if (range) fields[field.id] = { type: 'string', value: range.end };
+      const property = row.properties?.get(name);
+      const end = (
+        readDateRange(raw, property, zone) ?? timedRangeDays(raw, property)
+      )?.end;
+      if (end) fields[field.id] = { type: 'string', value: end };
     } else if (keepsTextFor) {
       // Only the cells the typed column beside it could not hold. A cell it
       // did hold is already there, and would read as two columns of one
       // value here.
       const source = row.properties?.get(name);
-      if (readTypedValue(keepsTextFor, raw, source, zone) === undefined)
+      if (readTypedValue(keepsTextFor, raw, source, zone, known) === undefined)
         fields[field.id] = { type: 'text', value: raw || source?.text || '' };
     } else if (field.type === 'text') {
       const source = row.properties?.get(name);
@@ -802,7 +942,13 @@ export function buildNotionRecordFields(
       if (typeof value === 'string')
         fields[field.id] = { type: 'string', value };
     } else if (field.type === 'select' || field.type === 'multi_select') {
-      const value = readValue(field.type, raw, row.properties?.get(name), zone);
+      const value = readValue(
+        field.type,
+        raw,
+        row.properties?.get(name),
+        zone,
+        known
+      );
       if (typeof value === 'string')
         fields[field.id] = { type: 'string', value: options!.get(value)!.id };
       else if (Array.isArray(value))
@@ -815,7 +961,12 @@ export function buildNotionRecordFields(
       field.type === 'boolean' ||
       field.type === 'number'
     ) {
-      const value = readValue(field.type, raw, row.properties?.get(name), zone);
+      const property = row.properties?.get(name);
+      const value =
+        readValue(field.type, raw, property, zone) ??
+        (field.type === 'date'
+          ? timedRangeDays(raw, property)?.start
+          : undefined);
       if (typeof value === 'string')
         fields[field.id] = { type: 'string', value };
       if (typeof value === 'boolean')

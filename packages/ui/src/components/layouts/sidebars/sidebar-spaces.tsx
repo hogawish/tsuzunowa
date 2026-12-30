@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
 import { LocalSpaceNode } from '@colanode/client/types';
-import { extractNodeRole } from '@colanode/core';
+import { extractNodeRole, getIdType, IdType } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { BodySearchDialog } from '@colanode/ui/components/documents/body-search-dialog';
 import { SourceSearchDialog } from '@colanode/ui/components/documents/source-search-dialog';
@@ -21,10 +21,14 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@colanode/ui/components/ui/popover';
+import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
 import { useApp } from '@colanode/ui/contexts/app';
+import { useArchives } from '@colanode/ui/contexts/archives';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 import { useQuery } from '@colanode/ui/hooks/use-query';
+import { useArrivingRoots } from '@colanode/ui/hooks/use-roots-syncing';
+import { useServerConnection } from '@colanode/ui/hooks/use-server-connection';
 import {
   buildSpaceViewLink,
   matchesAdvancedSpaceFilter,
@@ -128,6 +132,8 @@ const WorkspaceSpaces = () => {
   const [viewName, setViewName] = useState('');
   const [viewSort, setViewSort] = useState<SpaceView['sort']>();
   const [showHidden, setShowHidden] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
+  const archives = useArchives();
   const [sort, setSort] = useMetadata<SpaceView['sort']>(
     workspace.userId,
     'space-sort'
@@ -251,6 +257,12 @@ const WorkspaceSpaces = () => {
     .filter((space) =>
       extractNodeRole(space, workspace.userId, workspace.groupRoles)
     );
+  const arriving = useArrivingRoots(workspace.userId);
+  const offline = useServerConnection() === 'disconnected';
+  const shownIds = new Set(spaces.map((space) => space.id));
+  const awaitsSpaces = [...arriving].some(
+    (id) => getIdType(id) === IdType.Space && !shownIds.has(id)
+  );
   const memberIds = new Set(
     spaces.flatMap((space) => Object.keys(space.collaborators))
   );
@@ -277,8 +289,10 @@ const WorkspaceSpaces = () => {
   const pinned = new Set(pins);
   const hiddenIds = new Set(hidden);
   const hiddenCount = spaces.filter((space) => hiddenIds.has(space.id)).length;
+  const archivedCount = spaces.filter((space) => archives.has(space.id)).length;
   const visibleSpaces = spaces.filter(
     (space) =>
+      (showArchived || !archives.has(space.id)) &&
       (showHidden || !hiddenIds.has(space.id)) &&
       normalizeSpaceName(space.name).includes(searchTerm) &&
       matchesSpaceFilter(members, memberMatch, (id) =>
@@ -309,7 +323,10 @@ const WorkspaceSpaces = () => {
           <>
             <BodySearchDialog />
             <SourceSearchDialog />
-            <SpaceCreateButton allowed={canCreateSpace} />
+            <SpaceCreateButton
+              allowed={canCreateSpace}
+              denied={canCreateSpaceByRole && spaceCreation.data === false}
+            />
           </>
         }
       />
@@ -446,6 +463,16 @@ const WorkspaceSpaces = () => {
                 Include my hidden Spaces ({hiddenCount})
               </label>
             )}
+            {archivedCount > 0 && (
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={showArchived}
+                  onChange={(event) => setShowArchived(event.target.checked)}
+                />
+                Include archived Spaces ({archivedCount})
+              </label>
+            )}
             <div className="space-y-2 border-t pt-3">
               <Input
                 aria-label="View name"
@@ -520,6 +547,7 @@ const WorkspaceSpaces = () => {
           <SpaceSidebarItem
             space={space}
             key={space.id}
+            arriving={!offline && arriving.has(space.id)}
             pinned={pinned.has(space.id)}
             onTogglePin={() => setPins(toggle(pins, space.id))}
             hidden={hiddenIds.has(space.id)}
@@ -527,6 +555,17 @@ const WorkspaceSpaces = () => {
             onOpenReference={() => recordSpaceVisit(workspace.userId, space.id)}
           />
         ))}
+        {awaitsSpaces && (
+          <SyncIndicator
+            kind={offline ? 'offline' : 'loading'}
+            message={
+              offline
+                ? 'Spaces will load once you are connected.'
+                : 'Loading Spaces…'
+            }
+            className="shrink px-2 py-1"
+          />
+        )}
         {!spaceListQuery.isLoading &&
           visibleSpaces.length === 0 &&
           (searchTerm || filterCount > 0) && (

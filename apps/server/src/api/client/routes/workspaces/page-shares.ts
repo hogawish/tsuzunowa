@@ -15,22 +15,30 @@ import {
   hideContactDetails,
   type Node,
   richTextContentSchema,
+  SITE_LIST_LIMIT,
   UserStatus,
   pageShareSubjectSchema,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { SelectNode } from '@colanode/server/data/schema';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
-import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
+import {
+  allowsWorkspaceInvitations,
+  directGuestUnavailable,
+} from '@colanode/server/lib/creation-policy';
 import { updateDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { transferToNotion } from '@colanode/server/lib/notion-transfer';
-import { readPageExport } from '@colanode/server/lib/page-export';
+import { getPageTree, readPageAccess } from '@colanode/server/lib/page-access';
+import {
+  canReadExportNode,
+  canReadExportTree,
+  readPageExport,
+} from '@colanode/server/lib/page-export';
 import { inviteToPage } from '@colanode/server/lib/page-invitations';
 import {
-  getFolderSharedPageGrants,
   readFolderScopePages,
   previewPageFolderScope,
   setPageFolderScope,
@@ -38,34 +46,31 @@ import {
 } from '@colanode/server/lib/page-share-folder-scope';
 import {
   getPageAncestors,
-  getSharedPageGrants,
   getSharedPageRole,
   isInSharedPageBody,
   isSharedFileBlock,
   mergeSharedPageBody,
-  resolveSharedPageRole,
   sharedPageBody,
 } from '@colanode/server/lib/page-shares';
-import { storage } from '@colanode/server/lib/storage';
+import { readResults } from '@colanode/server/lib/record-results';
+import { readAsPerson } from '@colanode/server/lib/static-site/access';
+import {
+  createSiteTicket,
+  createTicket,
+  readSiteProgress,
+} from '@colanode/server/lib/static-site/download';
+import {
+  deleteKeptSite,
+  listKeptSites,
+  openKeptSite,
+  readKeptSite,
+  startKeptSite,
+} from '@colanode/server/lib/static-site/kept';
+import { SiteRefusedError } from '@colanode/server/lib/static-site/run';
+import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
+import { includesSuspendedMember } from '@colanode/server/lib/suspended-members';
 
 const params = z.object({ workspaceId: z.string(), pageId: z.string() });
-
-const getPageTree = async (workspaceId: string, pageId: string) => {
-  if (!(await canReadChatNode(workspaceId, pageId))) return [];
-  const rows = await fetchNodeTree(pageId);
-  const page = rows.at(-1);
-  if (
-    page?.id !== pageId ||
-    page.workspace_id !== workspaceId ||
-    page.type !== 'page' ||
-    rows.some(
-      (row) => row.workspace_id !== workspaceId || row.root_id !== page.root_id
-    )
-  ) {
-    return [];
-  }
-  return rows.map(mapNode);
-};
 
 const getPageLocation = (
   tree: Node[],
@@ -111,7 +116,16 @@ const placeBlock = (id: string, block: Block) => {
   };
 };
 
-const readDatabase = async (db: SelectNode) => {
+const placeFile = (id: string, block: Block) => {
+  const { imageAlign, imageWidth } = block.attrs ?? {};
+  return {
+    ...placeBlock(id, block),
+    ...(typeof imageAlign === 'string' && { imageAlign }),
+    ...(typeof imageWidth === 'string' && { imageWidth }),
+  };
+};
+
+const readDatabase = async (db: SelectNode, userId: string) => {
   const children = await database
     .selectFrom('nodes')
     .selectAll()
@@ -170,7 +184,16 @@ const readDatabase = async (db: SelectNode) => {
         selectedFiles.push(file);
     }
   }
-  return { database: mapNode(db), nodes: [...nodes, ...selectedFiles] };
+  const node = mapNode(db);
+  const items = [...nodes, ...selectedFiles];
+  if (node.type !== 'database') return { database: node, nodes: items };
+  const { fields, results } = await readResults(
+    database,
+    node,
+    nodes.filter((child) => child.type === 'record'),
+    (id) => canReadExportNode(db.workspace_id, userId, id)
+  );
+  return { database: { ...node, fields }, nodes: items, rollups: results };
 };
 
 export const pageSharesRoutes: FastifyPluginCallbackZod = (
@@ -318,11 +341,9 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     const { id: workspaceId, user } = request.workspace;
     const tree = await getPageTree(workspaceId, pageId);
     const page = tree.at(-1);
-    const role = extractNodeRole(tree, user.id, user.groupRoles);
-    const directShares = await getSharedPageGrants(tree, user.id);
-    const folderShares = await getFolderSharedPageGrants(tree, user.id);
+    const { role, directShares, folderShares, shareRole } =
+      await readPageAccess(tree, user.id, user.groupRoles);
     const shares = [...directShares, ...folderShares];
-    const shareRole = resolveSharedPageRole(shares);
     const folderOnly = !role && !directShares.length && folderShares.length > 0;
     if (page?.type !== 'page' || (!role && !shareRole)) {
       return reply
@@ -433,7 +454,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     });
     const filePlacements = files.flatMap(({ id }) => {
       const block = content.data?.blocks[id];
-      return block ? [placeBlock(id, block)] : [];
+      return block ? [placeFile(id, block)] : [];
     });
     const linkedDatabasePlacements =
       !folderOnly && body && content.data
@@ -473,7 +494,10 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       content: body,
       revision: document?.revision ?? null,
       canEdit:
-        shareRole === 'editor' || Boolean(role && hasNodeRole(role, 'editor')),
+        !page.locked &&
+        (shareRole === 'editor' ||
+          Boolean(role && hasNodeRole(role, 'editor'))),
+      ...(page.locked && { locked: true }),
       pages,
       folderPaths,
       pagePlacements,
@@ -546,7 +570,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
               .executeTakeFirst();
             if (!upload?.uploaded_at)
               throw new Error('A body attachment is not ready.');
-            const { stream, contentType } = await storage.download(upload.path);
+            const { stream, contentType } = await readStoredFile(upload);
             const chunks: Buffer[] = [];
             let size = 0;
             try {
@@ -625,6 +649,154 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     }
   );
 
+  instance.post(
+    '/:pageId/static-site',
+    {
+      bodyLimit: SITE_LIST_LIMIT,
+      schema: {
+        params,
+        body: z.object({
+          everything: z.boolean().default(false),
+          maxFileSize: z.number().int().min(0).nullable().default(null),
+          /** Writes it on the server, to be downloaded later. */
+          keep: z.boolean().default(false),
+          /** The list of an earlier export, to get only what changed. */
+          previous: z.unknown().optional(),
+        }),
+      },
+    },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { id: workspaceId, user } = request.workspace;
+      const { pageId } = request.params;
+      // Refused here already, where the person can still be told why.
+      const rows = (await canReadChatNode(workspaceId, pageId))
+        ? await fetchNodeTree(pageId)
+        : [];
+      if (
+        rows.at(-1)?.id !== pageId ||
+        rows.some((row) => row.workspace_id !== workspaceId) ||
+        !(await canReadExportTree(rows.map(mapNode), user.id))
+      )
+        return reply.code(404).send({
+          code: ApiErrorCode.NotFound,
+          message: 'Export content is unavailable.',
+        });
+      const { keep, previous, ...options } = request.body;
+      const input = {
+        workspaceId,
+        userId: user.id,
+        rootId: pageId,
+        options,
+      };
+      if (!keep) return createSiteTicket(input);
+      try {
+        const reader = await readAsPerson(workspaceId, user.id);
+        return { id: await startKeptSite({ ...input, previous }, reader) };
+      } catch (error) {
+        if (!(error instanceof SiteRefusedError)) throw error;
+        return reply.code(error.reason === 'room' ? 507 : 409).send({
+          code: ApiErrorCode.BadRequest,
+          message: error.message,
+        });
+      }
+    }
+  );
+
+  instance.get(
+    '/:pageId/static-site',
+    { schema: { params } },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { id: workspaceId, user } = request.workspace;
+      return {
+        exports: await listKeptSites(
+          { workspaceId, userId: user.id },
+          request.params.pageId
+        ),
+      };
+    }
+  );
+
+  instance.post(
+    '/:pageId/static-site/:exportId/ticket',
+    { schema: { params: params.extend({ exportId: z.string().max(100) }) } },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { pageId, exportId } = request.params;
+      const owner = {
+        workspaceId: request.workspace.id,
+        userId: request.workspace.user.id,
+      };
+      const site = await readKeptSite(exportId, owner);
+      if (!site?.progress.archive)
+        return reply.code(404).send({
+          code: ApiErrorCode.NotFound,
+          message: 'This export is not here any more. Please export again.',
+        });
+      // The ticket is checked in full when it is used. Here the person can
+      // still be told that access has changed.
+      const opened = await openKeptSite(
+        exportId,
+        owner,
+        await readAsPerson(owner.workspaceId, owner.userId)
+      );
+      if (!opened || opened === 'changed')
+        return reply.code(403).send({
+          code: ApiErrorCode.NotFound,
+          message:
+            'You may not open everything in this export any more. Please export again.',
+        });
+      await opened.close();
+      return {
+        ticket: await createTicket({
+          ...owner,
+          id: exportId,
+          rootId: pageId,
+          options: { everything: false, maxFileSize: null },
+          isKept: true,
+        }),
+      };
+    }
+  );
+
+  instance.delete(
+    '/:pageId/static-site/:exportId',
+    { schema: { params: params.extend({ exportId: z.string().max(100) }) } },
+    async (request, reply) => {
+      const { id: workspaceId, user } = request.workspace;
+      const deleted = await deleteKeptSite(request.params.exportId, {
+        workspaceId,
+        userId: user.id,
+      });
+      return deleted
+        ? { success: true }
+        : reply.code(404).send({
+            code: ApiErrorCode.NotFound,
+            message: 'This export is not here any more.',
+          });
+    }
+  );
+
+  instance.get(
+    '/:pageId/static-site/:exportId',
+    { schema: { params: params.extend({ exportId: z.string().max(100) }) } },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const progress = await readSiteProgress(
+        request.params.exportId,
+        request.workspace.id,
+        request.workspace.user.id
+      );
+      if (!progress)
+        return reply.code(404).send({
+          code: ApiErrorCode.NotFound,
+          message: 'This export is not known any more.',
+        });
+      return progress;
+    }
+  );
+
   instance.get(
     '/:pageId/databases/:databaseId',
     { schema: { params: params.extend({ databaseId: z.string() }) } },
@@ -653,7 +825,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         .executeTakeFirst();
       if (!db || db.attributes.type !== 'database') return unavailable();
 
-      return readDatabase(db);
+      return readDatabase(db, user.id);
     }
   );
 
@@ -716,7 +888,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
 
       const initialViewId = block.attrs?.sourceViewId;
       return {
-        ...(await readDatabase(db)),
+        ...(await readDatabase(db, user.id)),
         ...(typeof initialViewId === 'string' && { initialViewId }),
       };
     }
@@ -853,35 +1025,50 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
             message: 'Choose an active workspace member.',
           });
         }
-        if (pageRole) {
-          const updated = await database
-            .updateTable('page_shares')
-            .set({ role: pageRole })
-            .where('page_id', '=', pageId)
-            .where('viewer_id', '=', viewer.id)
-            .returning('viewer_id')
-            .executeTakeFirst();
-          if (!updated) {
-            return reply.code(404).send({
-              code: ApiErrorCode.NotFound,
-              message: 'This direct page share no longer exists.',
-            });
+        const outcome = await database.transaction().execute(async (trx) => {
+          if (
+            pageRole !== 'viewer' &&
+            (await includesSuspendedMember(trx, [viewer.id]))
+          )
+            return 'unavailable' as const;
+          if (pageRole) {
+            const updated = await trx
+              .updateTable('page_shares')
+              .set({ role: pageRole })
+              .where('page_id', '=', pageId)
+              .where('viewer_id', '=', viewer.id)
+              .returning('viewer_id')
+              .executeTakeFirst();
+            return updated ? null : ('not-shared' as const);
           }
-        } else {
-          await database
+          await trx
             .insertInto('page_shares')
             .values({ page_id: pageId, viewer_id: viewer.id })
             .onConflict((conflict) =>
               conflict.columns(['page_id', 'viewer_id']).doNothing()
             )
             .execute();
+          return null;
+        });
+        if (outcome) {
+          return reply.code(404).send({
+            code: ApiErrorCode.NotFound,
+            message:
+              outcome === 'unavailable'
+                ? 'Choose an active workspace member.'
+                : 'This direct page share no longer exists.',
+          });
         }
       } else {
         await database
-          .deleteFrom('page_shares')
-          .where('page_id', '=', pageId)
-          .where('viewer_id', '=', viewerId)
-          .execute();
+          .transaction()
+          .execute((trx) =>
+            trx
+              .deleteFrom('page_shares')
+              .where('page_id', '=', pageId)
+              .where('viewer_id', '=', viewerId)
+              .execute()
+          );
       }
       eventBus.publish({ type: 'workspace.updated', workspaceId });
       return {};
@@ -922,6 +1109,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         body: z.object({
           email: z.string().trim().max(256).pipe(z.email()),
           role: z.enum(['viewer', 'editor']),
+          direct: z.boolean().optional(),
         }),
       },
     },
@@ -952,8 +1140,9 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       if (!result)
         return reply.code(403).send({
           code: ApiErrorCode.UserInviteNoAccess,
-          message:
-            'An active member is required. Workspace administrators can invite new guests.',
+          message: request.body.direct
+            ? directGuestUnavailable
+            : 'An active member is required. Workspace administrators can invite new guests.',
         });
       return result;
     }
@@ -978,10 +1167,14 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           message: 'Page sharing is unavailable.',
         });
       await database
-        .deleteFrom('page_invitations')
-        .where('page_id', '=', pageId)
-        .where('email', '=', request.body.email.toLowerCase())
-        .execute();
+        .transaction()
+        .execute((trx) =>
+          trx
+            .deleteFrom('page_invitations')
+            .where('page_id', '=', pageId)
+            .where('email', '=', request.body.email.toLowerCase())
+            .execute()
+        );
       return {};
     }
   );
@@ -1023,7 +1216,14 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           message:
             'Could not save this version. Copy your changes and reload the page.',
         });
-      return { revision: savedRevision };
+      // Written before the lock was known of, so it is kept. This screen does
+      // not hear of changes, and learns here that it has to stop.
+      const saved = await fetchNode(pageId);
+      return {
+        revision: savedRevision,
+        ...(saved?.attributes.type === 'page' &&
+          saved.attributes.locked && { locked: true }),
+      };
     }
   );
 

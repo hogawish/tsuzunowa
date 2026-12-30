@@ -4,6 +4,7 @@ import ms from 'ms';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { EventLoop } from '@colanode/client/lib/event-loop';
+import { SyncWaitError } from '@colanode/client/lib/sync-wait';
 import { WorkspaceAccount } from '@colanode/client/services/accounts/workspace-account';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
@@ -20,7 +21,7 @@ export type SynchronizerStatus = 'idle' | 'waiting' | 'processing' | 'blocked';
 
 const debug = createDebugger('desktop:synchronizer');
 const MAX_CONSECUTIVE_FAILURES = 5;
-const MAX_APPLY_BATCH = 16;
+const DEFAULT_APPLY_BATCH = 16;
 
 export class Synchronizer<TInput extends SynchronizerInput> {
   private id: string;
@@ -57,6 +58,10 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       this.cursorKey === this.requestedCursorKey()
     );
   }
+  /** The first read was begun before this start, and never came to its end. */
+  public continueFirstRead(): void {
+    if (!this.drained) this.initialRead = true;
+  }
   // Told when this stream starts or stops having something left to read.
   public onCaughtUpChange: ((caughtUp: boolean) => void) | undefined;
   // Given a whole batch before it is applied, so a processor that needs to
@@ -64,6 +69,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   public onBatch:
     | ((items: SynchronizerMap[TInput['type']]['data'][]) => Promise<void>)
     | undefined;
+  public applyBatchSize = DEFAULT_APPLY_BATCH;
   // Returns the number of consecutive items committed, or zero to use
   // the ordinary per-item processor.
   public onApplyBatch:
@@ -171,6 +177,13 @@ export class Synchronizer<TInput extends SynchronizerInput> {
         try {
           await this.onBatch(message.items.map((item) => item.data));
         } catch (error) {
+          if (error instanceof SyncWaitError) {
+            this.status = 'idle';
+            if (this.destroyed) return;
+            this.setCaughtUp(false);
+            this.retryAfter(error.delay);
+            return;
+          }
           // A readahead only saves requests. If it fails the items still
           // apply, each fetching what it needs on its own.
           debug(`Error preparing batch: ${error}`);
@@ -191,7 +204,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
           const batch = [item];
           for (const next of message.items.slice(
             index + 1,
-            index + MAX_APPLY_BATCH
+            index + this.applyBatchSize
           )) {
             try {
               if (
@@ -279,7 +292,11 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       return;
     }
 
-    const delay = 1000 * 2 ** (this.consecutiveFailures - 1);
+    this.retryAfter(1000 * 2 ** (this.consecutiveFailures - 1));
+  }
+
+  private retryAfter(delay: number): void {
+    this.clearRetryTimer();
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
       this.initConsumer();
@@ -347,7 +364,9 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       userId: this.workspace.userId,
       input: this.input,
       cursor: this.cursor.toString(),
-      ...(this.input.type === 'node.updates' && !this.drained
+      ...((this.input.type === 'node.updates' ||
+        this.input.type === 'node.archives') &&
+      !this.drained
         ? { notifyCaughtUp: true as const }
         : {}),
       chatEnabled: this.cursorKey === this.baseCursorKey,

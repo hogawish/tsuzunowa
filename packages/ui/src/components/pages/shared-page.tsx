@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 
 import type { SharedPage } from '@colanode/client/mutations';
-import type { RichTextContent } from '@colanode/core';
+import { type RichTextContent, shareRoleNames } from '@colanode/core';
 import {
   PageExport,
   PageExportProvider,
@@ -14,19 +14,26 @@ import { SharedPageEditor } from '@colanode/ui/components/pages/shared-page-edit
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useFollowBlockLink } from '@colanode/ui/hooks/use-follow-block-link';
+import { useReadingPosition } from '@colanode/ui/hooks/use-reading-position';
 
 export const SharedPageView = ({ pageId }: { pageId: string }) => {
   const followBlockLink = useFollowBlockLink();
   const { userId } = useWorkspace();
+  const viewportRef = useRef<HTMLDivElement>(null!);
+  const { scrollId } = useReadingPosition(viewportRef);
   return (
     <div
+      ref={viewportRef}
+      data-scroll-restoration-id={scrollId}
       className="h-full overflow-y-auto overscroll-contain"
       onClickCapture={followBlockLink}
     >
-      <SharedPageContent
-        key={JSON.stringify([userId, pageId])}
-        pageId={pageId}
-      />
+      <div>
+        <SharedPageContent
+          key={JSON.stringify([userId, pageId])}
+          pageId={pageId}
+        />
+      </div>
     </div>
   );
 };
@@ -95,7 +102,8 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
   const folderPages = page.pages.filter(
     (child) => page.folderPaths?.[child.id]?.length
   );
-  const save = async (content: RichTextContent) => {
+  /** Returns whether the page has been locked in the meantime. */
+  const save = async (content: RichTextContent): Promise<boolean> => {
     const result = await window.colanode.executeMutation({
       type: 'page.share',
       action: 'edit',
@@ -112,6 +120,7 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
       throw new Error('The server did not confirm the saved revision.');
     }
     revision.current = result.output.revision;
+    return !!result.output.locked;
   };
 
   return (
@@ -134,9 +143,11 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
                 </p>
               )}
               <p className="mb-1 text-sm text-muted-foreground">
-                {page.canEdit
-                  ? 'Shared page · Can edit'
-                  : 'Shared page · View only'}
+                {page.locked
+                  ? 'Shared page · Locked'
+                  : page.canEdit
+                    ? 'Shared page · Can edit'
+                    : 'Shared page · View only'}
               </p>
               <h1 className="page-title text-3xl font-semibold">{page.name}</h1>
               {!!page.groupSources?.length && (
@@ -145,7 +156,7 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
                   {page.groupSources
                     .map(
                       (source) =>
-                        `${source.name} (${source.role === 'editor' ? 'Can edit' : 'Can view'})`
+                        `${source.name} (${shareRoleNames[source.role]})`
                     )
                     .join(', ')}
                   . Other individual or inherited permissions may also apply.
@@ -216,6 +227,7 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
                       pageId={pageId}
                       content={content}
                       onSave={save}
+                      onLocked={() => setRefresh((value) => value + 1)}
                       onUnsupported={() => setUnsupported(true)}
                     />
                   )

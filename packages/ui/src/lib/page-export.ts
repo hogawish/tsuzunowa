@@ -1,6 +1,13 @@
+import { readContainerImage } from '@colanode/core';
+
 import { containerAttributes } from './container';
 import { loadAllDeferred } from './deferred-loads';
-import { applyExportedImageLayout, readImageLayout } from './image-layout';
+import {
+  applyExportedImageLayout,
+  imageLayoutStyle,
+  isMovedFile,
+  readImageLayout,
+} from './image-layout';
 
 // Export the current reader's page and its referenced images. No traversal
 // of child pages or requests for additional database records or private files.
@@ -54,11 +61,13 @@ const safeLink = (value: string) => {
     return null;
   }
 };
-const blobImageData = async (blob: Blob) => {
+const blobImageData = async (blob: Blob, mimeType = '') => {
   // Some storage download responses omit Content-Type, including cached blob
-  // URLs. Recognize actual image signatures rather than trusting a filename or
+  // URLs, and a browser types an image it kept by the name of the file.
+  // Recognize actual image signatures rather than trusting a filename or
   // treating an arbitrary untyped response as an image.
-  if (!blob.type || blob.type === 'application/octet-stream') {
+  const untyped = !blob.type || blob.type === 'application/octet-stream';
+  if (untyped || blob.type.startsWith('image/')) {
     const head = await new Promise<Uint8Array>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () =>
@@ -84,6 +93,8 @@ const blobImageData = async (blob: Blob) => {
     else if (text(4, 8) === 'ftyp' && ['avif', 'avis'].includes(text(8, 12)))
       type = 'image/avif';
     else if (text(0, 2) === 'BM') type = 'image/bmp';
+    // The server does not name every kind of picture. The page knows the rest.
+    else if (untyped && mimeType.startsWith('image/')) type = mimeType;
     if (type) blob = new Blob([blob], { type });
   }
   if (!blob.type.startsWith('image/'))
@@ -153,11 +164,36 @@ const waitForFiles = (source: HTMLElement) =>
     check();
   });
 
+// The images that every current browser draws. Others count as images too, such
+// as Photoshop files, but there is nothing to show of them.
+const drawnTypes = new Set([
+  'image/png',
+  'image/apng',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'image/svg+xml',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+]);
+
+const isDrawn = (node: HTMLElement) => {
+  const type = node.dataset.exportAttachmentMime?.split(';')[0]!.trim();
+  if (!type || drawnTypes.has(type.toLowerCase())) return true;
+  // This browser may draw more, or the file may be another type than it says.
+  return !!node.querySelector('img')?.naturalWidth;
+};
+
 export const buildPageExport = async (
   source: HTMLElement,
   title: string,
   options?: {
     resolveImage: (id: string) => Promise<Blob>;
+    /** The uploaded icon of a container, or null when there is none. */
+    resolveIcon?: (id: string) => Promise<Blob | null>;
     includeAttachments?: boolean;
   }
 ) => {
@@ -182,6 +218,12 @@ export const buildPageExport = async (
     }
   }
   const cache = new Map<string, Promise<string>>();
+  const icons = new Map<string, Promise<string | null>>();
+  // A page is worth more than an icon, so it goes on without one.
+  const readIcon = async (id: string) => {
+    const blob = await options?.resolveIcon?.(id).catch(() => null);
+    return blob ? blobImageData(blob).catch(() => null) : null;
+  };
   const clone = async (node: Node): Promise<Node | null> => {
     if (node.nodeType === Node.TEXT_NODE)
       return output.createTextNode(node.textContent ?? '');
@@ -221,13 +263,24 @@ export const buildPageExport = async (
       element.textContent = node.dataset.exportAttachmentName || 'Attachment';
       return element;
     }
+    if (imageId && !isDrawn(node)) {
+      // Like any other attachment, its name stands for it.
+      const note = output.createElement('p');
+      note.id = `block-${imageId}`;
+      note.textContent = node.dataset.exportImageName ?? 'Attachment';
+      return note;
+    }
     if (imageId) {
       const key = `file:${imageId}`;
       if (!cache.has(key)) {
         const resolve = () => {
           if (!options?.resolveImage)
             throw new Error('A page image could not be loaded for export.');
-          return options.resolveImage(imageId).then(blobImageData);
+          return options
+            .resolveImage(imageId)
+            .then((blob) =>
+              blobImageData(blob, node.dataset.exportAttachmentMime)
+            );
         };
         const existing = node.querySelector<HTMLImageElement>('img');
         const src = existing?.currentSrc || existing?.src;
@@ -276,7 +329,31 @@ export const buildPageExport = async (
         containerAttributes(node.dataset.icon, node.dataset.blockBackground)
       ))
         element.setAttribute(key, value);
+      // A file on its own cannot look the image up, so it holds the image.
+      const imageId = readContainerImage(node.dataset.iconImage);
+      if (imageId && !icons.has(imageId)) icons.set(imageId, readIcon(imageId));
+      const src = imageId && (await icons.get(imageId));
+      if (src) {
+        const image = output.createElement('img');
+        image.setAttribute('data-container-icon', '');
+        image.alt = '';
+        image.src = src;
+        element.appendChild(image);
+      }
     }
+    if (node.dataset.exportAttachmentId) {
+      const layout = readImageLayout({
+        imageAlign: node.dataset.exportImageAlign,
+      });
+      if (isMovedFile(layout))
+        Object.assign(element.style, imageLayoutStyle(layout), {
+          display: 'block',
+          width: 'fit-content',
+          maxWidth: '100%',
+        });
+    }
+    if (node.dataset.textAlign)
+      element.dataset.textAlign = node.dataset.textAlign;
     const id = node.dataset.id ?? node.dataset.documentBlock;
     if (id) element.id = `block-${id}`;
     if (element instanceof HTMLDetailsElement) element.open = true;
@@ -314,7 +391,7 @@ export const buildPageExport = async (
   style.textContent =
     'body{font-family:system-ui,sans-serif;color:#222;background:white;max-width:1100px;margin:32px auto;padding:0 24px;overflow-wrap:anywhere}*{box-sizing:border-box;print-color-adjust:exact;-webkit-print-color-adjust:exact}img,table{max-width:100%;height:auto}figure{margin:12px 0}figure img{display:block;max-width:100%;height:auto}pre{white-space:pre-wrap}a{color:#1859a9}details>summary{cursor:default}h1{font-size:2em}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px}@page{size:A4;margin:15mm}@media print{body{max-width:none;margin:0;padding:0}h1,h2,h3{break-after:avoid}img,tr,figure{break-inside:avoid}figure img{max-height:240mm;object-fit:contain}}';
   style.textContent +=
-    'blockquote[data-type="container"]{position:relative;margin:8px 0;border-radius:10px}blockquote[data-type="container"][data-icon]{padding-inline-start:2.8rem!important}blockquote[data-type="container"][data-icon]::before{content:attr(data-icon);position:absolute;inset-inline-start:.85rem}';
+    'blockquote[data-type="container"]{position:relative;margin:8px 0;border-radius:10px}blockquote[data-type="container"][data-icon]{padding-inline-start:2.8rem!important}blockquote[data-type="container"][data-icon]::before{content:attr(data-icon);position:absolute;inset-inline-start:.85rem}blockquote[data-type="container"]:has(>img[data-container-icon]){padding-inline-start:2.8rem!important}img[data-container-icon]{position:absolute;inset-inline-start:.85rem;width:1.25rem;height:1.25rem;object-fit:cover;border-radius:.25rem}';
   output.head.appendChild(style);
   const heading = output.createElement('h1');
   heading.textContent = title;

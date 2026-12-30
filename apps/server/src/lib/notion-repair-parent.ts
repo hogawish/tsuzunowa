@@ -2,7 +2,9 @@ import { sql } from 'kysely';
 
 import {
   extractNodeName,
+  extractNodeRole,
   getNodeModel,
+  type Node,
   type NotionRepairFollowupInput,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
@@ -18,6 +20,11 @@ import {
   type RepairContext,
   type RepairPreview,
 } from './notion-repair-context';
+
+/** Moving is for those who manage the Space, although others can edit it. */
+export const managesSpace = (user: RepairContext['user'], nodes: Node[]) =>
+  nodes[0]?.type === 'space' &&
+  extractNodeRole(nodes[0], user.id, user.groupRoles) === 'admin';
 
 export async function listMoveDestinations(
   workspaceId: string,
@@ -37,11 +44,11 @@ export async function listMoveDestinations(
       const source = await readRepairNode(ctx, nodeId);
       const target = await readRepairNode(ctx, parentId);
       if (
-        (source.node.type !== 'page' && source.node.type !== 'database') ||
+        !['page', 'database', 'folder'].includes(source.node.type) ||
         !['space', 'page', 'folder'].includes(target.node.type) ||
         !hasConsistentPath(source.tree) ||
         !hasConsistentPath(target.tree) ||
-        source.row.root_id !== target.row.root_id ||
+        ![source, target].every(({ nodes }) => managesSpace(user, nodes)) ||
         target.tree.some((node) => node.id === nodeId)
       )
         throw repairUnavailable();
@@ -64,7 +71,7 @@ export async function listMoveDestinations(
         .selectFrom('nodes')
         .select(['id', 'type', 'attributes'])
         .where('workspace_id', '=', workspaceId)
-        .where('root_id', '=', source.row.root_id)
+        .where('root_id', '=', target.row.root_id)
         .where('parent_id', '=', parentId)
         .where('type', 'in', ['page', 'folder'])
         .where('id', '!=', nodeId)
@@ -97,6 +104,7 @@ export async function previewParentRepair(
   const next = { ...source.node, parentId: target.node.id };
   const model = getNodeModel(source.node.type);
   if (
+    ![source, target].every(({ nodes }) => managesSpace(ctx.user, nodes)) ||
     !model.canUpdateAttributes({
       user: ctx.user,
       tree: source.nodes,
@@ -158,16 +166,7 @@ export async function previewParentRepair(
   if (!(await sameRepairAccess(ctx, source.nodes, [...target.nodes, next])))
     return blocked('inherited-access-changes');
 
-  const { rows } = await sql<{ id: string }>`
-    with recursive descendants(id) as (
-      select id from nodes where id = ${source.row.id} and workspace_id = ${ctx.user.workspaceId}
-      union
-      select child.id from nodes child join descendants d on child.parent_id = d.id
-      where child.workspace_id = ${ctx.user.workspaceId}
-    )
-    select id from descendants order by id
-  `.execute(ctx.trx);
-  const ids = rows.map((row) => row.id);
+  const ids = await readSubtree(ctx, source.row.id);
   if (ids.includes(target.row.id)) return blocked('cycle');
 
   const query = ctx.trx
@@ -207,30 +206,50 @@ export async function previewParentRepair(
         ...sourceAttributes,
         parentId: target.row.id,
       });
-      // Rebuild paths for the entire subtree in the same transaction as
-      // the collaborative move.
-      await ctx.trx
-        .deleteFrom('node_paths')
-        .where('workspace_id', '=', ctx.user.workspaceId)
-        .where('descendant_id', '=', sql<string>`any(${ids}::varchar[])`)
-        .execute();
-      const inserted = await sql`
-        with recursive ancestry(ancestor_id,descendant_id,parent_id,level,visited) as (
-          select id, id, parent_id, 0, array[id]::varchar[]
-          from nodes where id = any(${ids}::varchar[]) and workspace_id = ${ctx.user.workspaceId}
-          union all
-          select parent.id, a.descendant_id, parent.parent_id, a.level+1, a.visited || parent.id
-          from ancestry a join nodes parent on parent.id = a.parent_id
-          where parent.workspace_id = ${ctx.user.workspaceId} and not parent.id = any(a.visited)
-        )
-        insert into node_paths(ancestor_id,descendant_id,workspace_id,level)
-        select ancestor_id,descendant_id,${ctx.user.workspaceId},level from ancestry
-      `.execute(ctx.trx);
-      if (Number(inserted.numAffectedRows ?? 0) < ids.length)
-        throw repairConflict('Could not rebuild the moved items’ ancestry.');
+      await rebuildPaths(ctx, ids);
       return [event];
     },
   };
+}
+
+/** The item and everything below it. */
+export async function readSubtree(ctx: RepairContext, id: string) {
+  const { rows } = await sql<{ id: string }>`
+    with recursive descendants(id) as (
+      select id from nodes where id = ${id} and workspace_id = ${ctx.user.workspaceId}
+      union
+      select child.id from nodes child join descendants d on child.parent_id = d.id
+      where child.workspace_id = ${ctx.user.workspaceId}
+    )
+    select id from descendants order by id
+  `.execute(ctx.trx);
+  return rows.map((row) => row.id);
+}
+
+/**
+ * Rebuilds the paths of an entire subtree, in the same transaction as the
+ * collaborative move.
+ */
+export async function rebuildPaths(ctx: RepairContext, ids: string[]) {
+  await ctx.trx
+    .deleteFrom('node_paths')
+    .where('workspace_id', '=', ctx.user.workspaceId)
+    .where('descendant_id', '=', sql<string>`any(${ids}::varchar[])`)
+    .execute();
+  const inserted = await sql`
+    with recursive ancestry(ancestor_id,descendant_id,parent_id,level,visited) as (
+      select id, id, parent_id, 0, array[id]::varchar[]
+      from nodes where id = any(${ids}::varchar[]) and workspace_id = ${ctx.user.workspaceId}
+      union all
+      select parent.id, a.descendant_id, parent.parent_id, a.level+1, a.visited || parent.id
+      from ancestry a join nodes parent on parent.id = a.parent_id
+      where parent.workspace_id = ${ctx.user.workspaceId} and not parent.id = any(a.visited)
+    )
+    insert into node_paths(ancestor_id,descendant_id,workspace_id,level)
+    select ancestor_id,descendant_id,${ctx.user.workspaceId},level from ancestry
+  `.execute(ctx.trx);
+  if (Number(inserted.numAffectedRows ?? 0) < ids.length)
+    throw repairConflict('Could not rebuild the moved items’ ancestry.');
 }
 
 async function lockHierarchy(ctx: RepairContext, id: string) {
@@ -250,7 +269,7 @@ async function lockHierarchy(ctx: RepairContext, id: string) {
   // fence includes children committed while it was waiting.
 }
 
-function hasConsistentPath(
+export function hasConsistentPath(
   tree: Array<{ id: string; parent_id: string | null; root_id: string }>
 ) {
   return (

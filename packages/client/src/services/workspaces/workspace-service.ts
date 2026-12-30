@@ -1,28 +1,32 @@
 // Modified in the Tsuzunowa fork.
-import { Kysely, Migration, Migrator, sql } from 'kysely';
+import { Kysely, sql } from 'kysely';
 import ms from 'ms';
 
 import {
+  migrateWorkspaceDatabase,
   WorkspaceDatabaseSchema,
-  workspaceDatabaseMigrations,
 } from '@colanode/client/databases/workspace';
 import { cachedNodeOutsideChat } from '@colanode/client/lib/chat-policy';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMetadata } from '@colanode/client/lib/mappers';
 import { WorkspaceAccount } from '@colanode/client/services/accounts/workspace-account';
 import { PathService } from '@colanode/client/services/path-service';
+import { ArchiveService } from '@colanode/client/services/workspaces/archive-service';
 import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
 import { CollaborationService } from '@colanode/client/services/workspaces/collaboration-service';
 import { DatabaseAheadService } from '@colanode/client/services/workspaces/database-ahead-service';
 import { DocumentService } from '@colanode/client/services/workspaces/document-service';
+import { FileAheadService } from '@colanode/client/services/workspaces/file-ahead-service';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
 import { MutationService } from '@colanode/client/services/workspaces/mutation-service';
+import { NodeAheadService } from '@colanode/client/services/workspaces/node-ahead-service';
 import { NodeCountersService } from '@colanode/client/services/workspaces/node-counters-service';
 import { NodeDuplicateService } from '@colanode/client/services/workspaces/node-duplicate-service';
 import { NodeInteractionService } from '@colanode/client/services/workspaces/node-interaction-service';
 import { NodeReactionService } from '@colanode/client/services/workspaces/node-reaction-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import { RadarService } from '@colanode/client/services/workspaces/radar-service';
+import { RootAheadService } from '@colanode/client/services/workspaces/root-ahead-service';
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import { UserService } from '@colanode/client/services/workspaces/user-service';
 import { Workspace } from '@colanode/client/types/workspaces';
@@ -79,6 +83,10 @@ export class WorkspaceService {
   public readonly collaborations: CollaborationService;
   public readonly synchronizer: SyncService;
   public readonly databaseAhead: DatabaseAheadService;
+  public readonly nodeAhead: NodeAheadService;
+  public readonly rootAhead: RootAheadService;
+  public readonly fileAhead: FileAheadService;
+  public readonly archives: ArchiveService;
   public readonly radar: RadarService;
   public readonly nodeCounters: NodeCountersService;
   public readonly readOnDemand: boolean;
@@ -106,7 +114,10 @@ export class WorkspaceService {
       path: this.paths.database,
       readonly: false,
     });
-    this.browseCache = new BrowseCache(this.database);
+    this.browseCache = new BrowseCache(
+      this.database,
+      async () => (await account.app.storage.getLimits(this)).text
+    );
 
     this.nodes = parts?.nodes(this) ?? new NodeService(this);
     this.nodeDuplicates = new NodeDuplicateService(this);
@@ -119,6 +130,10 @@ export class WorkspaceService {
     this.collaborations = new CollaborationService(this);
     this.synchronizer = new SyncService(this);
     this.databaseAhead = new DatabaseAheadService(this);
+    this.nodeAhead = new NodeAheadService(this);
+    this.rootAhead = new RootAheadService(this);
+    this.fileAhead = new FileAheadService(this);
+    this.archives = new ArchiveService(this);
     this.radar = new RadarService(this);
     this.nodeCounters = new NodeCountersService(this);
 
@@ -225,6 +240,9 @@ export class WorkspaceService {
       return;
     }
     await this.collaborations.init();
+    // Before changes arrive: a space that is shared again has to stay.
+    await this.collaborations.finishRevocations();
+    await this.archives.init();
     await this.synchronizer.init();
     await this.radar.init();
     await this.files.init();
@@ -250,17 +268,7 @@ export class WorkspaceService {
       `Migrating workspace database for workspace ${this.workspace.workspaceId}`
     );
 
-    const migrator = new Migrator({
-      db: this.database,
-      provider: {
-        getMigrations(): Promise<Record<string, Migration>> {
-          return Promise.resolve(workspaceDatabaseMigrations);
-        },
-      },
-    });
-
-    const { error } = await migrator.migrateToLatest();
-    if (error) throw error;
+    await migrateWorkspaceDatabase(this.database);
   }
 
   /**

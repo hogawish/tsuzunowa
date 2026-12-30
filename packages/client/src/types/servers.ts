@@ -1,4 +1,9 @@
-import { ServerAppearance, ServerIntegrationsConfig } from '@colanode/core';
+import {
+  ServerAppearance,
+  ServerBrowserStorage,
+  ServerIntegrationsConfig,
+  ServerNotice,
+} from '@colanode/core';
 
 export type ServerAccountAttributes = {
   google: {
@@ -9,17 +14,24 @@ export type ServerAccountAttributes = {
 
 export type ServerAttributes = {
   appearance?: ServerAppearance;
+  browserStorage?: ServerBrowserStorage;
+  notice?: ServerNotice;
   pathPrefix?: string | null;
   insecure?: boolean;
   account?: ServerAccountAttributes;
   sha?: string | null;
   integrations?: ServerIntegrationsConfig;
+  /** Nobody can sign in until the first operator has registered. */
+  awaitingSetup?: boolean;
   bodySearch?: boolean;
   workspaceBrowse?: boolean;
   scopedDocumentSync?: boolean;
   chatEnabled?: boolean;
   /** The server can hand back a node's merged state on request. */
   nodeStates?: boolean;
+  /** A first sync can leave out files, and hand them over on request. */
+  filesOnOpen?: boolean;
+  archives?: boolean;
 };
 
 export type ServerState = {
@@ -27,6 +39,8 @@ export type ServerState = {
   lastCheckedAt: Date;
   lastCheckedSuccessfullyAt: Date | null;
   count: number;
+  /** The server is not used from here. `address` is what it sees. */
+  refused?: { address: string | null } | null;
 };
 
 export type Server = {

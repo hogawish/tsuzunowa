@@ -37,7 +37,7 @@ interface NodeTable {
   id: ColumnType<string, string, never>;
   type: ColumnType<NodeType, never, never>;
   parent_id: ColumnType<string | null, never, never>;
-  root_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, string>;
   attributes: ColumnType<string, string, string>;
   local_revision: ColumnType<string, string, string>;
   server_revision: ColumnType<string, string, string>;
@@ -75,7 +75,7 @@ export type UpdateNodeUpdate = Updateable<NodeUpdateTable>;
 interface NodeInteractionTable {
   node_id: ColumnType<string, string, never>;
   collaborator_id: ColumnType<string, string, never>;
-  root_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, string>;
   revision: ColumnType<string, string, string>;
   first_seen_at: ColumnType<string | null, string | null, string | null>;
   last_seen_at: ColumnType<string | null, string | null, string | null>;
@@ -125,16 +125,6 @@ export type SelectNodeCounter = Selectable<NodeCounterTable>;
 export type CreateNodeCounter = Insertable<NodeCounterTable>;
 export type UpdateNodeCounter = Updateable<NodeCounterTable>;
 
-interface NodeTextTable {
-  id: ColumnType<string, string, never>;
-  name: ColumnType<string | null, string | null, string | null>;
-  attributes: ColumnType<string | null, string | null, string | null>;
-}
-
-export type SelectNodeText = Selectable<NodeTextTable>;
-export type CreateNodeText = Insertable<NodeTextTable>;
-export type UpdateNodeText = Updateable<NodeTextTable>;
-
 interface CollaborationTable {
   group_role: ColumnType<
     'viewer' | 'editor' | null,
@@ -158,6 +148,18 @@ interface RecordActivityTable {
   revision: string;
   updated_at: string;
   updated_by: string;
+}
+
+interface RecordResultTable {
+  record_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, string>;
+  data: ColumnType<string, string, string>;
+}
+
+interface ResultProgressTable {
+  root_id: ColumnType<string, string, never>;
+  node_revision: ColumnType<string, string, string>;
+  tombstone_revision: ColumnType<string, string, string>;
 }
 
 interface DocumentTable {
@@ -202,15 +204,6 @@ export type SelectDocumentUpdate = Selectable<DocumentUpdateTable>;
 export type CreateDocumentUpdate = Insertable<DocumentUpdateTable>;
 export type UpdateDocumentUpdate = Updateable<DocumentUpdateTable>;
 
-interface DocumentTextTable {
-  id: ColumnType<string, string, never>;
-  text: ColumnType<string | null, string | null, string | null>;
-}
-
-export type SelectDocumentText = Selectable<DocumentTextTable>;
-export type CreateDocumentText = Insertable<DocumentTextTable>;
-export type UpdateDocumentText = Updateable<DocumentTextTable>;
-
 interface MutationTable {
   id: ColumnType<string, string, never>;
   type: ColumnType<MutationType, MutationType, never>;
@@ -225,7 +218,7 @@ export type UpdateMutation = Updateable<MutationTable>;
 
 interface TombstoneTable {
   id: ColumnType<string, string, never>;
-  data: ColumnType<string, string, never>;
+  data: ColumnType<string, string, string>;
   deleted_at: ColumnType<string, string, never>;
 }
 
@@ -332,12 +325,12 @@ export interface WorkspaceDatabaseSchema {
   node_reactions: NodeReactionTable;
   node_references: NodeReferenceTable;
   node_counters: NodeCounterTable;
-  node_texts: NodeTextTable;
   documents: DocumentTable;
   record_activity: RecordActivityTable;
+  record_results: RecordResultTable;
+  result_progress: ResultProgressTable;
   document_states: DocumentStateTable;
   document_updates: DocumentUpdateTable;
-  document_texts: DocumentTextTable;
   collaborations: CollaborationTable;
   local_files: LocalFileTable;
   uploads: UploadTable;

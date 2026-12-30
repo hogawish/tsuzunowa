@@ -1,47 +1,76 @@
+import { eq, useLiveQuery } from '@tanstack/react-db';
 import { Outlet } from '@tanstack/react-router';
 import { useState } from 'react';
+import { toast } from 'sonner';
 
 import { Server } from '@colanode/client/types';
+import { collections } from '@colanode/ui/collections';
 import { AuthCancel } from '@colanode/ui/components/auth/auth-cancel';
+import { AuthFrame } from '@colanode/ui/components/auth/auth-frame';
 import { AuthServer } from '@colanode/ui/components/auth/auth-server';
-import {
-  TsuzunowaLogo,
-  TsuzunowaWordmark,
-} from '@colanode/ui/components/ui/logo';
+import { ServerAwaitingSetup } from '@colanode/ui/components/servers/server-awaiting-setup';
+import { ServerNotice } from '@colanode/ui/components/servers/server-notice';
+import { ServerRefusal } from '@colanode/ui/components/servers/server-refusal';
 import { AuthContext } from '@colanode/ui/contexts/auth';
+import { useMutation } from '@colanode/ui/hooks/use-mutation';
+
+const AuthOutlet = ({
+  server,
+  onLeave,
+}: {
+  server: Server;
+  onLeave: () => void;
+}) => {
+  const { mutate, isPending } = useMutation();
+  // The chosen server is a copy from before its settings were read again.
+  const awaitingSetup = useLiveQuery(
+    (q) =>
+      q
+        .from({ servers: collections.servers })
+        .where(({ servers }) => eq(servers.domain, server.domain))
+        .select(({ servers }) => ({
+          awaitingSetup: servers.attributes.awaitingSetup,
+        }))
+        .findOne(),
+    [server.domain]
+  ).data?.awaitingSetup;
+
+  if (awaitingSetup)
+    return (
+      <ServerAwaitingSetup
+        isChecking={isPending}
+        onCheck={() =>
+          mutate({
+            input: { type: 'server.sync', domain: server.domain },
+            onError: (error) => toast.error(error.message),
+          })
+        }
+        onLeave={onLeave}
+      />
+    );
+
+  return (
+    <AuthContext.Provider value={{ server }}>
+      <Outlet />
+    </AuthContext.Provider>
+  );
+};
 
 export const AuthLayout = () => {
   const [server, setServer] = useState<Server | null>(null);
 
   return (
-    <div className="relative flex min-h-screen w-full items-center justify-center">
+    <div className="relative flex min-h-screen w-full flex-col">
       <AuthCancel />
-      <div className="w-full flex lg:flex-row flex-col items-center justify-center lg:gap-40 gap-20">
-        <div className="flex flex-col items-center justify-center bg-background px-6 py-12">
-          <div className="flex flex-row items-center gap-3 lg:gap-4">
-            <TsuzunowaLogo className="size-[90px] shrink-0 lg:size-[112px]" />
-            <div>
-              <h1 className="text-[42px] leading-none text-[#063B67] dark:text-[#FBF7F1] lg:text-[52px]">
-                <span className="sr-only">Tsuzunowa</span>
-                <TsuzunowaWordmark aria-hidden="true" />
-              </h1>
-              <p className="mt-3 text-lg text-muted-foreground">
-                One original. <br /> Many ways to work together.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="w-96 max-w-xl flex flex-col items-center justify-center bg-background">
-          {server ? (
-            <AuthContext.Provider value={{ server }}>
-              <Outlet />
-            </AuthContext.Provider>
-          ) : (
-            <AuthServer onSelect={setServer} />
-          )}
-        </div>
-      </div>
+      <AuthFrame>
+        {server ? (
+          <AuthOutlet server={server} onLeave={() => setServer(null)} />
+        ) : (
+          <AuthServer onSelect={setServer} />
+        )}
+      </AuthFrame>
+      <ServerRefusal domain={server?.domain} sticky />
+      <ServerNotice domain={server?.domain} sticky />
     </div>
   );
 };

@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 
 import type { LocalDatabaseViewNode } from '@colanode/client/types';
 import type { DateFieldAttributes } from '@colanode/core';
@@ -16,7 +16,8 @@ import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
-import { getToday, toDate } from '@colanode/ui/lib/timeline';
+import { getShownDateFilter } from '@colanode/ui/lib/databases';
+import { getToday, toDate, type TimelineDay } from '@colanode/ui/lib/timeline';
 
 export const TimelineView = ({
   viewNode,
@@ -39,6 +40,21 @@ export const TimelineView = ({
     ({ id }) => id === timeline.endFieldId && id !== startField?.id
   );
 
+  const shownDays = useRef<{ first: TimelineDay; last: TimelineDay }>(null);
+  const getNewRecordFilters = () => {
+    if (!startField) return [];
+    const today = getToday();
+    const { first, last } = shownDays.current ?? { first: today, last: today };
+    return [
+      getShownDateFilter(
+        startField.id,
+        toDate(today),
+        toDate(first),
+        toDate(last)
+      ),
+    ];
+  };
+
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-x-2 border-b">
@@ -48,7 +64,7 @@ export const TimelineView = ({
           <TimelineViewSettings timeline={timeline} dateFields={dateFields} />
           <ViewSortButton />
           <ViewFilterButton />
-          <ViewNewRecordButton />
+          <ViewNewRecordButton getFilters={getNewRecordFilters} />
         </div>
       </div>
       <ViewSearchBar />
@@ -57,6 +73,7 @@ export const TimelineView = ({
           startField={startField}
           endField={endField}
           initialScale={timeline.scale ?? 'week'}
+          shownDays={shownDays}
           actions={
             <>
               {/* Always in sight: these records are in the view and have no
@@ -67,17 +84,7 @@ export const TimelineView = ({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={() =>
-                    view.createRecord([
-                      {
-                        id: 'timeline-today',
-                        type: 'field',
-                        fieldId: startField.id,
-                        operator: 'is_equal_to',
-                        value: toDate(getToday()).toISOString(),
-                      },
-                    ])
-                  }
+                  onClick={() => view.createRecord(getNewRecordFilters())}
                 >
                   <Plus className="size-4" /> Add record
                 </Button>

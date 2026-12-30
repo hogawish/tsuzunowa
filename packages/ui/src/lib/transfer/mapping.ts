@@ -3,6 +3,7 @@ import {
   EditorNodeTypes,
   generateId,
   IdType,
+  readContainerImage,
   SpecialId,
   type Block,
   type BlockLeaf,
@@ -308,6 +309,15 @@ const linkedDatabaseId = (block: Pick<TransferBlock, 'attrs'>) =>
   typeof block.attrs?.sourceDatabaseId === 'string' &&
   block.attrs.sourceDatabaseId
     ? block.attrs.sourceDatabaseId
+    : null;
+
+/** The uploaded image a container shows as its icon. */
+export const readBlockIcon = ({
+  type,
+  attrs,
+}: Pick<TransferBlock, 'type' | 'attrs'>) =>
+  type === EditorNodeTypes.Blockquote && attrs?.container === true
+    ? readContainerImage(attrs.icon)
     : null;
 
 /** Everything a body refers to by id, apart from its own attachments. */

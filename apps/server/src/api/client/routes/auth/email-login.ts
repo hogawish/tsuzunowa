@@ -9,12 +9,17 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import {
+  accountSuspendedError,
   buildLoginSuccessOutput,
   buildLoginVerifyOutput,
+  generatePasswordHash,
   verifyPassword,
 } from '@colanode/server/lib/accounts';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
-import { isAuthEmailRateLimited } from '@colanode/server/lib/rate-limits';
+import {
+  isLoginRateLimited,
+  rememberLoginIp,
+} from '@colanode/server/lib/rate-limits';
 
 export const emailLoginRoute: FastifyPluginCallbackZod = (
   instance,
@@ -37,7 +42,10 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
       const input = request.body;
       const email = input.email.toLowerCase();
 
-      const isEmailRateLimited = await isAuthEmailRateLimited(email);
+      const isEmailRateLimited = await isLoginRateLimited(
+        email,
+        request.client.ip
+      );
       if (isEmailRateLimited) {
         return reply.code(429).send({
           code: ApiErrorCode.TooManyRequests,
@@ -60,11 +68,16 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
 
       const mode = await readAccountVerificationMode();
       if (
-        account.status === AccountStatus.Unverified ||
-        (mode === 'manual' && account.status !== AccountStatus.Active)
+        account.status !== AccountStatus.Suspended &&
+        (account.status === AccountStatus.Unverified ||
+          (mode === 'manual' && account.status !== AccountStatus.Active))
       ) {
         if (mode === 'email') {
-          const output = await buildLoginVerifyOutput(account);
+          // Whoever receives the code confirms the password entered here, not
+          // one entered earlier by somebody else.
+          const output = await buildLoginVerifyOutput(account, {
+            password: await generatePasswordHash(input.password),
+          });
           return output;
         }
 
@@ -87,6 +100,10 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
         });
       }
 
+      if (account.status === AccountStatus.Suspended) {
+        return reply.code(400).send(accountSuspendedError);
+      }
+
       const output = await buildLoginSuccessOutput(
         account,
         request.client,
@@ -98,6 +115,7 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
           message: 'Invalid email or password.',
         });
       }
+      await rememberLoginIp(email, request.client.ip);
       return output;
     },
   });

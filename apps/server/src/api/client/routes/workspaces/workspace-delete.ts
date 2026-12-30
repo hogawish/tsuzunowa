@@ -41,10 +41,14 @@ export const workspaceDeleteRoute: FastifyPluginCallbackZod = (
       }
 
       const workspace = await database
-        .deleteFrom('workspaces')
-        .returningAll()
-        .where('id', '=', workspaceId)
-        .executeTakeFirst();
+        .transaction()
+        .execute((trx) =>
+          trx
+            .deleteFrom('workspaces')
+            .returningAll()
+            .where('id', '=', workspaceId)
+            .executeTakeFirst()
+        );
 
       await jobService.addJob(
         {

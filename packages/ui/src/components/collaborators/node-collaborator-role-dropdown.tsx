@@ -1,6 +1,6 @@
 import { Check, ChevronDown } from 'lucide-react';
 
-import { NodeRole } from '@colanode/core';
+import { getItemRoleName, type NodeRole, spaceRoleTexts } from '@colanode/core';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -8,85 +8,55 @@ import {
   DropdownMenuTrigger,
 } from '@colanode/ui/components/ui/dropdown-menu';
 
-interface NodeCollaboratorRole {
-  name: string;
-  value: NodeRole;
-  description: string;
-  enabled: boolean;
-}
-
-const roles: NodeCollaboratorRole[] = [
-  {
-    name: 'Admin',
-    value: 'admin',
-    description: 'Administration access',
-    enabled: true,
-  },
-  {
-    name: 'Editor',
-    value: 'editor',
-    description: 'Editing access',
-    enabled: true,
-  },
-  {
-    name: 'Collaborator',
-    value: 'collaborator',
-    description: 'Can create records, messages or comments',
-    enabled: true,
-  },
-  {
-    name: 'Viewer',
-    value: 'viewer',
-    description: 'Can view content',
-    enabled: true,
-  },
-];
+const spaceRoles = Object.keys(spaceRoleTexts) as NodeRole[];
 
 interface NodeCollaboratorRoleDropdownProps {
+  nodeType: string;
   value: NodeRole;
   onChange: (value: NodeRole) => void;
   canEdit: boolean;
 }
 
 export const NodeCollaboratorRoleDropdown = ({
+  nodeType,
   value,
   onChange,
   canEdit,
 }: NodeCollaboratorRoleDropdownProps) => {
-  const currentRole = roles.find((role) => role.value === value);
+  const currentName = getItemRoleName(nodeType, value);
 
   if (!canEdit) {
-    return (
-      <p className="p-1 text-sm text-muted-foreground">{currentRole?.name}</p>
-    );
+    return <p className="p-1 text-sm text-muted-foreground">{currentName}</p>;
   }
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <p className="flex cursor-pointer flex-row items-center p-1 text-sm text-muted-foreground hover:bg-accent">
-          {currentRole?.name}
+          {currentName}
           <ChevronDown className="ml-2 size-4 text-muted-foreground" />
         </p>
       </DropdownMenuTrigger>
-      <DropdownMenuContent>
-        {roles.map((role) => (
+      <DropdownMenuContent className="w-72 max-w-[calc(100vw-1rem)]">
+        {spaceRoles.map((role) => (
           <DropdownMenuItem
-            key={role.value}
+            key={role}
             onSelect={() => {
-              onChange(role.value);
+              onChange(role);
             }}
           >
             <div className="flex w-full flex-row items-center justify-between">
               <div className="flex w-full flex-col">
                 <p className="mb-1 text-sm font-medium leading-none">
-                  {role.name}
+                  {getItemRoleName(nodeType, role)}
                 </p>
-                <p className="text-sm text-muted-foreground">
-                  {role.description}
-                </p>
+                {nodeType !== 'chat' && (
+                  <p className="text-sm text-muted-foreground">
+                    {spaceRoleTexts[role].description}
+                  </p>
+                )}
               </div>
-              {value === role.value && <Check className="mr-2 size-4" />}
+              {value === role && <Check className="mr-2 size-4" />}
             </div>
           </DropdownMenuItem>
         ))}

@@ -6,6 +6,8 @@ interface ContainerContext {
   type: ContainerType;
   scrollAreaRef: React.RefObject<HTMLDivElement>;
   scrollViewportRef: React.RefObject<HTMLDivElement>;
+  /** The page goes back to where it was being read, not to its start. */
+  returning: boolean;
 }
 
 export const ContainerContext = createContext<ContainerContext>(

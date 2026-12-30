@@ -103,6 +103,8 @@ export const getGroupPageGrants = async (
       page_id: grant.target_id,
       role: grant.role,
       include_folder_descendants: grant.include_folder_descendants,
+      groupId: grant.group_id,
+      name: grant.name,
     }));
 };
 

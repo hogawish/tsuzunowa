@@ -3,13 +3,44 @@ import { BasicIndex, createCollection } from '@tanstack/react-db';
 import { toast } from 'sonner';
 
 import { withRecordActivity } from '@colanode/client/lib';
-import { LocalNode } from '@colanode/client/types';
-import { parseNodeSubset } from '@colanode/ui/lib/node-subset';
+import type { Event, LocalNode } from '@colanode/client/types';
+import { createEventBatch } from '@colanode/ui/collections/event-batch';
+import {
+  buildNodeSubsetMatcher,
+  parseNodeSubset,
+} from '@colanode/ui/lib/node-subset';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
 
 // Short waits: the read is local, so a failure is usually a database that
 // is busy or briefly unavailable rather than a network away.
 const INITIAL_LOAD_RETRIES = [200, 600, 1_500];
+
+// Read when the workspace opens, whatever is on screen.
+const INITIAL_TYPES: LocalNode['type'][] = [
+  'space',
+  'chat',
+  'database',
+  'channel',
+];
+
+type NodeEvent = Extract<
+  Event,
+  {
+    type:
+      | 'node.created'
+      | 'node.updated'
+      | 'node.deleted'
+      | 'document.updated'
+      | 'record.activity.updated';
+  }
+>;
+
+const isNodeEvent = (event: Event): event is NodeEvent =>
+  event.type === 'node.created' ||
+  event.type === 'node.updated' ||
+  event.type === 'node.deleted' ||
+  event.type === 'document.updated' ||
+  event.type === 'record.activity.updated';
 
 const reportInitialLoadFailure = (error: unknown, retry: () => void) => {
   // Said out loud, because the screen is about to stop waiting and an
@@ -21,7 +52,11 @@ const reportInitialLoadFailure = (error: unknown, retry: () => void) => {
   });
 };
 
+export type NodesCollection = ReturnType<typeof createNodesCollection>;
+
 export const createNodesCollection = (userId: string) => {
+  let flushEvents = () => {};
+  let holdNodes: (nodes: LocalNode[]) => void = () => {};
   return createCollection<LocalNode, string>({
     getKey(item) {
       return item.id;
@@ -29,10 +64,21 @@ export const createNodesCollection = (userId: string) => {
     defaultIndexType: BasicIndex,
     autoIndex: 'eager',
     syncMode: 'on-demand',
+    utils: {
+      /**
+       * Takes in nodes a screen read from the local database by itself. A
+       * change to a node can only be made here once the node is.
+       */
+      hold: (nodes: LocalNode[]) => holdNodes(nodes),
+      /** Shows the changes that have arrived without waiting any longer. */
+      flush: () => flushEvents(),
+    },
 
     sync: {
       rowUpdateMode: 'full',
-      sync({ begin, write, commit, markReady }) {
+      sync({ begin, write, commit, markReady, collection }) {
+        // What the queries on screen have asked for, until they let go of it.
+        const subsets = new Map<object, (node: LocalNode) => boolean>();
         const known = new Map<string, LocalNode>();
         const removed = new Set<string>();
         const remember = (node: LocalNode) => {
@@ -102,7 +148,7 @@ export const createNodesCollection = (userId: string) => {
                 {
                   field: ['type'],
                   operator: 'in',
-                  value: ['space', 'chat', 'database', 'channel'],
+                  value: INITIAL_TYPES,
                 },
               ],
               sorts: [],
@@ -113,6 +159,7 @@ export const createNodesCollection = (userId: string) => {
             // written twice.
             if (loaded || abandoned) return;
 
+            batch.flush();
             applyInitialNodes(nodes);
             markReady();
             loaded = true;
@@ -139,57 +186,86 @@ export const createNodesCollection = (userId: string) => {
 
         void loadInitial();
 
-        const subscriptionId = window.eventBus.subscribe((event) => {
-          if (
-            event.type === 'node.created' &&
-            event.workspace.userId === userId
-          ) {
+        // Every commit costs time in proportion to all the nodes held here, and
+        // makes each query on screen look at the change. A workspace arriving
+        // for the first time sends more nodes than any screen shows, so only
+        // the ones some query asked for are taken in. The rest stay in the
+        // local database, where a query that needs them later reads them.
+        const isWanted = (node: LocalNode) =>
+          collection.has(node.id) ||
+          INITIAL_TYPES.includes(node.type) ||
+          [...subsets.values()].some((matches) => matches(node));
+
+        const applyEvent = (event: NodeEvent) => {
+          if (event.type === 'node.created') {
             removed.delete(event.node.id);
-            begin();
-            upsert(event.node);
-            commit();
-          } else if (
-            event.type === 'node.updated' &&
-            event.workspace.userId === userId
-          ) {
-            begin();
-            write({ type: 'update', value: remember(event.node) });
-            commit();
-          } else if (
-            (event.type === 'document.updated' ||
-              event.type === 'record.activity.updated') &&
-            event.workspace.userId === userId
-          ) {
-            const node = known.get(event.document.id);
-            if (node?.type === 'record') {
-              const value = withRecordActivity(node, event.document);
-              known.set(node.id, value);
-              begin();
-              write({ type: 'update', value });
-              commit();
-            }
-          } else if (
-            event.type === 'node.deleted' &&
-            event.workspace.userId === userId
-          ) {
-            known.delete(event.node.id);
+            if (known.has(event.node.id) || isWanted(event.node))
+              upsert(event.node);
+          } else if (event.type === 'node.updated') {
+            if (known.has(event.node.id) || isWanted(event.node))
+              write({ type: 'update', value: remember(event.node) });
+          } else if (event.type === 'node.deleted') {
+            const held = known.delete(event.node.id);
             removed.add(event.node.id);
-            begin();
-            write({ type: 'delete', value: event.node });
+            if (held || collection.has(event.node.id))
+              write({ type: 'delete', value: event.node });
+          } else {
+            const node = known.get(event.document.id);
+            if (node?.type !== 'record') return;
+            const value = withRecordActivity(node, event.document);
+            known.set(node.id, value);
+            write({ type: 'update', value });
+          }
+        };
+
+        const batch = createEventBatch<NodeEvent>((events) => {
+          begin();
+          try {
+            for (const event of events) {
+              // One change that cannot be applied must not take the ones
+              // that arrived with it.
+              try {
+                applyEvent(event);
+              } catch (error) {
+                console.error('Could not show a change to a node.', error);
+              }
+            }
+          } finally {
             commit();
           }
+        });
+        flushEvents = batch.flush;
+        holdNodes = (nodes) => {
+          // What is held already is kept up to date by the changes.
+          const missing = nodes.filter((node) => !known.has(node.id));
+          if (missing.length === 0) return;
+          batch.flush();
+          begin();
+          for (const node of missing) upsert(node);
+          commit();
+        };
+
+        const subscriptionId = window.eventBus.subscribe((event) => {
+          if (isNodeEvent(event) && event.workspace.userId === userId)
+            batch.add(event);
         });
 
         return {
           cleanup: () => {
             abandoned = true;
             if (retryTimer !== undefined) clearTimeout(retryTimer);
+            batch.cancel();
+            holdNodes = () => {};
+            subsets.clear();
             known.clear();
             removed.clear();
             window.eventBus.unsubscribe(subscriptionId);
           },
           loadSubset: async (options) => {
             const parsedOptions = parseNodeSubset(options);
+            if (parsedOptions.empty) return;
+            // Before the read, so that nothing arriving during it is missed.
+            subsets.set(options, buildNodeSubsetMatcher(parsedOptions.filters));
 
             const nodes = await window.colanode.executeQuery({
               type: 'node.list',
@@ -199,11 +275,16 @@ export const createNodesCollection = (userId: string) => {
               limit: parsedOptions.limit,
             });
 
+            // Changes that arrived before this answer are older than it.
+            batch.flush();
             begin();
             for (const node of nodes) {
               upsert(node);
             }
             commit();
+          },
+          unloadSubset: (options) => {
+            subsets.delete(options);
           },
         };
       },

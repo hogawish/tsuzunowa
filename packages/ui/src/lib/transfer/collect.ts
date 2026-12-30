@@ -5,6 +5,7 @@ import {
   compareString,
   getIdType,
   IdType,
+  previousFields,
   TRANSFER_ORIGIN_KEY,
   type FieldAttributes,
   type PageExportChild,
@@ -35,6 +36,7 @@ import {
   filterReferences,
   fitsField,
   mapValue,
+  readBlockIcon,
   type SourceAddress,
 } from './mapping';
 
@@ -250,6 +252,7 @@ export const collectTransfer = async (
       unavailable.add(id);
       notes.push({ code: 'file-unavailable', nodeId: item.id });
     }
+    for (const block of blocks) addIcon(readBlockIcon(block));
     return [...blocks];
   };
 
@@ -309,7 +312,14 @@ export const collectTransfer = async (
 
     if (item.kind === 'database') {
       const fields = item.fields ?? {};
-      databases.set(item.id, fields);
+      databases.set(
+        item.id,
+        Object.fromEntries(
+          Object.values(fields)
+            .flatMap((field) => [field, ...previousFields(field)])
+            .map((field) => [field.id, field])
+        )
+      );
       for (const field of Object.values(fields))
         if (field.type === 'relation' && field.databaseId)
           nodeRefs.add(field.databaseId);
@@ -352,7 +362,12 @@ export const collectTransfer = async (
     } else if (item.kind === 'folder') nodes.push({ ...base, kind: 'folder' });
     else {
       const body = readBody(item);
-      nodes.push({ ...base, kind: 'page', ...(body && { body }) });
+      nodes.push({
+        ...base,
+        kind: 'page',
+        ...(transfer.locked && { locked: true }),
+        ...(body && { body }),
+      });
     }
   }
 
@@ -436,11 +451,12 @@ const iconTypes: readonly string[] = ['image/png', 'image/jpeg', 'image/webp'];
 type IconType = TransferManifest['icons'][number]['mimeType'];
 
 const readIconType = (bytes: Uint8Array, type: string): IconType | null => {
-  if (iconTypes.includes(type)) return type as IconType;
+  // A browser names the type of a file it kept by the name of the file, and
+  // every icon is kept as .jpeg.
   if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png';
   if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
   if (bytes[0] === 0x52 && bytes[8] === 0x57) return 'image/webp';
-  return null;
+  return iconTypes.includes(type) ? (type as IconType) : null;
 };
 
 /** Downloads the attachments and writes the file. */
@@ -522,6 +538,11 @@ export const writeTransfer = async (
         const users = [node, ...(node.kind === 'database' ? node.views : [])];
         for (const user of users.filter(({ avatar }) => avatar === icon.id)) {
           delete user.avatar;
+          manifest.notes.push({ code: 'icon-unavailable', nodeId: node.id });
+        }
+        for (const block of 'body' in node ? (node.body ?? []) : []) {
+          if (readBlockIcon(block) !== icon.id) continue;
+          block.attrs = { ...block.attrs, icon: null };
           manifest.notes.push({ code: 'icon-unavailable', nodeId: node.id });
         }
       }

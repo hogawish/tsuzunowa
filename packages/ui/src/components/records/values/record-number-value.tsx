@@ -8,11 +8,13 @@ import { useRecordField } from '@colanode/ui/hooks/use-record-field';
 interface RecordNumberValueProps {
   field: NumberFieldAttributes;
   readOnly?: boolean;
+  wrap?: boolean;
 }
 
 export const RecordNumberValue = ({
   field,
   readOnly,
+  wrap,
 }: RecordNumberValueProps) => {
   const record = useRecord();
   const { value, setValue, clearValue } = useRecordField<NumberFieldValue>({
@@ -56,6 +58,7 @@ export const RecordNumberValue = ({
     <RecordValueInput
       value={localValue}
       readOnly={!record.canEdit || !!readOnly}
+      wrap={wrap}
       onChange={setLocalValue}
       onBlur={handleBlur}
     />

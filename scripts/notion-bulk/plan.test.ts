@@ -505,11 +505,11 @@ test('a second plan on one checkpoint replaces the first, once it is cleared', a
     [csv]: 'Name,State\nTwin,Red\nTwin,Blue',
   };
   for (const [index, path] of paths.entries())
+    // The page words the value its own way, so only Notion can tell them apart.
     files[path] =
-      '<table class="properties"><tr class="property-row-status"><th>State</th><td>' +
-      '<span class="selected-value">' +
-      (index ? 'Blue' : 'Red') +
-      '</span></td></tr></table>' +
+      '<table class="properties"><tr class="property-row-person"><th>State</th><td>' +
+      (index ? 'Person B' : 'Person A') +
+      '</td></tr></table>' +
       page('<p>Unique body ' + index + '</p>');
   const answered: RowsFile = {
     format: 1,
@@ -627,20 +627,13 @@ test('harvested row IDs place every body and keep ZIP and API column types disti
     files,
     (summary, fetch, body, report) => {
       const database = fetch(path)!;
-      // The last two rows read the same on every comparable column, so
-      // the export cannot say which body is which. Each still joins a row
-      // of its own rather than being left beside the database as a page.
-      assert.equal(summary.notionBoundRows, 4);
+      // The last two rows read the same in every column, so it makes no
+      // difference which body joins which of them. The first two differ in
+      // a value the pages show.
+      assert.equal(summary.valuePairedRows, 4);
+      assert.equal(summary.notionBoundRows, 0);
       assert.equal(summary.titlePairedRows, 0);
-      assert.deepEqual(
-        summary.rowBodyDifferences
-          .map(({ code, path }) => ({ code, path }))
-          .sort((a, b) => a.path.localeCompare(b.path)),
-        paths
-          .slice(2)
-          .sort()
-          .map((path) => ({ code: 'row-body-row-chosen-by-order', path }))
-      );
+      assert.deepEqual(summary.rowBodyDifferences, []);
       for (const [index, path] of paths.entries()) {
         const node = fetch(path)!;
         const attrs = attributes(node);
@@ -959,6 +952,273 @@ test('names the rows whose page is not in the export, by database', async () => 
   );
 });
 
+test('puts the templates of a database under one templates page', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const home = rowFile('Home', id('9'));
+  const tasks = csvFile('Home/Tasks', id('a'));
+  const parts = csvFile('Home/Parts', id('b'));
+  const open = csvFile('Home/Open', id('c'));
+  // A page the export has under the same name.
+  const own = 'Home/' + rowFile('templates', id('8'));
+  const row = (title: string) =>
+    propertyRows([['text', 'State', 'New']]).replace(
+      '>Row<',
+      '>' + title + '<'
+    ) + page('<p>text of ' + title + '</p>');
+  const at = (database: string, name: string, digit: string) =>
+    `Home/${database}/${rowFile(name, id(digit))}`;
+  const forms = [at('Tasks', 'Task form', '1'), at('Parts', 'Part form', '2')];
+  const sub = `Home/Tasks/Task form/${rowFile('Steps', id('7'))}`;
+  const unsure = at('Open', 'Open form', '3');
+  const rows = { a: '4', b: '5', c: '6' };
+  await planZipRows(
+    {
+      [home]: page('<p>home</p>'),
+      [own]: page('<p>own</p>'),
+      [tasks]: 'Name,State\nOne,New',
+      [parts]: 'Name,State\nOne,New',
+      // No page of the export is the second row, so the form might be.
+      [open]: 'Name,State\nOne,New\nTwo,New',
+      [forms[0]!]: row('Task form'),
+      [sub]: page('<p>steps</p>'),
+      [forms[1]!]: row('Part form'),
+      [unsure]: row('Open form'),
+      [at('Tasks', 'One', '4')]: row('One'),
+      [at('Parts', 'One', '5')]: row('One'),
+      [at('Open', 'One', '6')]: row('One'),
+    },
+    (summary, fetch, body) => {
+      const tops = forms.map((path) => {
+        const form = fetch(path)!;
+        const digit = path === forms[0] ? 'a' : 'b';
+        const database = fetch(path === forms[0] ? tasks : parts)!;
+        assert.equal(attributes(form).type, 'page');
+        assert.match(body(form), /text of/);
+        // The values it presets are kept as a table.
+        assert.match(body(form), /State/);
+        const { metadata } = attributes(form);
+        assert.equal(metadata?.['notion.template.database'], id(digit));
+        assert.equal(metadata?.['import.template.database'], database.id);
+        assert(
+          summary.templates!.some(
+            (template) =>
+              template.id === form.id &&
+              template.databaseId === database.id &&
+              template.notionDatabaseId === id(digit)
+          )
+        );
+        const named = fetch(
+          '#templates/' + (path === forms[0] ? tasks : parts) + '#'
+        )!;
+        assert.equal(form.parent_id, named.id);
+        assert.equal(attributes(named).metadata, undefined);
+        return named.parent_id;
+      });
+      const top = fetch('#templates-of/' + home + '#')!;
+      assert.deepEqual(tops, [top.id, top.id]);
+      assert.equal(top.parent_id, fetch(home)!.id);
+      assert.notEqual(top.id, fetch(own)!.id);
+      assert.equal(fetch(sub)!.parent_id, fetch(forms[0]!)!.id);
+      assert.equal(summary.templates!.length, 2);
+      assert.equal(
+        fetch(unsure)!.parent_id,
+        fetch('#pages-without-row/' + open + '#')!.id
+      );
+      assert.deepEqual(
+        summary.looseRowPages!.map(({ reason }) => reason).sort(),
+        ['likely-template', 'template', 'template']
+      );
+    },
+    false,
+    new Map(
+      [
+        ['1', 'a'],
+        ['4', 'a'],
+        ['2', 'b'],
+        ['5', 'b'],
+        ['3', 'c'],
+        ['6', 'c'],
+      ].map(([child, parent]) => [
+        id(child!),
+        { parent: id(parent!), kind: 'database' as const },
+      ])
+    ),
+    false,
+    {
+      format: 1,
+      fetchedAt: '2026-01-01T00:00:00.000Z',
+      missing: [],
+      databases: Object.fromEntries(
+        Object.entries(rows).map(([database, child]) => [
+          id(database),
+          { fields: {}, rows: [{ id: id(child), title: 'One', values: {} }] },
+        ])
+      ),
+    }
+  );
+});
+
+test('a link to the page of a row does not make it a page of its own', async () => {
+  const tasks = csvFile('Tasks', 'a'.repeat(32));
+  const body = 'Tasks/' + rowFile('Row', 'b'.repeat(32));
+  const other = rowFile('Other', 'c'.repeat(32));
+  await planZipRows(
+    {
+      [other]: page(childBlock(body, 'b')),
+      [tasks]: 'Name,State\nRow,Open',
+      [body]: propertyRows([['text', 'State', 'Open']]) + page('<p>text</p>'),
+    },
+    (summary, fetch) => {
+      assert.equal(attributes(fetch(body)!).type, 'record');
+      assert.equal(fetch(body)!.parent_id, fetch(tasks)!.id);
+      assert.deepEqual(summary.looseRowPages, []);
+    }
+  );
+});
+
+test('keeps pages without a row on a page beside their database', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const tasks = csvFile('Home/Tasks', id('a'));
+  const home = rowFile('Home', id('9'));
+  const row = (title: string, state: string, note: string) =>
+    propertyRows([
+      ['text', 'State', state],
+      ['text', 'Note', note],
+    ]).replace('>Row<', '>' + title + '<') + page('<p>text</p>');
+  const inTasks = (name: string, digit: string) =>
+    'Home/Tasks/' + rowFile(name, id(digit));
+  await planZipRows(
+    {
+      [home]: page('<p>home</p>'),
+      // The last row holds no value at all.
+      [tasks]:
+        'Name,State,Note\r\nTwin,Open,https://example.com/1\r\nTwin,Open,https://example.com/2\r\nDone,Shut,\r\n,,\r\n',
+      [inTasks('Twin', '1')]: row('Twin', 'Open', 'a link'),
+      [inTasks('Done', '2')]: row('Done', 'Shut', ''),
+      [inTasks('Untitled', '3')]: row('', '', ''),
+      [inTasks('Unknown', '4')]: row('Unknown', 'Shut', ''),
+      // The export shows no values here, and every fitting row has its page.
+      [inTasks('Bare', '6')]: page('<p>text</p>'),
+      ['Elsewhere/' + rowFile('Lone', id('5'))]: row('Lone', 'Open', ''),
+    },
+    (summary, fetch, body) => {
+      assert.equal(attributes(fetch(inTasks('Untitled', '3'))!).type, 'record');
+      assert.deepEqual(summary.looseRowPages, [
+        {
+          path: 'Elsewhere/' + rowFile('Lone', id('5')),
+          reason: 'no-table',
+        },
+        {
+          path: inTasks('Bare', '6'),
+          databasePath: tasks,
+          reason: 'no-values',
+        },
+        {
+          path: inTasks('Twin', '1'),
+          databasePath: tasks,
+          reason: 'several-rows',
+        },
+        {
+          path: inTasks('Unknown', '4'),
+          databasePath: tasks,
+          reason: 'no-row',
+        },
+      ]);
+      assert.equal(summary.rowsWithoutPage, 2);
+      const holder = fetch('#pages-without-row/' + tasks + '#')!;
+      assert.equal(holder.parent_id, fetch(home)!.id);
+      assert.equal(attributes(holder).type, 'page');
+      assert.match(body(holder), /どの行のものか/);
+      // It is not the database, so it does not carry its ID.
+      assert.equal(attributes(holder).metadata, undefined);
+      for (const [name, digit] of [
+        ['Twin', '1'],
+        ['Unknown', '4'],
+        ['Bare', '6'],
+      ] as const)
+        assert.equal(fetch(inTasks(name, digit))!.parent_id, holder.id);
+      assert.equal(
+        planDifferences(summary).filter(
+          ({ code }) => code === 'row-page-kept-as-page'
+        ).length,
+        4
+      );
+    }
+  );
+});
+
+test('tells rows without a page from rows whose page is not known', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const row = (columns: string[]) =>
+    propertyRows(columns.map((name) => ['text', name, 'x']));
+  const links = csvFile('Links', id('a'));
+  const times = csvFile('Times', id('b'));
+  const first = csvFile('Same', '1111' + 'c'.repeat(24) + '2222');
+  const second = csvFile('Same', '3333' + 'd'.repeat(24) + '4444');
+  const nameless = csvFile(
+    'Untitled Database',
+    '5555' + 'f'.repeat(24) + '6666'
+  );
+  const other = csvFile('Other', id('e'));
+  await planZipRows(
+    {
+      // A title that is a link is a URL in the CSV and a text on the page.
+      [links]:
+        'Name,Step\nhttps://example.com/1,x\nhttps://example.com/2,x\nhttps://example.com/3,x',
+      ['Links/' + rowFile('Shot 1', id('1'))]: row(['Step']),
+      ['Links/' + rowFile('Shot 2', id('2'))]: row(['Step']),
+      // Rows without a title, each with a page.
+      [times]: 'Name,Start\n,1\n,2',
+      ['Times/' + rowFile('Untitled', id('3'))]: row(['Start']),
+      ['Times/' + rowFile('Untitled', id('4'))]: row(['Start']),
+      // Two databases of one name. The folder has digits of the second ID.
+      [first]: 'Name,Size\nBrush,1\nBrush,2',
+      [second]: 'Name,Size\nBrush,1\nBrush,2',
+      ['Same 3333-4444/' + rowFile('Brush', id('5'))]: row(['Size']),
+      // A database without a name keeps its rows in "Untitled". The date in
+      // the title is worded differently in the CSV.
+      [nameless]: 'Name,Size\n"July 1, 2026",1',
+      ['Untitled 5555-6666/' + rowFile('@2026-07-01', id('7'))]: row(['Size']),
+      // The database of this page is not in the export.
+      ['Elsewhere/' + rowFile('Lone', id('6'))]: row(['Size', 'Maker']),
+      [other]: 'Name,Size\nLone,1',
+    },
+    (summary) => {
+      assert.deepEqual(summary.rowsWithoutBody, [
+        { path: other, name: 'Other', rows: ['Lone'] },
+        { path: first, name: 'Same', rows: ['Brush', 'Brush'] },
+      ]);
+      assert.deepEqual(summary.rowsWithUndecidedBody, [
+        {
+          path: links,
+          name: 'Links',
+          rows: [1, 2, 3].map((n) => 'https://example.com/' + n),
+          pages: 2,
+        },
+        { path: second, name: 'Same', rows: ['Brush', 'Brush'], pages: 1 },
+        {
+          path: times,
+          name: 'Times',
+          rows: ['Untitled (row 1)', 'Untitled (row 2)'],
+          pages: 2,
+        },
+        {
+          path: nameless,
+          name: 'Untitled Database',
+          rows: ['July 1, 2026'],
+          pages: 1,
+        },
+      ]);
+      const listed = planDifferences(summary).filter(
+        ({ code }) => code === 'row-body-undecided'
+      );
+      assert.equal(listed.length, 4);
+      assert.match(listed[0]!.message!, /At least 1 of the rows/);
+      assert.doesNotMatch(listed[2]!.message!, /At least/);
+    }
+  );
+});
+
 test('leaves ambiguous names and competing CSV claims unpaired', async () => {
   const first = 'Shared aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html';
   const second = 'Shared bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html';
@@ -1020,7 +1280,7 @@ test('keeps folder and exact Notion ID associations without guessing on duplicat
       'Install.html': page('<p>Unrelated flat page</p>'),
       [manual]: page('<p>Explicit body</p>'),
       'Alpha/Repeat.html': page(
-        '<p>Two rows in the folder claim this body</p>'
+        '<p>Two equal rows in the folder fit this body</p>'
       ),
       'Conflicts.csv': 'Name\nSetup',
       'Conflicts.html': page(
@@ -1040,14 +1300,15 @@ test('keeps folder and exact Notion ID associations without guessing on duplicat
       assert.equal(attributes(fetch('Alpha/Café.html')!).type, 'record');
       assert(body(fetch(manual)!).includes('Explicit body'));
       assert.equal(attributes(fetch('Install.html')!).type, 'page');
-      assert.equal(attributes(fetch('Alpha/Repeat.html')!).type, 'page');
+      // The rows are equal in every column, so either is right.
+      assert.equal(attributes(fetch('Alpha/Repeat.html')!).type, 'record');
       assert.equal(attributes(fetch('Beta.csv#row-0')!).type, 'record');
       assert.equal(attributes(fetch('Conflicts.html#row-0')!).type, 'record');
       assert.equal(attributes(fetch('Conflicts/Setup.html')!).type, 'page');
       assert.equal(attributes(fetch('Flat setup.html')!).type, 'page');
       assert.equal(summary.records, 7);
       assert(
-        summary.warnings.some((warning) => warning.includes('4 CSV rows'))
+        summary.warnings.some((warning) => warning.includes('3 CSV rows'))
       );
     }
   );
@@ -1730,8 +1991,10 @@ test('restores ID-less folders, CSV bodies and children linked from records', as
       assert.equal(fetch(child)!.parent_id, fetch(row)!.id);
       assert.equal(fetch(plain)!.parent_id, fetch(top)!.id);
       assert.equal(fetch(linked)!.parent_id, fetch(top)!.id);
-      assert.equal(fetch(loose)!.parent_id, fetch('#unresolved-parents')!.id);
-      assert(summary.unresolvedParents.includes(loose));
+      const beside = fetch('#pages-without-row/' + db + '#')!;
+      assert.equal(fetch(loose)!.parent_id, beside.id);
+      assert.equal(beside.parent_id, fetch(top)!.id);
+      assert.equal(summary.looseRowPages![0]!.path, loose);
     }
   );
 });
@@ -1931,7 +2194,11 @@ test('keeps view ownership ahead of a weaker folder match when the first column 
         assert.equal(fetch(real)!.parent_id, fetch(csv)!.id);
         assert.equal(fetch(other)!.parent_id, summary.rootId);
         assert.equal(fetch(weak)!.parent_id, fetch('#unresolved-parents')!.id);
-        assert.equal(summary.rowBodyDifferences.length, 0);
+        // It is named, because its folder is the one of the database.
+        assert.deepEqual(
+          summary.rowBodyDifferences.map(({ path }) => path),
+          [weak]
+        );
       },
       reverse
     );
@@ -1993,7 +2260,10 @@ test('prefers a closer ID-less folder and stops at a database in mixed exports',
     },
     (summary, fetch) => {
       assert.equal(fetch(child)!.parent_id, fetch(inner)!.id);
-      assert.equal(fetch(loose)!.parent_id, fetch('#unresolved-parents')!.id);
+      assert.equal(
+        fetch(loose)!.parent_id,
+        fetch('#pages-without-row/' + db + '#')!.id
+      );
       assert.equal(fetch(matched)!.parent_id, fetch(db)!.id);
       assert.equal(fetch(db)!.parent_id, fetch(prefix + '.html')!.id);
     }
@@ -3910,6 +4180,23 @@ test('a folder Notion shortened still names the database when only one can own i
   );
 });
 
+test('a folder named with digits of an ID belongs to that page', async () => {
+  const first = 'Plan 1111' + 'c'.repeat(24) + '2222.html';
+  const second = 'Plan 3333' + 'd'.repeat(24) + '4444.html';
+  const child = 'Plan 3333-4444/' + rowFile('Notes', 'e'.repeat(32));
+  await planZipRows(
+    {
+      [first]: page('<p>one</p>'),
+      [second]: page('<p>two</p>'),
+      [child]: page('<p>notes</p>'),
+    },
+    (summary, fetch) => {
+      assert.equal(fetch(child)!.parent_id, fetch(second)!.id);
+      assert(!summary.unresolvedParents.includes(child));
+    }
+  );
+});
+
 test('a shortened folder two databases could own is held back', async () => {
   const owner = 'a'.repeat(32);
   const rival = 'f'.repeat(32);
@@ -4632,6 +4919,316 @@ test('with no zone named, a time of day with no zone is said once', () => {
   assert.deepEqual(warned, []);
 });
 
+type FieldRows = Parameters<typeof planNotionFields>[1];
+/** Columns by name with their type, and each row's values by column name. */
+const readFields = (
+  rows: FieldRows,
+  api?: Parameters<typeof planNotionFields>[5],
+  zone: string | undefined = 'Asia/Tokyo',
+  headings = ['Name', 'When']
+) => {
+  const columns = planNotionFields(
+    headings,
+    rows,
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    api,
+    undefined,
+    zone
+  );
+  return {
+    types: Object.fromEntries(
+      columns.map(({ field }) => [field.name, field.type])
+    ),
+    values: rows.map((row) => {
+      const fields = buildNotionRecordFields(columns, row);
+      return Object.fromEntries(
+        columns.flatMap(({ field, options }) => {
+          const value = (fields[field.id] as { value?: unknown } | undefined)
+            ?.value;
+          if (value === undefined) return [];
+          const names = new Map(
+            [...(options?.values() ?? [])].map(({ id, name }) => [id, name])
+          );
+          return [
+            [
+              field.name,
+              Array.isArray(value)
+                ? value.map((id) => names.get(id as string))
+                : value,
+            ],
+          ];
+        })
+      );
+    }),
+  };
+};
+const csvRow = (cell: string) => ({ values: ['Row', cell] });
+const dated = stampRow('date', '2026-01-05', 'January 5, 2026');
+const KEPT = 'When(文字列変換)';
+
+test('a row with only its CSV has its dates read', () => {
+  const read = (cell: string, zone?: string) =>
+    readFields([dated, csvRow(cell)], { When: { type: 'date' } }, zone)
+      .values[1]!;
+  for (const [cell, instant] of [
+    ['March 4, 2030 11:26 AM', '2030-03-04T02:26:00.000Z'],
+    ['March 4, 2030 11:26 PM', '2030-03-04T14:26:00.000Z'],
+    // 12 AM opens the day and 12 PM is noon.
+    ['March 4, 2030 12:05 AM', '2030-03-03T15:05:00.000Z'],
+    ['March 4, 2030 12:05 PM', '2030-03-04T03:05:00.000Z'],
+    ['March 4, 2030 17:00', '2030-03-04T08:00:00.000Z'],
+    ['2030/03/04 17:00', '2030-03-04T08:00:00.000Z'],
+    ['2030/03/04 5:00 PM', '2030-03-04T08:00:00.000Z'],
+    ['2030/03/04', '2030-03-04T00:00:00.000Z'],
+    // A zone in the cell wins over the one the run names.
+    ['March 4, 2030 8:06 AM (UTC)', '2030-03-04T08:06:00.000Z'],
+    ['2030/03/04 13:15 (GMT+9)', '2030-03-04T04:15:00.000Z'],
+    ['2030/03/04 13:15 (GMT-3:30)', '2030-03-04T16:45:00.000Z'],
+  ] as const)
+    assert.deepEqual(read(cell), { When: instant }, cell);
+  assert.deepEqual(read('March 4, 2030 11:26 AM', 'America/New_York'), {
+    When: '2030-03-04T16:26:00.000Z',
+  });
+  for (const cell of [
+    // The day or the month first: which is not said.
+    '02/03/2026',
+    'February 30, 2024 11:26 AM',
+    '2024/02/30',
+    'March 4, 2030 13:24 PM',
+    'March 4, 2030 0:24 AM',
+    'March 4, 2030 24:00',
+    'March 4, 2030 11:26 AM (EST)',
+    'March 4, 2030 11:26 AM (GMT+99)',
+    'March 4, 2030 11:00 AM → sometime',
+    '2030/03/05 10:00 (GMT+9) → 2030/03/04 11:00 (GMT+9)',
+  ])
+    assert.deepEqual(read(cell), { [KEPT]: cell }, cell);
+});
+
+test('a range with a time gives its days, and keeps its text', () => {
+  const read = (cell: string) =>
+    readFields([dated, csvRow(cell)], { When: { type: 'date' } });
+  // The day is the one written, whatever clock the time is on.
+  for (const cell of [
+    'March 4, 2030 10:00 AM → 11:00 AM',
+    'March 4, 2030 1:00 AM (GMT+9) → 1:30 AM',
+    '2030/03/04 10:00 (GMT+9) → 11:00',
+  ]) {
+    const { types, values } = read(cell);
+    assert.deepEqual(
+      values[1],
+      { When: '2030-03-04T00:00:00.000Z', [KEPT]: cell },
+      cell
+    );
+    assert.deepEqual(types, { When: 'date', [KEPT]: 'text' });
+  }
+  const long = '2030/03/04 10:00 (GMT+9) → 2030/03/05 11:00 (GMT+9)';
+  assert.deepEqual(read(long).values[1], {
+    When: '2030-03-04T00:00:00.000Z',
+    'When(終了)': '2030-03-05T00:00:00.000Z',
+    [KEPT]: long,
+  });
+});
+
+test('a column with no cell of its type stays the text it is', () => {
+  const rows = [csvRow('50%'), csvRow('100%'), csvRow('')].map((row) => ({
+    ...row,
+    properties: stampRow('number', '', row.values[1]!).properties,
+  }));
+  const { types, values } = readFields(rows, { When: { type: 'number' } });
+  assert.deepEqual(types, { When: 'text' });
+  assert.deepEqual(values[0], { When: '50%' });
+});
+
+test('columns kept for unreadable cells are hidden in every view', async () => {
+  const id = 'a'.repeat(32);
+  const csv = 'Tasks ' + id + '_all.csv';
+  const row = (name: string, count: string) =>
+    '<article><h1 class="page-title">' +
+    name +
+    '</h1><table class="properties"><tr class="property-row property-row-number"><th>Count</th><td>' +
+    count +
+    '</td></tr><tr class="property-row property-row-text"><th>Seen</th><td>x</td></tr></table></article>';
+  await planZipRows(
+    {
+      [csv]: 'Name,Count\nOne,3\nTwo,about 3\n',
+      ['Tasks ' + id + '/One.html']: row('One', '3'),
+      ['Tasks ' + id + '/Two.html']: row('Two', 'about 3'),
+    },
+    (plan, fetch) => {
+      const database = attributes(fetch(csv)!);
+      assert(database.type === 'database');
+      const kept = Object.values(database.fields).find(
+        ({ name }) => name === 'Count(文字列変換)'
+      )!;
+      const view = attributes(fetch(csv + '#table-view')!);
+      assert(view.type === 'database_view');
+      assert.deepEqual(
+        Object.values(view.fields!).map(({ id, display }) => [
+          id === kept.id,
+          display,
+        ]),
+        [
+          [false, true],
+          [false, true],
+          [true, false],
+        ]
+      );
+      // What the export's table left out is said, and what it holds is not.
+      assert.deepEqual(plan.columnsNotExported, [
+        { path: csv, name: 'Seen', type: 'text', rows: 2 },
+        { path: csv, name: 'Uses', type: 'relation' },
+      ]);
+      assert(
+        planDifferences(plan).some(
+          ({ code, setting }) =>
+            code === 'zip-column-not-exported' && setting === 'Uses'
+        )
+      );
+      assert.equal(plan.databasesWithoutSchema, undefined);
+    },
+    false,
+    undefined,
+    false,
+    {
+      format: 1,
+      fetchedAt: '2026-01-01T00:00:00.000Z',
+      missing: [],
+      databases: {
+        [id]: {
+          fields: {
+            Title: { type: 'title' },
+            Count: { type: 'number' },
+            Uses: { type: 'relation' },
+          },
+          schemaOnly: true,
+          rows: [],
+        },
+      },
+    }
+  );
+});
+
+test('a time in the CSV agrees with the same time in the HTML', () => {
+  const read = (html: string, text: string, cell: string) => ({
+    ...readFields(
+      [dated, { ...stampRow('date', html, text), values: ['Row', cell] }],
+      { When: { type: 'date' } }
+    ).values[1],
+  });
+  const shown = 'March 4, 2030 11:26 AM';
+  // The CSV stops at the minute.
+  assert.deepEqual(read('2030-03-04T11:26:37', shown, shown), {
+    When: '2030-03-04T02:26:37.000Z',
+  });
+  assert.deepEqual(read('2030-03-04T11:25', shown, shown), { [KEPT]: shown });
+  // The datetime never names the zone. The text or the CSV may.
+  const utc = shown + ' (UTC)';
+  assert.deepEqual(read('2030-03-04T11:26', utc, utc), {
+    When: '2030-03-04T11:26:00.000Z',
+  });
+  assert.deepEqual(read('2030-03-04T11:26', shown, utc), {
+    When: '2030-03-04T11:26:00.000Z',
+  });
+  const unread = shown + ' (EST)';
+  assert.deepEqual(read('2030-03-04T11:26', shown, unread), {
+    [KEPT]: unread,
+  });
+});
+
+test('a range keeps its last day where the schema types the column', () => {
+  const range = '2026/01/05 → 2026/01/09';
+  const timed = '2026/01/05 10:00 (GMT+9) → 11:00';
+  const { types, values } = readFields([dated, csvRow(range), csvRow(timed)], {
+    When: { type: 'date' },
+  });
+  assert.deepEqual(types, {
+    When: 'date',
+    'When(終了)': 'date',
+    [KEPT]: 'text',
+  });
+  assert.deepEqual(values.slice(1), [
+    {
+      When: '2026-01-05T00:00:00.000Z',
+      'When(終了)': '2026-01-09T00:00:00.000Z',
+    },
+    { When: '2026-01-05T00:00:00.000Z', [KEPT]: timed },
+  ]);
+  // With the name of the last day taken, the column stays text whole.
+  assert.deepEqual(
+    readFields(
+      [dated, csvRow(range), csvRow(timed)],
+      { When: { type: 'date' } },
+      undefined,
+      ['Name', 'When', 'When(終了)']
+    ).types,
+    { When: 'text', 'When(終了)': 'text' }
+  );
+});
+
+test('one row with only its CSV does not turn a column into text', () => {
+  const stamp = 'March 27, 2023 5:42 PM';
+  assert.deepEqual(
+    readFields([
+      stampRow('created_time', '2023-03-27T17:42', stamp),
+      csvRow('March 4, 2030 11:26 AM'),
+    ]).types,
+    { When: 'date' }
+  );
+  const tagged = (...names: string[]) => ({
+    values: ['Row', names.join(', ')],
+    properties: new Map([
+      [
+        'When',
+        {
+          type: 'multi_select',
+          text: names.join(''),
+          tags: names.map((name) => ({ name })),
+        },
+      ],
+    ]),
+  });
+  const { types, values } = readFields([
+    tagged('Red', 'Blue'),
+    tagged('Green'),
+    csvRow('Green, Red'),
+  ]);
+  assert.deepEqual(types, { When: 'multi_select' });
+  assert.deepEqual(values[2], { When: ['Green', 'Red'] });
+  // A part that is no option may be half of a name with a comma in it.
+  assert.deepEqual(
+    readFields([tagged('Red', 'Blue'), csvRow('Red, Pink')]).types,
+    { When: 'text' }
+  );
+  assert.deepEqual(
+    readFields([tagged('Red, Blue'), tagged('Red'), csvRow('Red, Red')]).types,
+    { When: 'text' }
+  );
+});
+
+test('a time found only in the CSV asks for a zone too', () => {
+  const warned: string[] = [];
+  const plan = (cell: string) =>
+    planNotionFields(
+      ['Name', 'When'],
+      [dated, csvRow(cell)],
+      new Set<string>(),
+      'Tasks',
+      undefined,
+      { When: { type: 'date' } },
+      undefined,
+      undefined,
+      () => warned.push(cell)
+    );
+  plan('March 4, 2030');
+  plan('March 4, 2030 11:26 AM (UTC)');
+  assert.deepEqual(warned, []);
+  plan('March 4, 2030 11:26 AM');
+  assert.deepEqual(warned, ['March 4, 2030 11:26 AM']);
+});
+
 const relationCell = (name: string, file: string) =>
   name + ' (Folder/' + name.replaceAll(' ', '%20') + '%20' + file + '.html)';
 
@@ -4927,4 +5524,387 @@ test('a page keeps its sentences, cards, tables, columns and files', async () =>
       assert.equal(fetch('files/_A_.html'), undefined);
     }
   );
+});
+
+test('a link to a page outside the export leads to Notion', async () => {
+  const from = 'From ' + '1'.repeat(32) + '.html';
+  const moved = 'Team/Moved ' + '2'.repeat(32) + '.html';
+  const gone = '3'.repeat(32);
+  await planZipRows(
+    {
+      [from]: page(
+        `<p><a href="Team/Gone%20${gone}.html">Gone</a></p>` +
+          `<p><a href="Old/Moved%20${'2'.repeat(32)}.html">Moved</a></p>`
+      ),
+      [moved]: page('<p>Here</p>'),
+    },
+    (summary, fetch, body) => {
+      const text = body(fetch(from)!);
+      assert(text.includes(`"https://www.notion.so/${gone}"`));
+      assert(text.includes(fetch(moved)!.id));
+      assert(
+        summary.warnings.includes(
+          'Links to pages outside the export lead to those pages in Notion.'
+        )
+      );
+    }
+  );
+});
+
+test('an embedded database shows its name once', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const databasePath = 'Books ' + owner + '.html';
+  const rows = [
+    { id: dune, cells: [rowLink(rowFile('Dune', dune), 'Dune'), '1965'] },
+  ];
+  const table = (block: string) =>
+    exportedTable(block, 'Books', ['Name', 'Year'], rows);
+  const embed = (title: string, block: string) =>
+    `<div id="${block}" class="collection-content"><h4 class="collection-title">${title}</h4><div class="collection-content-wrapper">` +
+    /<table[^]*<\/table>/.exec(table(block))![0] +
+    '</div></div>';
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965',
+      [databasePath]: page(table(owner)),
+      'Shelf.html': page(
+        '<p>Shelf</p>' +
+          embed('Books', 'd'.repeat(32)) +
+          embed('To read', 'e'.repeat(32))
+      ),
+      [rowFile('Dune', dune)]: page('<p>Spice</p>'),
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.linkedDatabaseViews, 2);
+      // A title of the view's own says something the name does not.
+      assert.deepEqual(blockTexts(body(fetch('Shelf.html')!)), [
+        'Shelf',
+        'To read',
+      ]);
+    }
+  );
+});
+
+test('a row page without a database keeps no name of a related row outside the import', async () => {
+  const lost = 'Lost/' + rowFile('Solaris', 'c'.repeat(32));
+  const author = rowFile('Author', 'd'.repeat(32));
+  const gone = 'f'.repeat(32);
+  await planZipRows(
+    {
+      [lost]:
+        propertyRows([
+          [
+            'relation',
+            'Written by',
+            `<a href="../${encodeURI(author)}">Author</a><a href="../Private/Secret%20${gone}.html"><span class="icon">📄</span>Secret</a>`,
+          ],
+          ['relation', 'Client', `<a href="Hidden%20${gone}.html">Hidden</a>`],
+        ]) + page('<p>Ocean</p>'),
+      [author]: page('<p>Author body</p>'),
+    },
+    (summary, fetch, body) => {
+      const kept = fetch(lost)!;
+      assert.equal(attributes(kept).type, 'page');
+      assert.deepEqual(blockTexts(body(kept)), [
+        'Written by',
+        'Author',
+        'Ocean',
+      ]);
+      assert(body(kept).includes(fetch(author)!.id));
+      assert.doesNotMatch(
+        body(kept) + JSON.stringify(attributes(kept)),
+        new RegExp('Secret|Hidden|Private|' + gone)
+      );
+      assert.deepEqual(
+        summary.relationsWithheld.map(({ database, path, name, target }) => [
+          database,
+          path,
+          name,
+          target,
+        ]),
+        [
+          [undefined, lost, 'Written by', 'Secret'],
+          [undefined, lost, 'Client', 'Hidden'],
+        ]
+      );
+      assert.equal(summary.relationsWithheldCount, 2);
+      const notices = planDifferences(summary).filter(
+        ({ code }) => code === 'relation-withheld'
+      );
+      assert.deepEqual(
+        notices.map(({ setting, count }) => [setting, count]),
+        [
+          ['Written by', 1],
+          ['Client', 1],
+        ]
+      );
+      assert.doesNotMatch(JSON.stringify(notices), /Secret|Hidden/);
+    }
+  );
+});
+
+test('a rollup keeps no name of a related row outside the import', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'Books ' + owner + '/' + rowFile('Dune', 'b'.repeat(32));
+  const lost = 'Lost/' + rowFile('Stray', 'c'.repeat(32));
+  const series = rowFile('Solaris', 'd'.repeat(32));
+  const values = propertyRows([
+    [
+      'relation',
+      'Series',
+      `<a href="../${encodeURI(series)}">Solaris</a><a href="../Private/Secret%20${'f'.repeat(32)}.html">Secret</a>`,
+    ],
+    ['rollup', 'Titles', 'Solaris, Secret'],
+    ['rollup', 'Count', '2'],
+    ['rollup', 'States', 'Reading,Done'],
+  ]);
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]:
+        'Name,Titles,Count,States\nDune,"Solaris, Secret",2,"Reading,Done"',
+      [dune]: values + page('<p>Spice</p>'),
+      [lost]: values + page('<p>Ocean</p>'),
+      [series]: page('<p>Series</p>'),
+    },
+    (summary, fetch, body) => {
+      const record = attributes(fetch(dune)!);
+      assert(record.type === 'record');
+      assert.deepEqual(
+        Object.values(record.fields).map(({ value }) => value),
+        ['Solaris', '2', 'Reading,Done']
+      );
+      assert.equal(attributes(fetch(lost)!).type, 'page');
+      assert.deepEqual(blockTexts(body(fetch(lost)!)), [
+        'Series',
+        'Solaris',
+        'Titles',
+        'Solaris',
+        'Count',
+        '2',
+        'States',
+        'Reading,Done',
+        'Ocean',
+      ]);
+      assert.deepEqual(
+        summary.relationsWithheld
+          .filter(({ name }) => name === 'Titles')
+          .map(({ path, target, reason, rollup }) => [
+            path,
+            target,
+            reason,
+            rollup,
+          ]),
+        [
+          [dune, 'Secret', 'not-found', true],
+          [lost, 'Secret', 'not-found', undefined],
+        ]
+      );
+      const notices = planDifferences(summary).filter(
+        ({ code, setting }) =>
+          code === 'relation-withheld' && setting === 'Titles'
+      );
+      assert.equal(notices.length, 2);
+      assert.doesNotMatch(
+        JSON.stringify([notices, summary.warnings]),
+        /Secret/
+      );
+    }
+  );
+});
+
+test('formulas and rollups that give what the export shows go on calculating', async () => {
+  const [tasks, projects] = ['1'.repeat(32), '2'.repeat(32)];
+  const task = (name: string, id: string) =>
+    `Tasks ${tasks}/` + rowFile(name, id.repeat(32));
+  const project = (name: string, id: string) =>
+    `Projects ${projects}/` + rowFile(name, id.repeat(32));
+  const [sand, spice] = [task('Sand', 'a'), task('Spice', 'b')];
+  const [dune, moon] = [project('Dune', 'c'), project('Moon', 'd')];
+  const cell = (...paths: string[]) =>
+    paths
+      .map((path) => {
+        const name = path.split('/')[1]!.split(' ')[0];
+        return `${name} (../${encodeURI(path)})`;
+      })
+      .join(', ');
+  const number = (value: string) =>
+    propertyRows([['number', 'Hours', value]]) + page('<p>Body</p>');
+  const row = (total: string) =>
+    propertyRows([
+      ['number', 'Planned', '4'],
+      ['rollup', 'Total', total],
+    ]) + page('<p>Body</p>');
+  const expression = (text: string) => ({ type: 'formula', expression: text });
+  const rows: RowsFile = {
+    format: 1,
+    fetchedAt: '2026-01-01T00:00:00.000Z',
+    missing: [],
+    databases: {
+      [tasks]: {
+        fields: { Name: { type: 'title' }, Hours: { type: 'number' } },
+        rows: [],
+        schemaOnly: true,
+      },
+      [projects]: {
+        fields: {
+          Name: { type: 'title' },
+          Planned: { type: 'number' },
+          Tasks: { type: 'relation' },
+          Total: {
+            type: 'rollup',
+            rollup: { relation: 'Tasks', target: 'Hours', function: 'sum' },
+          },
+          Used: expression('prop("Total") / prop("Planned")'),
+          // No cell says what this is.
+          Extra: { type: 'number' },
+          Sum: expression('prop("Extra") + prop("Planned")'),
+          Wrong: expression('prop("Planned") + 1'),
+          Today: expression('now()'),
+        },
+        rows: [],
+        schemaOnly: true,
+      },
+    },
+  };
+  await planZipRows(
+    {
+      [csvFile('Tasks', tasks)]: 'Name,Hours\nSand,2\nSpice,3',
+      [sand]: number('2'),
+      [spice]: number('3'),
+      [csvFile('Projects', projects)]: [
+        'Name,Planned,Tasks,Total,Used,Wrong,Today,Extra,Sum',
+        `Dune,4,"${cell(sand, spice)}",5,1.25,5,"May 1, 2026 9:00 AM",,4`,
+        `Moon,4,${cell(sand)},2,0.5,6,"May 1, 2026 9:00 AM",,4`,
+      ].join('\n'),
+      [dune]: row('5'),
+      [moon]: row('2'),
+    },
+    (summary, fetch) => {
+      const database = attributes(fetch(csvFile('Projects', projects))!);
+      assert(database.type === 'database');
+      const fields = Object.values(database.fields);
+      const find = (name: string) =>
+        fields.find((field) => field.name === name)!;
+      const [total, used] = [find('Total'), find('Used')];
+      assert.deepEqual(
+        [...fields]
+          .sort((a, b) => (a.index < b.index ? -1 : 1))
+          .map(({ name, type }) => [name, type]),
+        [
+          ['Planned', 'number'],
+          ['Tasks', 'relation'],
+          ['Total', 'rollup'],
+          ['Used', 'rollup'],
+          ['Wrong', 'text'],
+          ['Today', 'text'],
+          ['Extra', 'number'],
+          ['Sum', 'rollup'],
+          ['Total(Notionの値)', 'text'],
+          ['Used(Notionの値)', 'text'],
+          ['Sum(Notionの値)', 'text'],
+        ]
+      );
+      const source = attributes(fetch(csvFile('Tasks', tasks))!);
+      assert(source.type === 'database');
+      assert(total.type === 'rollup' && used.type === 'rollup');
+      assert.equal(total.relationFieldId, find('Tasks').id);
+      assert.equal(total.targetFieldId, Object.keys(source.fields)[0]);
+      assert.equal(total.aggregation, 'sum');
+      assert.equal(used.resultType, 'number');
+      assert(
+        used.expression!.includes(`[${total.id}] / [${find('Planned').id}]`)
+      );
+
+      // What Notion showed stays with the row, where no view shows it.
+      const record = attributes(fetch(dune)!);
+      assert(record.type === 'record');
+      assert.equal(record.fields[total.id], undefined);
+      const kept = find('Used(Notionの値)').id;
+      assert.deepEqual(record.fields[kept], { type: 'text', value: '1.25' });
+      const view = attributes(
+        fetch(csvFile('Projects', projects) + '#table-view')!
+      );
+      assert(view.type === 'database_view');
+      assert.equal(view.fields![kept]!.display, false);
+      assert.equal(view.fields![used.id]!.display, true);
+
+      // The export has these columns, whatever they are called now.
+      assert.equal(summary.columnsNotExported, undefined);
+
+      const why = new Map(
+        summary.calculations!.map(({ name, problems }) => [name, problems])
+      );
+      assert.equal(why.get('Used'), undefined);
+      assert.deepEqual(why.get('Today'), [{ reason: 'time', detail: 'now' }]);
+      const wrong = summary.calculations!.find(({ name }) => name === 'Wrong')!;
+      assert('different' in wrong);
+      assert.deepEqual([wrong.different!.count, wrong.different!.rows], [1, 2]);
+      assert.equal(wrong.different!.examples[0]!.calculated, '5');
+    },
+    false,
+    undefined,
+    false,
+    rows
+  );
+});
+
+test('a link to a database inside another page leads to that database', async () => {
+  const tasks = '2'.repeat(32);
+  const gone = '8'.repeat(32);
+  const home = rowFile('Home', '1'.repeat(32));
+  const note = rowFile('Note', '5'.repeat(32));
+  const hrefs = [
+    `Home/Tasks%20${tasks}.csv`,
+    `Home/Tasks%20${tasks}_all.csv`,
+    `Home/Tasks%20${tasks}`,
+    `/${tasks}?v=${'9'.repeat(32)}`,
+    `https://www.notion.so/${tasks}?v=${'9'.repeat(32)}&amp;pvs=21`,
+  ];
+  for (const endings of [['.csv'], ['_all.csv'], ['.csv', '_all.csv']])
+    await planZipRows(
+      {
+        [home]: page(
+          `<div id="${tasks}" class="collection-content"><h4 class="collection-title">Tasks</h4><a href="Home/Tasks%20${tasks}${endings.at(-1)}"><code>Tasks</code></a></div>`
+        ),
+        ...Object.fromEntries(
+          endings.map((ending) => [
+            `Home/Tasks ${tasks}${ending}`,
+            'Name,State\nFirst,Open',
+          ])
+        ),
+        [note]: page(
+          hrefs
+            .map((href, i) => `<p>See <a href="${href}">link ${i}</a> now</p>`)
+            .join('') + `<p>See <a href="Home/Gone%20${gone}">gone</a> now</p>`
+        ),
+      },
+      (summary, fetch, body) => {
+        assert.equal(summary.databases, 1);
+        assert.equal(summary.attachments, 0);
+        const database = fetch(`Home/Tasks ${tasks}${endings[0]}`)!;
+        const { blocks } = JSON.parse(body(fetch(note)!)) as {
+          blocks: Record<
+            string,
+            {
+              content?: {
+                text?: string;
+                marks?: { type: string; attrs?: { href?: string } }[];
+              }[];
+            }
+          >;
+        };
+        const links = new Map(
+          Object.values(blocks).flatMap(({ content }) =>
+            (content ?? []).flatMap(({ text, marks }) => {
+              const link = marks?.find(({ type }) => type === 'link');
+              return link ? [[text, String(link.attrs?.href)] as const] : [];
+            })
+          )
+        );
+        for (const [i, href] of hrefs.entries())
+          assert(links.get('link ' + i)?.includes(database.id), href);
+        assert.equal(links.get('gone'), 'https://www.notion.so/' + gone);
+      }
+    );
 });

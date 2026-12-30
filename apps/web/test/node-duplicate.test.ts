@@ -348,7 +348,7 @@ const addPage = async (
 
 it('copies a page beside the original without what belongs to the original', async () => {
   const env = await setup();
-  const page = await addPage(env);
+  const page = await addPage(env, { locked: true });
   const list = block(page, 'a1', { type: 'bulletList' });
   const item = block(list.id, 'a0', { type: 'listItem' });
   const line = block(item.id, 'a0', { content: text('Inside a list') });
@@ -447,6 +447,8 @@ it('keeps the two bodies apart when either is edited', async () => {
   const page = await addPage(env);
   const line = block(page, 'a0', { content: text('Original') });
   env.saveBody(page, content(line));
+  // An edit of the original needs the original on this device.
+  await env.holdBody(page, '3');
   const { nodeId } = await env.duplicate(page);
   const before = await env.body(nodeId);
 
@@ -457,6 +459,9 @@ it('keeps the two bodies apart when either is edited', async () => {
     content({ ...line, content: text('Changed later') })
   )!;
   await env.documents.updateDocument(page, edit);
+  expect((await env.body(page))!.blocks[line.id]!.content![0]!.text).toBe(
+    'Changed later'
+  );
   expect(await env.body(nodeId)).toEqual(before);
 
   // Edit the copy.
@@ -663,6 +668,40 @@ it.each([
   expect(
     await env.database.selectFrom('local_files').selectAll().execute()
   ).toEqual([]);
+});
+
+it('copies nothing while the server cannot read an attachment', async () => {
+  const env = await setup();
+  const page = await addPage(env);
+  const file = await env.addFile(page, 'still.png');
+  env.saveBody(page, content(block(page, 'a0', { id: file, type: 'file' })));
+  env.remoteFiles.set(file, httpError(503));
+  const before = await env.count();
+
+  // Leaving it out, as for a file that is gone, would lose it in the copy.
+  await expect(
+    env.duplicates.duplicate(page, generateId(IdType.Page))
+  ).rejects.toThrow(/try again later/);
+  expect(await env.count()).toBe(before);
+  expect(env.bytes.size).toBe(0);
+});
+
+it('copies nothing while a file shown from elsewhere cannot be asked for', async () => {
+  const env = await setup();
+  const page = await addPage(env);
+  const file = generateId(IdType.File);
+  env.saveBody(page, content(block(page, 'a0', { id: file, type: 'file' })));
+  const fetch = vi.fn(async (by: string, _id: string) =>
+    by === 'id' ? 'failed' : 'ready'
+  );
+  Object.assign(env.workspace, { fileAhead: { fetch } });
+  const before = await env.count();
+
+  await expect(
+    env.duplicates.duplicate(page, generateId(IdType.Page))
+  ).rejects.toThrow(/not on this device/);
+  expect(fetch).toHaveBeenCalledWith('id', file);
+  expect(await env.count()).toBe(before);
 });
 
 it('writes all of the copy or none of it', async () => {
@@ -920,6 +959,14 @@ it('leaves subpages out while the workspace is still arriving', async () => {
     skippedChildren: 1,
     childrenUnknown: true,
   });
+});
+
+it('says so when the archived pages under a page cannot be asked for', async () => {
+  const env = await setup();
+  const page = await addPage(env);
+  Object.assign(env.workspace, { archives: { open: async () => 'failed' } });
+  const report = await env.duplicates.duplicate(page, generateId(IdType.Page));
+  expect(report).toMatchObject({ copiedChildren: 0, childrenUnknown: true });
 });
 
 it('leaves subpages out when there are too many to copy in one piece', async () => {

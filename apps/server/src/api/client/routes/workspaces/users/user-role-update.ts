@@ -13,8 +13,14 @@ import {
   type WorkspaceRoleDenial,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { isRaisedWhileSuspended } from '@colanode/server/lib/account-suspension';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import {
+  clearMemberAccess,
+  publishClearedAccess,
+  readPreviousAccess,
+} from '@colanode/server/lib/member-access';
 
 const denialMessages: Record<WorkspaceRoleDenial, string> = {
   'not-manager': 'Only owners and admins can change roles in this workspace.',
@@ -29,6 +35,23 @@ export const userRoleUpdateRoute: FastifyPluginCallbackZod = (
   _,
   done
 ) => {
+  instance.get(
+    '/:userId/previous-access',
+    { schema: { params: z.object({ userId: z.string() }) } },
+    async (request, reply) => {
+      const workspace = request.workspace;
+      if (!hasWorkspaceRole(workspace.user.role, 'admin'))
+        return reply.code(403).send({
+          code: ApiErrorCode.UserUpdateNoAccess,
+          message: denialMessages['not-manager'],
+        });
+      return readPreviousAccess(database, {
+        workspaceId: workspace.id,
+        userId: request.params.userId,
+      });
+    }
+  );
+
   instance.route({
     method: 'PATCH',
     url: '/:userId/role',
@@ -90,15 +113,25 @@ export const userRoleUpdateRoute: FastifyPluginCallbackZod = (
           kind: workspace.kind,
         });
         if (denial) return { denial } as const;
+        if (await isRaisedWhileSuspended(tx, target, input.role))
+          return { denial: 'unavailable' } as const;
 
         // A role change may retain an active member, but must not reactivate a
         // removed membership.
-        if (
-          appliesInvitationPolicy &&
-          (target.status !== UserStatus.Active || target.role === 'none')
-        ) {
+        const returns =
+          input.role !== 'none' &&
+          (target.status !== UserStatus.Active || target.role === 'none');
+        if (appliesInvitationPolicy && returns) {
           return { denial: 'invitations-disabled' } as const;
         }
+        const cleared =
+          returns && !input.restoreAccess
+            ? await clearMemberAccess(tx, {
+                workspaceId: workspace.id,
+                userId: target.id,
+                actorUserId: workspace.user.id,
+              })
+            : [];
 
         const updatedUser = await tx
           .updateTable('users')
@@ -112,7 +145,7 @@ export const userRoleUpdateRoute: FastifyPluginCallbackZod = (
           })
           .where('id', '=', target.id)
           .executeTakeFirstOrThrow();
-        return { updatedUser } as const;
+        return { updatedUser, cleared } as const;
       });
 
       if (result.denial === 'not-found') {
@@ -127,6 +160,12 @@ export const userRoleUpdateRoute: FastifyPluginCallbackZod = (
           message: 'This server disables invitations to personal workspaces.',
         });
       }
+      if (result.denial === 'unavailable') {
+        return reply.code(403).send({
+          code: ApiErrorCode.UserUpdateNoAccess,
+          message: 'This person cannot be given this role.',
+        });
+      }
       if (result.denial) {
         return reply.code(403).send({
           code: ApiErrorCode.UserUpdateNoAccess,
@@ -134,6 +173,7 @@ export const userRoleUpdateRoute: FastifyPluginCallbackZod = (
         });
       }
       const { updatedUser } = result;
+      publishClearedAccess(result.cleared);
 
       eventBus.publish({
         type: 'user.updated',

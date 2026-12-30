@@ -14,6 +14,10 @@ export enum ApiErrorCode {
   AccountOtpInvalid = 'account_otp_invalid',
   AccountOtpTooManyAttempts = 'account_otp_too_many_attempts',
   AccountPendingVerification = 'account_pending_verification',
+  AccountSuspended = 'account_suspended',
+  ServerAwaitingSetup = 'server_awaiting_setup',
+  SetupLinkInvalid = 'setup_link_invalid',
+  AccountOnlyOwner = 'account_only_owner',
   EmailOrPasswordIncorrect = 'email_or_password_incorrect',
   CurrentPasswordIncorrect = 'current_password_incorrect',
   PasswordNotSet = 'password_not_set',
@@ -34,6 +38,8 @@ export enum ApiErrorCode {
   FileNotFound = 'file_not_found',
   FileNoAccess = 'file_no_access',
   FileNotReady = 'file_not_ready',
+  FileUnavailable = 'file_unavailable',
+  ServerStorageLow = 'server_storage_low',
   FileOwnerMismatch = 'file_owner_mismatch',
   FileAlreadyUploaded = 'file_already_uploaded',
   FileUploadInitFailed = 'file_upload_init_failed',
@@ -56,6 +62,7 @@ export enum ApiErrorCode {
   TokenInvalid = 'token_invalid',
   SessionExpired = 'session_expired',
   RootNotFound = 'root_not_found',
+  IpNotAllowed = 'ip_not_allowed',
 
   ValidationError = 'validation_error',
   TooManyRequests = 'too_many_requests',
@@ -67,6 +74,7 @@ export enum ApiErrorCode {
 }
 
 export const SESSION_EXPIRED_SOCKET_CODE = 4001;
+export const IP_NOT_ALLOWED_SOCKET_CODE = 4003;
 
 export const apiErrorOutputSchema = z.object({
   message: z.string(),

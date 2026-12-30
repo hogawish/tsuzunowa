@@ -15,6 +15,7 @@ import {
 } from '@colanode/ui/components/ui/collapsible';
 import { Link } from '@colanode/ui/components/ui/link';
 import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
+import { useActiveNodePath } from '@colanode/ui/contexts/active-node-path';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { cn } from '@colanode/ui/lib/utils';
 import { sortViews } from '@colanode/ui/lib/view-order';
@@ -26,6 +27,7 @@ interface DatabaseSidebarItemProps {
 export const DatabaseSidebarItem = ({ database }: DatabaseSidebarItemProps) => {
   const workspace = useWorkspace();
   const [open, setOpen] = useState(false);
+  const { currentId } = useActiveNodePath();
 
   const viewsQuery = useLiveQuery(
     (q) =>
@@ -50,11 +52,7 @@ export const DatabaseSidebarItem = ({ database }: DatabaseSidebarItemProps) => {
   const hasViews = views.length > 0;
 
   return (
-    <Collapsible
-      open={open}
-      onOpenChange={setOpen}
-      className="group/database-item w-full"
-    >
+    <Collapsible open={open} onOpenChange={setOpen} className="w-full">
       <Link
         from="/workspace/$userId"
         to="$nodeId"
@@ -64,7 +62,8 @@ export const DatabaseSidebarItem = ({ database }: DatabaseSidebarItemProps) => {
           <div
             className={cn(
               'group/database-row sidebar-row text-sm flex h-7 min-w-0 items-center gap-2 rounded-md px-2 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground cursor-pointer',
-              isActive &&
+              // Also for a row opened from it, which has no line of its own.
+              (isActive || currentId === database.id) &&
                 'sidebar-current bg-sidebar-accent text-sidebar-accent-foreground font-medium'
             )}
           >
@@ -77,15 +76,24 @@ export const DatabaseSidebarItem = ({ database }: DatabaseSidebarItemProps) => {
                     e.stopPropagation();
                     setOpen(!open);
                   }}
-                  className="flex items-center cursor-pointer rounded-sm hover:bg-sidebar-border"
+                  // Easier to hit than the arrow alone. Beside it, the database opens.
+                  className="-m-1 flex cursor-pointer items-center rounded-sm p-1 hover:bg-sidebar-border"
                 >
                   <Avatar
                     id={database.id}
                     avatar={database.avatar}
                     name={database.name}
-                    className="group-hover/database-row:hidden group-data-[state=closed]/database-item:hidden size-4 shrink-0"
+                    className={cn(
+                      'size-4 shrink-0',
+                      open ? 'group-hover/database-row:hidden' : 'hidden'
+                    )}
                   />
-                  <ChevronRight className="hidden transition-transform group-hover/database-row:block group-data-[state=closed]/database-item:block group-data-[state=open]/database-item:rotate-90 size-4 shrink-0" />
+                  <ChevronRight
+                    className={cn(
+                      'size-4 shrink-0 transition-transform',
+                      open && 'hidden rotate-90 group-hover/database-row:block'
+                    )}
+                  />
                 </button>
               </CollapsibleTrigger>
             ) : (

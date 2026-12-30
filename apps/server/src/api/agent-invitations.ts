@@ -14,10 +14,15 @@ import {
   canManageMembershipSpace,
   canReactivateMembership,
 } from '@colanode/server/lib/agent-management';
+import { accountStatusBeforeSuspension } from '@colanode/server/lib/account-suspension';
 import { agentId, recordAgentEvent } from '@colanode/server/lib/agent-keys';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { getOrCreateInvitationAccount } from '@colanode/server/lib/workspace-invitations';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import {
+  clearMemberAccessAsManager,
+  publishClearedAccess,
+} from '@colanode/server/lib/member-access';
 import { jobService } from '@colanode/server/services/job-service';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
 
@@ -53,7 +58,7 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
               'users.email',
               'users.role',
               'users.status',
-              'accounts.status as accountStatus',
+              accountStatusBeforeSuspension.as('accountStatus'),
             ])
             .where('users.workspace_id', '=', request.params.workspaceId)
             .orderBy('users.id')
@@ -152,7 +157,13 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             existing.status === UserStatus.Active &&
             existing.role !== 'none'
           )
-            return { member: existing, created: false, changed: false };
+            return {
+              member: existing,
+              created: false,
+              changed: false,
+              cleared: [],
+            };
+          if (current.status === AccountStatus.Suspended) return null;
           if (
             existing &&
             !(await canReactivateMembership(
@@ -163,6 +174,13 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             ))
           )
             return null;
+          const cleared = existing
+            ? await clearMemberAccessAsManager(
+                tx,
+                { workspaceId, userId: existing.id },
+                manager.account_id
+              )
+            : [];
           const saved = existing
             ? await tx
                 .updateTable('users')
@@ -200,12 +218,13 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             manager.account_id,
             existing ? 'invite.restore' : 'invite.create'
           );
-          return { member: saved, created: !existing, changed: true };
+          return { member: saved, created: !existing, changed: true, cleared };
         },
         'membership'
       );
       if (!result) return reply.code(403).send(denied);
       const user = result.member;
+      publishClearedAccess(result.cleared);
       if (result.changed) {
         const event = {
           userId: user.id,
@@ -260,6 +279,7 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             target.role === 'none' ||
             target.role === 'owner' ||
             target.accountStatus === AccountStatus.Active ||
+            target.accountStatus === AccountStatus.Suspended ||
             !allowsWorkspaceInvitations(target.kind)
           )
             return null;
@@ -298,7 +318,7 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
               'users.id',
               'users.account_id',
               'users.role',
-              'accounts.status as accountStatus',
+              accountStatusBeforeSuspension.as('accountStatus'),
             ])
             .where('users.id', '=', userId)
             .where('users.workspace_id', '=', workspaceId)

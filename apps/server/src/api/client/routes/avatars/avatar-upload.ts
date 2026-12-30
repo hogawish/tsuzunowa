@@ -1,14 +1,11 @@
 import { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
-import sharp from 'sharp';
 
 import {
   ApiErrorCode,
   apiErrorOutputSchema,
   avatarUploadOutputSchema,
-  generateId,
-  IdType,
 } from '@colanode/core';
-import { storage } from '@colanode/server/lib/storage';
+import { saveAvatar } from '@colanode/server/lib/avatars';
 
 const ALLOWED_MIME_TYPES = [
   'image/jpeg',
@@ -57,20 +54,8 @@ export const avatarUploadRoute: FastifyPluginCallbackZod = (
           });
         }
 
-        const buffer = request.body as Buffer;
-        const jpegBuffer = await sharp(buffer)
-          .resize({
-            width: 500,
-            height: 500,
-            fit: 'inside',
-          })
-          .jpeg()
-          .toBuffer();
-
-        const avatarId = generateId(IdType.Avatar);
-        await storage.upload(`avatars/${avatarId}.jpeg`, jpegBuffer, 'image/jpeg');
-
-        return { success: true, id: avatarId };
+        const id = await saveAvatar(request.body as Buffer);
+        return { success: true, id };
       } catch {
         return reply.code(500).send({
           code: ApiErrorCode.AvatarUploadFailed,

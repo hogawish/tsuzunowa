@@ -42,6 +42,7 @@ import {
   TableRowNode,
   TaskItemNode,
   TaskListNode,
+  TextAlignExtension,
   TextNode,
   ToggleNode,
   UnderlineMark,
@@ -56,6 +57,7 @@ export const getDocumentSchema = () =>
   (schema ??= getSchema([
     IdExtension,
     BlockIndentExtension,
+    TextAlignExtension,
     DocumentNode,
     PageNode,
     FolderNode,
@@ -202,7 +204,11 @@ const fitMarks = (block: string, marks: readonly Mark[]): Mark[] => {
   if (allowed.length < 2 || !allowed.some((mark) => mark.type === 'code'))
     return allowed;
   const linked = allowed.some((mark) => mark.type === 'link');
-  return allowed.filter((mark) => (mark.type === 'code') !== linked);
+  return allowed.filter((mark) =>
+    linked
+      ? mark.type !== 'code'
+      : mark.type === 'code' || !known.code!.excludes(known[mark.type]!)
+  );
 };
 
 const fitLeaves = (

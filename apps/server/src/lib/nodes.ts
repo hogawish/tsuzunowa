@@ -2,18 +2,23 @@ import { sql, type Kysely, type Transaction } from 'kysely';
 import { cloneDeep, isEqual } from 'lodash-es';
 
 import {
+  adaptLateFields,
+  adaptLateView,
   CanCreateNodeContext,
   CanDeleteNodeContext,
   CanUpdateAttributesContext,
+  carryLateValues,
   CreateNodeMutationData,
   DeleteNodeMutationData,
   extractNodeCollaborators,
+  FieldValue,
   generateId,
   getNodeModel,
   IdType,
   Node,
   NodeAttributes,
   MutationStatus,
+  UserStatus,
   NodeState,
   NodeCatchUpRequest,
   NodeCatchUpUpdate,
@@ -50,7 +55,14 @@ import {
   nodeTiming,
   nodeTimingEnabled,
 } from '@colanode/server/lib/node-create-timing';
-import { storage } from '@colanode/server/lib/storage';
+import {
+  deleteStoredFile,
+  deleteUploadRow,
+} from '@colanode/server/lib/storage/stored-files';
+import {
+  findRaisedCollaborators,
+  includesSuspendedMember,
+} from '@colanode/server/lib/suspended-members';
 import { jobService } from '@colanode/server/services/job-service';
 import { WorkspaceContext } from '@colanode/server/types/api';
 import {
@@ -62,6 +74,23 @@ import {
 const logger = createLogger('server:lib:nodes');
 
 const UPDATE_RETRIES_LIMIT = 10;
+
+const collaboratorsBelongToWorkspace = async (
+  workspaceId: string,
+  collaboratorIds: string[],
+  connection: Kysely<DatabaseSchema> = database
+): Promise<boolean> => {
+  if (collaboratorIds.length === 0) return true;
+  const users = await connection
+    .selectFrom('users')
+    .select('id')
+    .where('id', 'in', collaboratorIds)
+    .where('workspace_id', '=', workspaceId)
+    .where('status', '=', UserStatus.Active)
+    .where('role', '!=', 'none')
+    .execute();
+  return users.length === collaboratorIds.length;
+};
 
 const canWriteNodeAttributes = async (
   workspaceId: string,
@@ -127,6 +156,24 @@ export const fetchNode = async (nodeId: string): Promise<SelectNode | null> => {
     .executeTakeFirst();
 
   return result ?? null;
+};
+
+/**
+ * Waits for a move into or out of a Space, and holds off the next one until
+ * the transaction ends. A tombstone written without this could get its
+ * revision ahead of those of the move, and devices would skip the others.
+ */
+export const waitForSpaceMoves = async (
+  trx: Transaction<DatabaseSchema>,
+  rootId: string
+) => {
+  await trx
+    .selectFrom('node_paths')
+    .select('level')
+    .where('ancestor_id', '=', rootId)
+    .where('descendant_id', '=', rootId)
+    .forShare()
+    .execute();
 };
 
 export const fetchNodeUpdates = async (
@@ -400,6 +447,7 @@ export const persistNodeUpdate = async (
     .updateTable('nodes')
     .set({
       attributes: JSON.stringify(attributes),
+      root_id: node.root_id,
       updated_at: date,
       updated_by: userId,
       revision: revision.revision,
@@ -453,6 +501,68 @@ export const publishNodeUpdate = ({
   }
 };
 
+/**
+ * Brings what a device wrote before it knew of a change of a column's type to
+ * the column as it is now. `isCurrent` says, once the write holds the Space,
+ * whether the columns it was read with are still the ones there.
+ */
+const adaptLateAttributes = async (
+  before: NodeAttributes | null,
+  after: NodeAttributes,
+  tree: SelectNode[]
+): Promise<{
+  attributes: NodeAttributes;
+  isCurrent: (trx: Transaction<DatabaseSchema>) => Promise<boolean>;
+}> => {
+  const asIs = { attributes: after, isCurrent: async () => true };
+  if (after.type === 'database') {
+    if (before?.type !== 'database') return asIs;
+    const fields = adaptLateFields(before.fields, after.fields);
+    return isEqual(fields, after.fields)
+      ? asIs
+      : { ...asIs, attributes: { ...after, fields } };
+  }
+  if (after.type !== 'record' && after.type !== 'database_view') return asIs;
+
+  const databaseId =
+    after.type === 'record' ? after.databaseId : after.parentId;
+  const node =
+    tree.find(({ id }) => id === databaseId) ?? (await fetchNode(databaseId));
+  if (node?.attributes.type !== 'database') return asIs;
+  const { fields } = node.attributes;
+  let attributes: NodeAttributes = after;
+  if (after.type === 'database_view') {
+    const view = adaptLateView(after, fields);
+    if (!isEqual(view, after)) attributes = view;
+  } else {
+    const changes = carryLateValues(
+      before?.type === 'record' ? before.fields : {},
+      after.fields,
+      fields
+    );
+    if (Object.keys(changes).length)
+      attributes = {
+        ...after,
+        fields: Object.fromEntries(
+          Object.entries({ ...after.fields, ...changes }).filter(
+            (entry): entry is [string, FieldValue] => entry[1] !== null
+          )
+        ),
+      };
+  }
+  return {
+    attributes,
+    isCurrent: async (trx) => {
+      const current = await trx
+        .selectFrom('nodes')
+        .select('revision')
+        .where('id', '=', databaseId)
+        .executeTakeFirst();
+      return !current || current.revision === node.revision;
+    },
+  };
+};
+
 export const createNodeFromMutation = async (
   workspace: WorkspaceContext,
   mutation: CreateNodeMutationData
@@ -461,11 +571,13 @@ export const createNodeFromMutation = async (
   const existingNode = await fetchNode(mutation.nodeId);
   lap?.('existing');
   if (existingNode) {
-    return MutationStatus.OK;
+    return existingNode.workspace_id === workspace.id
+      ? MutationStatus.OK
+      : MutationStatus.NOT_FOUND;
   }
 
   const ydoc = new YDoc(mutation.data);
-  const attributes = ydoc.getObject<NodeAttributes>();
+  let attributes = ydoc.getObject<NodeAttributes>();
   lap?.('decode');
   const allowed = await canWriteNodeAttributes(workspace.id, attributes);
   lap?.('writePolicy');
@@ -485,6 +597,13 @@ export const createNodeFromMutation = async (
 
   const tree = parentId ? await fetchNodeTree(parentId) : [];
   lap?.('ancestors');
+  if (
+    parentId &&
+    (tree.at(-1)?.id !== parentId ||
+      tree.some((node) => node.workspace_id !== workspace.id))
+  ) {
+    return MutationStatus.NOT_FOUND;
+  }
   const canCreateNodeContext: CanCreateNodeContext = {
     user: {
       id: workspace.user.id,
@@ -499,6 +618,13 @@ export const createNodeFromMutation = async (
 
   if (!model.canCreate(canCreateNodeContext)) {
     return MutationStatus.FORBIDDEN;
+  }
+
+  // A row made on a device that had not seen a change of a column's type.
+  const late = await adaptLateAttributes(null, attributes, tree);
+  if (late.attributes !== attributes) {
+    ydoc.update(model.attributesSchema, late.attributes);
+    attributes = ydoc.getObject<NodeAttributes>();
   }
 
   const rootId = tree[0]?.id ?? mutation.nodeId;
@@ -518,8 +644,30 @@ export const createNodeFromMutation = async (
     const result = await database.transaction().execute(async (trx) => {
       lap?.('transactionStart');
       if (
+        !(await collaboratorsBelongToWorkspace(
+          workspace.id,
+          collaborationsToCreate.map((row) => row.collaborator_id),
+          trx
+        ))
+      ) {
+        return null;
+      }
+      if (parentId) {
+        const parent = await trx
+          .selectFrom('nodes')
+          .select(['id', 'root_id'])
+          .where('id', '=', parentId)
+          .where('workspace_id', '=', workspace.id)
+          .executeTakeFirst();
+        if (!parent || parent.root_id !== rootId) return null;
+      }
+      if (
         attributes.type === 'space' &&
-        !(await canCreateSpace(workspace, trx))
+        (!(await canCreateSpace(workspace, trx)) ||
+          (await includesSuspendedMember(
+            trx,
+            Object.keys(attributes.collaborators)
+          )))
       ) {
         return null;
       }
@@ -543,6 +691,8 @@ export const createNodeFromMutation = async (
       if (!createdNodeUpdate) {
         throw new Error('Failed to create node update');
       }
+      if (!(await late.isCurrent(trx)))
+        throw new Error('The columns of the database changed');
 
       const createdNode = await trx
         .insertInto('nodes')
@@ -616,7 +766,9 @@ export const updateNodeFromMutation = async (
       .executeTakeFirst();
 
     if (existingNodeUpdate) {
-      return MutationStatus.OK;
+      return existingNodeUpdate.workspace_id === workspace.id
+        ? MutationStatus.OK
+        : MutationStatus.NOT_FOUND;
     }
 
     const result = await tryUpdateNodeFromMutation(workspace, mutation);
@@ -644,6 +796,9 @@ const tryUpdateNodeFromMutation = async (
 
   const node = tree[tree.length - 1];
   if (!node || node.id !== mutation.nodeId) {
+    return { type: 'success', output: MutationStatus.NOT_FOUND };
+  }
+  if (tree.some((ancestor) => ancestor.workspace_id !== workspace.id)) {
     return { type: 'success', output: MutationStatus.NOT_FOUND };
   }
 
@@ -686,6 +841,15 @@ const tryUpdateNodeFromMutation = async (
       attributes = ydoc.getObject<NodeAttributes>();
     }
   }
+  const late = await adaptLateAttributes(previousAttributes, attributes, tree);
+  if (late.attributes !== attributes) {
+    const carried = ydoc.update(
+      getNodeModel(node.type).attributesSchema,
+      late.attributes
+    );
+    if (carried) update = mergeUpdates([update, carried]);
+    attributes = ydoc.getObject<NodeAttributes>();
+  }
   // Parent changes must use the authorized subtree move transaction.
   if (
     ('parentId' in attributes ? attributes.parentId : null) !== node.parent_id
@@ -724,60 +888,87 @@ const tryUpdateNodeFromMutation = async (
     attributes
   );
 
+  const raised =
+    attributes.type === 'space'
+      ? findRaisedCollaborators(
+          extractNodeCollaborators(node.attributes),
+          attributes.collaborators
+        )
+      : [];
+
   try {
-    const { createdCollaborations, updatedCollaborations } = await database
-      .transaction()
-      .execute(async (trx) => {
-        const createdNodeUpdate = await trx
-          .insertInto('node_updates')
-          .returningAll()
-          .values({
-            id: mutation.updateId,
-            node_id: mutation.nodeId,
-            root_id: node.root_id,
-            workspace_id: workspace.id,
-            data: update,
-            created_at: new Date(mutation.createdAt),
-            created_by: workspace.user.id,
-          })
-          .executeTakeFirst();
+    const result = await database.transaction().execute(async (trx) => {
+      if (await includesSuspendedMember(trx, raised)) return null;
+      if (
+        !(await collaboratorsBelongToWorkspace(
+          workspace.id,
+          [
+            ...Object.keys(collaboratorChanges.addedCollaborators),
+            ...Object.keys(collaboratorChanges.updatedCollaborators),
+          ],
+          trx
+        ))
+      ) {
+        return null;
+      }
+      const createdNodeUpdate = await trx
+        .insertInto('node_updates')
+        .returningAll()
+        .values({
+          id: mutation.updateId,
+          node_id: mutation.nodeId,
+          root_id: node.root_id,
+          workspace_id: workspace.id,
+          data: update,
+          created_at: new Date(mutation.createdAt),
+          created_by: workspace.user.id,
+        })
+        .executeTakeFirst();
 
-        if (!createdNodeUpdate) {
-          throw new Error('Failed to create node update');
-        }
+      if (!createdNodeUpdate) {
+        throw new Error('Failed to create node update');
+      }
+      if (!(await late.isCurrent(trx)))
+        throw new Error('The columns of the database changed');
 
-        const updatedNode = await trx
-          .updateTable('nodes')
-          .returningAll()
-          .set({
-            attributes: attributesJson,
-            updated_at: new Date(mutation.createdAt),
-            updated_by: workspace.user.id,
-            revision: createdNodeUpdate.revision,
-          })
-          .where('id', '=', mutation.nodeId)
-          .where('revision', '=', node.revision)
-          .executeTakeFirst();
+      const updatedNode = await trx
+        .updateTable('nodes')
+        .returningAll()
+        .set({
+          attributes: attributesJson,
+          updated_at: new Date(mutation.createdAt),
+          updated_by: workspace.user.id,
+          revision: createdNodeUpdate.revision,
+        })
+        .where('id', '=', mutation.nodeId)
+        .where('workspace_id', '=', workspace.id)
+        .where('revision', '=', node.revision)
+        .executeTakeFirst();
 
-        if (!updatedNode) {
-          throw new Error('Failed to update node');
-        }
+      if (!updatedNode) {
+        throw new Error('Failed to update node');
+      }
 
-        const { createdCollaborations, updatedCollaborations } =
-          await applyCollaboratorUpdates(
-            trx,
-            mutation.nodeId,
-            workspace.user.id,
-            workspace.id,
-            collaboratorChanges
-          );
+      const { createdCollaborations, updatedCollaborations } =
+        await applyCollaboratorUpdates(
+          trx,
+          mutation.nodeId,
+          workspace.user.id,
+          workspace.id,
+          collaboratorChanges
+        );
 
-        return {
-          updatedNode,
-          createdCollaborations,
-          updatedCollaborations,
-        };
-      });
+      return {
+        updatedNode,
+        createdCollaborations,
+        updatedCollaborations,
+      };
+    });
+
+    if (!result) {
+      return { type: 'success', output: MutationStatus.FORBIDDEN };
+    }
+    const { createdCollaborations, updatedCollaborations } = result;
 
     eventBus.publish({
       type: 'node.updated',
@@ -814,6 +1005,18 @@ export const deleteNodeFromMutation = async (
   workspace: WorkspaceContext,
   mutation: DeleteNodeMutationData
 ): Promise<MutationStatus> => {
+  for (let count = 0; count < UPDATE_RETRIES_LIMIT; count++) {
+    const status = await tryDeleteNodeFromMutation(workspace, mutation);
+    if (status !== null) return status;
+  }
+  return MutationStatus.INTERNAL_SERVER_ERROR;
+};
+
+/** Null means the node went to another Space, where access may differ. */
+const tryDeleteNodeFromMutation = async (
+  workspace: WorkspaceContext,
+  mutation: DeleteNodeMutationData
+): Promise<MutationStatus | null> => {
   const tree = await fetchNodeTree(mutation.nodeId);
   if (tree.length === 0) {
     return MutationStatus.OK;
@@ -822,6 +1025,9 @@ export const deleteNodeFromMutation = async (
   const node = tree[tree.length - 1];
   if (!node || node.id !== mutation.nodeId) {
     return MutationStatus.OK;
+  }
+  if (tree.some((ancestor) => ancestor.workspace_id !== workspace.id)) {
+    return MutationStatus.NOT_FOUND;
   }
 
   const model = getNodeModel(node.type);
@@ -841,15 +1047,18 @@ export const deleteNodeFromMutation = async (
     return MutationStatus.FORBIDDEN;
   }
 
-  const { deletedNode } = await database.transaction().execute(async (trx) => {
+  const deletedNode = await database.transaction().execute(async (trx) => {
+    await waitForSpaceMoves(trx, node.root_id);
     const deletedNode = await trx
       .deleteFrom('nodes')
       .returningAll()
       .where('id', '=', mutation.nodeId)
+      .where('workspace_id', '=', workspace.id)
+      .where('root_id', '=', node.root_id)
       .executeTakeFirst();
 
     if (!deletedNode) {
-      throw new Error('Failed to delete node');
+      return null;
     }
 
     const createdTombstone = await trx
@@ -859,6 +1068,7 @@ export const deleteNodeFromMutation = async (
         id: node.id,
         root_id: node.root_id,
         workspace_id: node.workspace_id,
+        node_revision: deletedNode.revision,
         deleted_at: new Date(mutation.deletedAt),
         deleted_by: workspace.user.id,
       })
@@ -868,10 +1078,10 @@ export const deleteNodeFromMutation = async (
       throw new Error('Failed to create tombstone');
     }
 
-    return {
-      deletedNode,
-    };
+    return deletedNode;
   });
+
+  if (!deletedNode) return null;
 
   if (deletedNode.type === 'file') {
     const upload = await database
@@ -881,12 +1091,9 @@ export const deleteNodeFromMutation = async (
       .executeTakeFirst();
 
     if (upload) {
-      await storage.delete(upload.path);
+      await deleteStoredFile(upload);
 
-      await database
-        .deleteFrom('uploads')
-        .where('file_id', '=', mutation.nodeId)
-        .execute();
+      await deleteUploadRow(upload.file_id, upload.upload_id);
     }
   }
 

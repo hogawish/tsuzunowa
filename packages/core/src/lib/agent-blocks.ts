@@ -6,6 +6,7 @@ import {
 } from '@colanode/core/lib/agent-input';
 import { resolveColumnWidths } from '@colanode/core/lib/column-widths';
 import { EditorNodeTypes } from '@colanode/core/lib/constants';
+import { readContainerIcon } from '@colanode/core/lib/container-icon';
 import { generateId, IdType } from '@colanode/core/lib/id';
 import { generateFractionalIndex } from '@colanode/core/lib/nodes';
 import { compareString } from '@colanode/core/lib/utils';
@@ -25,6 +26,7 @@ export const AGENT_BLOCK_LIMITS = {
 /** The highlight and block background colors of the editor. */
 export const agentBackgroundColors = [
   'gray',
+  'brown',
   'orange',
   'yellow',
   'green',
@@ -38,10 +40,7 @@ export const agentTextColors = [
   'navy',
   ...agentBackgroundColors,
 ] as const;
-export const agentContainerColors = [
-  'brown',
-  ...agentBackgroundColors,
-] as const;
+export const agentContainerColors = agentBackgroundColors;
 
 const linkSchema = z
   .string()
@@ -184,7 +183,13 @@ const blockTypes = [
   z.strictObject({
     type: z.literal('container'),
     text: richTextSchema.optional(),
-    icon: z.string().max(32).optional(),
+    icon: z
+      .string()
+      .refine(
+        (value) => readContainerIcon(value) !== null,
+        'Use one emoji, or the ID of an uploaded icon image'
+      )
+      .optional(),
     background: z.enum(agentContainerColors).optional(),
     children,
   }),

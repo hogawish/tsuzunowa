@@ -67,6 +67,7 @@ const kysely: KyselyService = {
 const files: FileSystem = {
   makeDirectory: async (dir) => void fs.mkdirSync(dir, { recursive: true }),
   exists: async (file) => fs.existsSync(file),
+  size: async (file) => fs.statSync(file).size,
   delete: async (file) => fs.rmSync(file, { recursive: true, force: true }),
   copy: async (from, to) => fs.copyFileSync(from, to),
   readStream: async (file) => fs.readFileSync(file),

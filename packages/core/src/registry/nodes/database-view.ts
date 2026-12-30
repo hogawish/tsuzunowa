@@ -128,6 +128,9 @@ export const databaseViewAttributesSchema = z.object({
   // when the view follows each reader's own default.
   rowsPerPage: z.number().int().positive().nullable().optional(),
   nameWidth: z.number().nullable().optional(),
+  // Whether a table shows the whole of a long value on as many lines as it
+  // takes. Left out, every row is one line high.
+  wrapCells: z.boolean().optional(),
   galleryCover: z.enum(['none', 'first-image', 'page-cover']).optional(),
   galleryCoverSize: z.enum(['small', 'medium', 'large']).optional(),
   galleryCoverAspect: z.enum(['contain', 'cover']).optional(),

@@ -8,7 +8,20 @@ import {
   Updateable,
 } from 'kysely';
 
-import type { ContentReviewStatus } from '@colanode/core';
+import type {
+  AccessAction,
+  AccessActorType,
+  AccessChangeKind,
+  AccessState,
+  AccessSubjectType,
+  AccessTargetType,
+  BrowserStoragePolicy,
+  ContentReviewStatus,
+  IpRange,
+  IpRestrictionAction,
+  IpRestrictionState,
+  StoredResults,
+} from '@colanode/core';
 import {
   NodeAttributes,
   NodeRole,
@@ -68,6 +81,8 @@ interface WorkspaceTable {
   agent_access_enabled: ColumnType<boolean, boolean | undefined, boolean>;
   id: ColumnType<string, string, never>;
   space_creation_admins_only: ColumnType<boolean, boolean | undefined, boolean>;
+  /** With `space_creation_admins_only`: chosen people may create them too. */
+  space_creation_selected: ColumnType<boolean, boolean | undefined, boolean>;
   kind: ColumnType<
     WorkspaceKind | null,
     WorkspaceKind | null | undefined,
@@ -117,7 +132,7 @@ interface NodeTable {
   id: ColumnType<string, string, never>;
   type: ColumnType<NodeType, never, never>;
   parent_id: ColumnType<string | null, never, never>;
-  root_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, string>;
   workspace_id: ColumnType<string, string, never>;
   revision: ColumnType<string, string, string>;
   attributes: JSONColumnType<NodeAttributes, string | null, string | null>;
@@ -187,6 +202,7 @@ interface NodeTombstoneTable {
   root_id: ColumnType<string, string, never>;
   workspace_id: ColumnType<string, string, never>;
   revision: ColumnType<string, never, never>;
+  node_revision: ColumnType<string | null, string | null, never>;
   deleted_at: ColumnType<Date, Date, Date>;
   deleted_by: ColumnType<string, string, never>;
 }
@@ -194,6 +210,31 @@ interface NodeTombstoneTable {
 export type SelectNodeTombstone = Selectable<NodeTombstoneTable>;
 export type CreateNodeTombstone = Insertable<NodeTombstoneTable>;
 export type UpdateNodeTombstone = Updateable<NodeTombstoneTable>;
+
+interface NodeArchiveTable {
+  node_id: ColumnType<string, string, never>;
+  workspace_id: ColumnType<string, string, never>;
+  revision: ColumnType<string, never, string>;
+  archived_at: ColumnType<Date | null, Date | null, Date | null>;
+  archived_by: ColumnType<string, string, string>;
+}
+
+interface RecordResultTable {
+  record_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, string>;
+  workspace_id: ColumnType<string, string, never>;
+  data: JSONColumnType<StoredResults, string, string>;
+  revision: ColumnType<string, never, never>;
+}
+
+interface ResultProgressTable {
+  root_id: ColumnType<string, string, never>;
+  workspace_id: ColumnType<string, string, never>;
+  node_revision: ColumnType<string, string, string>;
+  tombstone_revision: ColumnType<string, string, string>;
+  definitions: JSONColumnType<Record<string, string>, string, string>;
+  revision: ColumnType<string, never, never>;
+}
 
 interface NodePathTable {
   ancestor_id: ColumnType<string, string, never>;
@@ -284,6 +325,13 @@ interface UploadTable {
   created_at: ColumnType<Date, Date, Date>;
   created_by: ColumnType<string, string, string>;
   uploaded_at: ColumnType<Date | null, Date | null, Date | null>;
+  storage_id: ColumnType<string, string | undefined, string>;
+  object_key: ColumnType<string | null, string | null, string | null>;
+  encryption_format: ColumnType<string | null, string | null, string | null>;
+  encryption_key_id: ColumnType<string | null, string | null, string | null>;
+  encrypted_file_key: ColumnType<Buffer | null, Buffer | null, Buffer | null>;
+  stored_size: ColumnType<string | null, string | null, string | null>;
+  storage_decided_at: ColumnType<Date | null, Date | null, Date | null>;
 }
 
 export type SelectUpload = Selectable<UploadTable>;
@@ -399,6 +447,9 @@ interface ContentReviewTable {
   decided_at: Date | null;
   comment: string;
   published_node_id: string | null;
+  // Set by a trigger on `nodes`. See migration 00092.
+  source_deleted_at: ColumnType<Date | null, never, never>;
+  target_deleted_at: ColumnType<Date | null, never, never>;
 }
 
 interface PageShareScopePreviewTable {
@@ -418,6 +469,52 @@ interface WorkspaceCreationAuditTable {
   allowed: ColumnType<boolean, boolean, never>;
   changed_by: ColumnType<string, string, never>;
   changed_at: ColumnType<Date, never, never>;
+}
+
+interface ServerOperatorTable {
+  account_id: ColumnType<string, string, never>;
+  added_by: ColumnType<string | null, string | null | undefined, never>;
+  added_at: ColumnType<Date, never, never>;
+}
+
+interface ServerSetupTable {
+  id: ColumnType<number, never, never>;
+  state: ColumnType<'new' | 'waiting' | 'done', never, 'waiting' | 'done'>;
+  token_hash: ColumnType<string | null, never, string | null>;
+  completed_at: ColumnType<Date | null, never, Date>;
+}
+
+interface WorkspaceSpaceCreatorTable {
+  user_id: ColumnType<string, string, never>;
+  workspace_id: ColumnType<string, string, never>;
+  added_by: ColumnType<string, string, never>;
+  added_at: ColumnType<Date, never, never>;
+}
+
+/** Written by triggers only. Rows are never updated. */
+interface AccessHistoryTable {
+  sequence: GeneratedAlways<string>;
+  occurred_at: GeneratedAlways<Date>;
+  workspace_id: ColumnType<string | null, string | null, never>;
+  actor_type: ColumnType<AccessActorType, AccessActorType, never>;
+  actor_account_id: ColumnType<string | null, string | null, never>;
+  actor_key_id: ColumnType<string | null, string | null, never>;
+  actor_source: ColumnType<string | null, string | null, never>;
+  kind: ColumnType<AccessChangeKind, AccessChangeKind, never>;
+  action: ColumnType<AccessAction, AccessAction, never>;
+  subject_type: ColumnType<
+    AccessSubjectType | null,
+    AccessSubjectType | null,
+    never
+  >;
+  subject_id: ColumnType<string | null, string | null, never>;
+  subject_account_id: ColumnType<string | null, string | null, never>;
+  target_type: ColumnType<AccessTargetType, AccessTargetType, never>;
+  target_id: ColumnType<string | null, string | null, never>;
+  before: ColumnType<AccessState | null, string | null, never>;
+  after: ColumnType<AccessState | null, string | null, never>;
+  /** Only the space's administrators and workspace owners may read it. */
+  reason: ColumnType<string | null, never, never>;
 }
 
 interface UsageScope {
@@ -441,10 +538,33 @@ interface UsageCapacityTable extends UsageScope {
   document_bytes: string;
   files: string;
   file_bytes: string;
+  moved_file_bytes: string;
   history_bytes: string;
 }
 
+interface UsageReadingTable {
+  at: Date;
+  started_at: Date;
+  seconds: number | null;
+  measured: Record<string, number | null | 'restart'>;
+}
+
+interface UsageMeasurementTable {
+  minutes: 60 | 1440;
+  bucket: Date;
+  measure: string;
+  average: number;
+  weight: number;
+  peak: number;
+  peak_at: Date;
+}
+
 export interface DatabaseSchema {
+  access_history: AccessHistoryTable;
+  access_history_state: {
+    key: 'started' | 'operators';
+    value: ColumnType<unknown, string, string>;
+  };
   notion_page_links: {
     id: string;
     workspace_id: string;
@@ -508,9 +628,124 @@ export interface DatabaseSchema {
     generation: number;
     expires_at: Date;
   };
+  storage_settings: {
+    id: ColumnType<number, number | undefined, never>;
+    enabled: boolean;
+    enabled_at: Date | null;
+    rules: JSONColumnType<unknown[], string, string>;
+    version: number;
+    updated_by: string | null;
+    updated_at: Date | null;
+  };
+  storage_checks: {
+    storage_id: string;
+    task: 'check' | 'repair' | null;
+    run_id: string;
+    alive_at: Date;
+    objects: Generated<number>;
+    started_at: Date;
+    finished_at: Date | null;
+    last_error: string | null;
+    link_id: string | null;
+    number: string | null;
+    started: string | null;
+    other_server: Generated<boolean>;
+    foreign_files: Generated<boolean>;
+    report: unknown;
+  };
+  storage_check_files: {
+    storage_id: string;
+    file_id: string;
+    kind: 'lost' | 'found';
+    object_key: string;
+  };
+  storage_links: {
+    storage_id: string;
+    link_id: string;
+    number: string;
+    token: string;
+    writer: string;
+    next_token: string | null;
+    stop_reason: string | null;
+    stopped_at: Date | null;
+    checked_at: Date;
+    created_at: ColumnType<Date, Date | undefined, never>;
+  };
+  storage_transfers: {
+    id: string;
+    file_id: string;
+    upload_id: string;
+    version_id: string;
+    workspace_id: string;
+    from_storage_id: string;
+    to_storage_id: string;
+    object_key: string;
+    status: ColumnType<
+      'pending' | 'copied' | 'done' | 'cancelled' | 'failed',
+      'pending' | undefined,
+      'pending' | 'copied' | 'done' | 'cancelled' | 'failed'
+    >;
+    size: string;
+    sha256: string | null;
+    attempts: ColumnType<number, number | undefined, number>;
+    next_at: ColumnType<Date, Date | undefined, Date>;
+    lease_id: string | null;
+    lease_until: Date | null;
+    last_error: string | null;
+    created_at: ColumnType<Date, Date | undefined, never>;
+    finished_at: Date | null;
+  };
+  storage_deletions: {
+    id: GeneratedAlways<string>;
+    storage_id: string;
+    object_key: string;
+    file_id: string;
+    version_id: string;
+    workspace_id: string;
+    reason: 'moved' | 'file_deleted' | 'move_cancelled';
+    delete_after: Date;
+    attempts: ColumnType<number, number | undefined, number>;
+    next_at: ColumnType<Date, Date | undefined, Date>;
+    last_error: string | null;
+    created_at: ColumnType<Date, Date | undefined, never>;
+    deleted_at: Date | null;
+  };
   server_appearance: {
     id: number;
     theme: 'classic' | 'tsuzunowa';
+    version: number;
+  };
+  server_browser_storage: {
+    id: number;
+    policy: JSONColumnType<BrowserStoragePolicy, string, string>;
+    version: number;
+  };
+  ip_restriction_settings: {
+    id: number;
+    version: number;
+    enabled: boolean;
+    ranges: JSONColumnType<IpRange[], string, string>;
+    /** With `confirm_by`: what applies again unless somebody confirms. */
+    previous: ColumnType<
+      IpRestrictionState | null,
+      string | null,
+      string | null
+    >;
+    confirm_by: Date | null;
+    suspended: Generated<boolean>;
+  };
+  ip_restriction_settings_audit: {
+    sequence: Generated<number>;
+    action: IpRestrictionAction;
+    actor_account_id: string | null;
+    previous: JSONColumnType<IpRestrictionState, string, string>;
+    next: JSONColumnType<IpRestrictionState, string, string>;
+    changed_at: Generated<Date>;
+  };
+  server_notice: {
+    id: number;
+    message: string;
+    tone: 'info' | 'warning';
     version: number;
   };
   account_verification_settings: {
@@ -530,6 +765,16 @@ export interface DatabaseSchema {
     target_account_id: string;
     approved_by: string;
     approved_at: Date;
+  };
+  account_suspensions: {
+    sequence: GeneratedAlways<string>;
+    account_id: string;
+    previous_status: number;
+    /** Null when the suspension was applied from the server's command line. */
+    suspended_by: string | null;
+    suspended_at: Date;
+    resumed_by: string | null;
+    resumed_at: Date | null;
   };
   agent_keys: {
     id: string;
@@ -552,6 +797,7 @@ export interface DatabaseSchema {
     expires_at: Date;
     revoked_at: Date | null;
     last_used_at: Date | null;
+    last_used_ip: Generated<string | null>;
   };
   agent_membership_delegations: {
     account_id: string;
@@ -576,6 +822,7 @@ export interface DatabaseSchema {
     expires_at: Date;
     revoked_at: Date | null;
     last_used_at: Date | null;
+    last_used_ip: Generated<string | null>;
   };
   agent_key_events: {
     id: string;
@@ -681,11 +928,16 @@ export interface DatabaseSchema {
   };
   usage_traffic: UsageTrafficTable;
   usage_capacity: UsageCapacityTable;
+  usage_readings: UsageReadingTable;
+  usage_measurements: UsageMeasurementTable;
   workspace_groups: WorkspaceGroupTable;
   workspace_group_members: WorkspaceGroupMemberTable;
   workspace_group_grants: WorkspaceGroupGrantTable;
   content_reviews: ContentReviewTable;
+  server_operators: ServerOperatorTable;
+  server_setup: ServerSetupTable;
   workspace_creation_audit: WorkspaceCreationAuditTable;
+  workspace_space_creators: WorkspaceSpaceCreatorTable;
   accounts: AccountTable;
   devices: DeviceTable;
   workspaces: WorkspaceTable;
@@ -694,8 +946,11 @@ export interface DatabaseSchema {
   node_updates: NodeUpdateTable;
   node_interactions: NodeInteractionTable;
   node_reactions: NodeReactionTable;
+  node_archives: NodeArchiveTable;
   node_paths: NodePathTable;
   node_tombstones: NodeTombstoneTable;
+  record_results: RecordResultTable;
+  result_progress: ResultProgressTable;
   collaborations: CollaborationTable;
   page_shares: PageShareTable;
   page_share_scope_previews: PageShareScopePreviewTable;

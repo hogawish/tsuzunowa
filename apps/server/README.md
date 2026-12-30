@@ -53,23 +53,73 @@ normally provisioned on sign-in. Accounts outside the list can sign in, use
 their existing memberships, and accept invitations. A successful sign-in
 can return an empty Workspace list while the account has no memberships.
 
+### Move attachments to an external storage
+
+`storage.external` lists further storages, and new attachments can be moved to
+them in the background. This is off until someone who manages the server
+registers a storage, adds a rule and turns it on, under **Server administration
+→ Storage & usage → External storage**.
+
+```json
+{
+  "storage": {
+    "provider": { "type": "file", "directory": "/app/data" },
+    "external": [
+      {
+        "id": "file-server",
+        "provider": { "type": "file", "directory": "/mnt/attachments" }
+      }
+    ],
+    "transfer": { "identityDirectory": "/app/identity" }
+  }
+}
+```
+
+Only one server may change an external storage. It keeps the proof of that in
+`storage.transfer.identityDirectory`, outside the database and the attachments:
+
+- Give the directory a volume of its own that outlasts the container, as
+  `hosting/docker/release.yaml` does. Every API instance of the same server
+  needs it. Without the setting, no storage can be registered.
+- Do not back it up together with the database or the attachments, and never
+  copy it to another server.
+- A server without a valid proof opens files in the external storages, but
+  changes and deletes nothing there. That is how a test server on a copy of the
+  database behaves, whether or not the original is running.
+- After a move to another machine, or if the volume was lost, an administrator
+  has to confirm this server under **External storage**. The previous server
+  can then only read. When the storage has changed since the database was
+  copied, it has to be checked first.
+- After a restore from a backup, the server only reads until an administrator
+  has checked the storage and let the server write again. See `hosting/backup/README.md`.
+
+Copying the volume does not carry the proof along, but a snapshot of the whole
+disk or virtual machine does. Do not start such a copy with the credentials of
+the external storages.
+
 ### Manage Workspace creation from the app
 
 For a server whose operators grant access as part of onboarding, set
 `workspace.creation` to `"managed"` and add the operators' existing account
-IDs to `administration.operatorAccountIds` in the server configuration.
+IDs to `administration.operatorAccountIds` in the server configuration. On a new
+server, the first operator can register with
+[a link instead](../../docs/first-operator.md).
 Find an account's ID in the authenticated `POST /client/v1/accounts/sync`
 response under `account.id`. Apply the configuration to every API instance
 that serves the same database.
 
-An active operator can open **Workspace creation access** in their account's
-**General** settings or on the invitation waiting screen. Enter an existing
+An active operator can open **Workspace creation access** under **Server
+administration → Accounts** or on the invitation waiting screen. Enter an existing
 account's email, select **Find account**, then grant or revoke access.
 **Current Workspace creation grants** lists the accounts with a grant.
 Choose **Revoke access** and confirm the account, or open **View history**
 to see that account's changes with the operator and time. Use **Find account**
 to open the history of an account whose grant has already been revoked.
-Operators start with the same creation restriction as other accounts and can
+Operators can create Workspaces without a grant, so an operator who signs in
+with no Workspace gets one automatically. They are not in the list of grants.
+To stop an operator, find the account and revoke access; that choice stays in
+effect until access is granted again. An account removed from
+`administration.operatorAccountIds` needs a grant like any other. Operators can
 manage permissions even when they have no Workspace.
 
 Grants take effect on the server as soon as they are saved. Users can reopen
@@ -125,21 +175,43 @@ API process for per-file locks.
 
 Configure Space creation independently with `workspace.spaceCreation`.
 
-| Value               | Who can create a Space                                                                                            |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `members` (default) | Workspace collaborators, admins, and owners                                                                       |
-| `admins`            | Workspace admins and owners                                                                                       |
-| `allowlist`         | Workspace collaborators, admins, and owners whose membership ID appears in `workspace.allowedSpaceCreatorUserIds` |
+| Value               | Who can create a Space                                                                                      |
+| ------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `members` (default) | Workspace members, admins, and owners                                                                       |
+| `admins`            | Workspace admins and owners                                                                                 |
+| `allowlist`         | Workspace members, admins, and owners whose membership ID appears in `workspace.allowedSpaceCreatorUserIds` |
 
 Use membership IDs ending in `us` for the Space allowlist. A membership ID
 belongs to one Workspace. The policy governs new Spaces. An allowed new
 Workspace still includes its initial Home Space and Welcome page. Existing
 Spaces continue to use their own viewing and editing permissions.
 
-Workspace owners and administrators can further restrict creation to
-administrators under **Workspace settings → General → Space creation**.
-Turning off this Workspace restriction restores the server's current
-policy. The server always applies both policies when processing new Spaces.
+Workspace owners and administrators choose who creates Spaces in their
+Workspace under **Workspace settings → General → Space creation**: all members,
+administrators and people they choose, or administrators only. The server always
+applies both policies when processing new Spaces, so a choice in a Workspace
+never allows more than `workspace.spaceCreation` does. The settings show when the
+server's policy keeps a chosen person from creating Spaces.
+
+Only people with the Member role can be chosen. Being chosen adds nothing
+except creating Spaces, and an Agent key can only create them while its owner
+can. Someone whose role changes, including to No access, loses the permission
+and does not get it back with the role. A suspended account cannot create
+anything, and has the permission again when it is resumed unless it was removed
+in the meantime. Who allowed whom is kept in the
+[access history](../../docs/access-history.md).
+
+### Show a notice to everyone
+
+Server operators can set a one-line message under **Server administration →
+General → Notice**, for example to mark a trial server or announce maintenance. It
+appears at the bottom of the screen in every Workspace, on the Workspace
+creation screen, and on the sign-in screen once a server is selected. Open
+apps pick up a change within about a minute. A new server shows no notice, and
+clearing the message hides it.
+
+The message is part of the public `/config` response, so anyone who can reach
+the server can read it without signing in.
 
 ### Turn off chat
 

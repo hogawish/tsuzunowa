@@ -1,6 +1,7 @@
 import { readRetryAfter } from '@colanode/client/lib';
 import { MutationErrorCode } from '@colanode/client/mutations';
 import type { LocalNode } from '@colanode/client/types';
+import { getIdType, IdType } from '@colanode/core';
 import {
   createRequestLimit,
   Limited,
@@ -18,9 +19,45 @@ export const findLocalNodes = async (
   userId: string,
   ids: readonly string[]
 ): Promise<LocalNode[]> => {
-  const found: LocalNode[] = [];
   const unique = [...new Set(ids)];
-  for (let start = 0; start < unique.length; start += LOOKUP_SIZE)
+  const isFile = (id: string) => getIdType(id) === IdType.File;
+  // A file named here may not have been opened on this device yet.
+  await askFor(userId, 'id', unique.filter(isFile));
+  const found = await listNodes(userId, unique);
+  // Neither may something archived.
+  const known = new Set(found.map((node) => node.id));
+  const missing = unique.filter((id) => !known.has(id) && !isFile(id));
+  if ((await askFor(userId, 'node', missing)).includes('ready'))
+    found.push(...(await listNodes(userId, missing)));
+  return found;
+};
+
+const askFor = async (
+  userId: string,
+  by: 'id' | 'node',
+  ids: readonly string[]
+) => {
+  const asked = await Promise.all(
+    ids.map((id) =>
+      window.colanode
+        .executeMutation({ type: 'file.ahead.fetch', userId, by, id })
+        .catch(() => undefined)
+    )
+  );
+  const statuses = asked.map((item) =>
+    item?.success ? item.output.status : undefined
+  );
+  // Without an answer it would be taken for one that is gone.
+  if (statuses.includes('failed'))
+    throw new Error(
+      'Some of this is not on this device. Connect to the server and try again.'
+    );
+  return statuses;
+};
+
+const listNodes = async (userId: string, ids: readonly string[]) => {
+  const found: LocalNode[] = [];
+  for (let start = 0; start < ids.length; start += LOOKUP_SIZE)
     found.push(
       ...(await window.colanode.executeQuery({
         type: 'node.list',
@@ -29,7 +66,7 @@ export const findLocalNodes = async (
           {
             field: ['id'],
             operator: 'in',
-            value: unique.slice(start, start + LOOKUP_SIZE),
+            value: ids.slice(start, start + LOOKUP_SIZE),
           },
         ],
         sorts: [],

@@ -927,3 +927,48 @@ test('a page moved into its former child does not make a cycle', async (t) => {
     [1]
   );
 });
+
+test('a relation that only another export lists is held to the same rule', async (t) => {
+  const LOST = id('7'),
+    GONE = id('8');
+  const lost = (properties: string) =>
+    page('Lost', '<p>Lost body</p>', properties);
+  const shared = {
+    [`Note ${NOTE}.html`]: page('Note', '<p>Note body</p>'),
+  };
+  const related =
+    `<a href="Elsewhere/Note%20${NOTE}.html">Note</a>` +
+    `<a href="Private/Secret%20${GONE}.html">Secret</a>`;
+  await planned(
+    t,
+    [
+      {
+        files: {
+          ...shared,
+          [`Lost ${LOST}.html`]: lost(
+            props(['State', 'text', 'Open'], ['Related', 'relation', related])
+          ),
+        },
+        time: OLD,
+      },
+      {
+        files: {
+          ...shared,
+          [`Lost ${LOST}.html`]: lost(props(['State', 'text', 'Open'])),
+        },
+        time: NEW,
+      },
+    ],
+    ({ summary, at, text }) => {
+      const written = text(at(LOST));
+      assert.match(written, /Related/);
+      assert(written.includes(at(NOTE).id));
+      assert(!written.includes('Secret') && !written.includes(GONE));
+      assert.deepEqual(
+        summary.relationsWithheld.map(({ name, target }) => [name, target]),
+        [['Related', 'Secret']]
+      );
+    },
+    [1, 0]
+  );
+});

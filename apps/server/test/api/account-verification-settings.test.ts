@@ -118,6 +118,14 @@ it('changes verification policy persistently, authorizes operators, and applies 
       mode: 'manual',
       version: 1,
     });
+    expect(
+      await database
+        .selectFrom('access_history')
+        .select(['before', 'after'])
+        .where('kind', '=', 'verification_mode')
+        .where('actor_account_id', '=', operator.id)
+        .execute()
+    ).toEqual([{ before: { mode: 'automatic' }, after: { mode: 'manual' } }]);
     const manualEmail = randomEmail('manual');
     expect((await register(manualEmail)).json().code).toBe(
       ApiErrorCode.AccountPendingVerification

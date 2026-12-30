@@ -34,6 +34,7 @@ import {
   verifyStoredUploadDigest,
 } from '@colanode/server/lib/personal-uploads';
 import { storage } from '@colanode/server/lib/storage';
+import { askToWaitForRoom } from '@colanode/server/lib/storage/external/room';
 import { buildFileStoragePath } from '@colanode/server/lib/storage/paths';
 import { RedisLocker } from '@colanode/server/lib/storage/tus/redis-locker';
 import { removeUploadWhileLocked } from '@colanode/server/lib/storage/upload-cleanup';
@@ -131,10 +132,7 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
         version: file.version,
         extension: file.extension,
       });
-      if (
-        path === null ||
-        (fixed && (!Number.isSafeInteger(file.size) || file.size < 0))
-      ) {
+      if (path === null || !Number.isSafeInteger(file.size) || file.size < 0) {
         return reply.code(400).send({
           code: ApiErrorCode.ValidationError,
           message: 'The file has invalid upload attributes.',
@@ -237,6 +235,17 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
               };
             }
 
+            if (uploadInfo.size !== file.size) {
+              throw {
+                status_code: 400,
+                body: JSON.stringify({
+                  code: ApiErrorCode.FileSizeMismatch,
+                  message:
+                    'The upload must have the same fixed length as the file.',
+                }),
+              };
+            }
+
             const upload = await database
               .selectFrom('uploads')
               .selectAll()
@@ -305,6 +314,24 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
                 body: JSON.stringify({
                   code: ApiErrorCode.FileUploadCompleteFailed,
                   message: 'Failed to get upload id from metadata.',
+                }),
+              };
+            }
+
+            if (upload.size !== file.size) {
+              const pending = await database
+                .selectFrom('uploads')
+                .selectAll()
+                .where('file_id', '=', fileId)
+                .where('upload_id', '=', uploadId)
+                .where('uploaded_at', 'is', null)
+                .executeTakeFirst();
+              if (pending) await removeUploadWhileLocked(pending);
+              throw {
+                status_code: 400,
+                body: JSON.stringify({
+                  code: ApiErrorCode.FileSizeMismatch,
+                  message: 'The upload length no longer matches the file.',
                 }),
               };
             }
@@ -445,6 +472,8 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
         return response;
       };
 
+      const waiting = askToWaitForRoom(request.method, reply);
+      if (waiting) return waiting;
       const locked = await withUploadFileLock(fileId, serveTus);
       if (!locked) {
         return reply.header('Tus-Resumable', '1.0.0').code(423).send({

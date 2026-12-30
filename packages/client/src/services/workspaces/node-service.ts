@@ -1,9 +1,11 @@
 // Modified in the Tsuzunowa fork.
-import { type Transaction } from 'kysely';
+import { HTTPError } from 'ky';
+import { sql, type Transaction } from 'kysely';
 import { isEqual } from 'lodash-es';
 
 import {
   CreateNodeReference,
+  SelectCollaboration,
   SelectNode,
   SelectNodeReference,
   SelectNodeState,
@@ -24,6 +26,8 @@ import {
   applyMentionUpdates,
   checkMentionChanges,
 } from '@colanode/client/lib/mentions';
+import { readRetryAfter } from '@colanode/client/lib/retry-after';
+import { RequestPace, SyncWaitError } from '@colanode/client/lib/sync-wait';
 import {
   dropQueuedChanges,
   keepUndoneChange,
@@ -42,7 +46,6 @@ import {
   IdType,
   createDebugger,
   NodeAttributes,
-  NodeText,
   DeleteNodeMutationData,
   SyncNodeUpdateData,
   SyncNodeTombstoneData,
@@ -65,6 +68,9 @@ import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
 
 const UPDATE_RETRIES_LIMIT = 20;
 const MAX_CREATE_BATCH = 16;
+// The server takes a limited number of requests a minute from one device, 100
+// unless it is set otherwise. The rest are for what the user does meanwhile.
+const STREAM_STATE_REQUESTS_PER_MINUTE = 60;
 const MAX_CREATE_BATCH_BYTES = 256 * 1024;
 
 // A whole node arrives at its current revision rather than at its first, so
@@ -77,6 +83,13 @@ type ServerNodeCreation = SyncNodeUpdateData & {
 type CreatedServerNode = {
   createdNode: SelectNode;
   createdNodeReferences: SelectNodeReference[];
+};
+
+type ServerNodeDeletion = {
+  deletedNode: SelectNode;
+  deletedCollaborations: SelectCollaboration[];
+  // Something written here and not sent was put aside for the user.
+  isKept: boolean;
 };
 
 export type CreateNodeInput = {
@@ -93,7 +106,6 @@ export type PreparedNode = {
   update: Uint8Array;
   updateId: string;
   createdAt: string;
-  text: NodeText | null;
   references: CreateNodeReference[];
 };
 
@@ -133,9 +145,19 @@ export class MissingNodeStateError extends Error {
 /** An update that changes a node, but does not say what the node is. */
 class IncompleteNodeError extends Error {}
 
+type PreparedNodeUpdate = NonNullable<
+  Awaited<ReturnType<NodeService['prepareServerNodeUpdate']>>
+>;
+
 export class NodeService {
   protected readonly workspace: WorkspaceService;
+  private readonly streamStatePace = new RequestPace(
+    STREAM_STATE_REQUESTS_PER_MINUTE
+  );
   private missedDeletions: 'unchecked' | 'checking' | 'checked' = 'unchecked';
+  // The last revision of what has left a root while this was running. An
+  // update read before that can still be on its way, and would bring it back.
+  private readonly leftRoots = new Map<string, bigint>();
 
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
@@ -206,25 +228,26 @@ export class NodeService {
         })
         .json<NodeStatesOutput>();
 
-      for (const state of response.states) {
-        const row: SelectNodeState = {
-          id: state.id,
-          revision: state.revision,
-          state: decodeState(state.state),
-        };
-
+      // Each write to the disk takes far longer than storing a few rows more.
+      for (let at = 0; at < response.states.length; at += MAX_CREATE_BATCH) {
+        const rows = response.states.slice(at, at + MAX_CREATE_BATCH).map(
+          (state): SelectNodeState => ({
+            id: state.id,
+            revision: state.revision,
+            state: decodeState(state.state),
+          })
+        );
         await this.workspace.database
           .insertInto('node_states')
-          .values(row)
+          .values(rows)
           .onConflict((cb) => cb.doNothing())
           .execute();
-
-        result.set(row.id, row);
+        for (const row of rows) result.set(row.id, row);
 
         // Decoding and storing a state is synchronous work, so a page of
         // them would otherwise run as one uninterrupted turn and keep the
         // worker from reading any query message until the page is done.
-        const turn = scheduler?.afterUpdate();
+        const turn = scheduler?.afterUpdate(rows.length);
         if (turn) await turn;
       }
     }
@@ -236,8 +259,13 @@ export class NodeService {
    * Fetches, in one request, the states a batch of incoming updates is about
    * to need. Without it each update in the batch would wait for a request of
    * its own. Best effort: a failure here only means they fetch one at a time.
+   * For a stream it throws `SyncWaitError` when the server wants no more
+   * requests for now, as one request for each update would only add to them.
    */
-  public async prepareNodeStates(nodeIds: string[]): Promise<void> {
+  public async prepareNodeStates(
+    nodeIds: string[],
+    forStream = false
+  ): Promise<void> {
     if (!this.workspace.fetchesNodeStates) return;
 
     try {
@@ -258,11 +286,23 @@ export class NodeService {
         return;
       }
 
+      const delay = forStream ? this.streamStatePace.take() : 0;
+      if (delay > 0) throw new SyncWaitError(delay);
+
       await this.fetchNodeStates(
         missing.map((row) => row.id),
         true
       );
     } catch (error) {
+      if (error instanceof SyncWaitError) throw error;
+      if (
+        forStream &&
+        error instanceof HTTPError &&
+        error.response.status === 429
+      ) {
+        const delay = readRetryAfter(error.response.headers) ?? 15_000;
+        throw new SyncWaitError(Math.min(Math.max(delay, 1_000), 300_000));
+      }
       debug(`Failed to prepare node states: ${error}`);
     }
   }
@@ -320,7 +360,6 @@ export class NodeService {
       update,
       updateId: generateId(IdType.Update),
       createdAt,
-      text: model.extractText(id, attributes),
       references: model.extractMentions(id, attributes).map((mention) => ({
         node_id: id,
         reference_id: mention.target,
@@ -383,17 +422,6 @@ export class NodeService {
         retries: 0,
       })
       .execute();
-
-    if (node.text) {
-      await trx
-        .insertInto('node_texts')
-        .values({
-          id: node.id,
-          name: node.text.name,
-          attributes: node.text.attributes,
-        })
-        .execute();
-    }
 
     const createdNodeReferences =
       node.references.length > 0
@@ -472,7 +500,6 @@ export class NodeService {
     const updateId = generateId(IdType.Update);
     const createdAt = new Date().toISOString();
     const rootId = tree[0]?.id ?? id;
-    const nodeText = model.extractText(id, attributes);
     const mentions = model.extractMentions(id, attributes);
     const nodeReferencesToCreate: CreateNodeReference[] = mentions.map(
       (mention) => ({
@@ -541,17 +568,6 @@ export class NodeService {
 
         if (!createdMutation) {
           throw new Error('Failed to create mutation');
-        }
-
-        if (nodeText) {
-          await trx
-            .insertInto('node_texts')
-            .values({
-              id: id,
-              name: nodeText.name,
-              attributes: nodeText.attributes,
-            })
-            .execute();
         }
 
         let createdNodeReferences: SelectNodeReference[] = [];
@@ -704,7 +720,6 @@ export class NodeService {
 
     const attributes = ydoc.getObject<NodeAttributes>();
     const localRevision = BigInt(node.localRevision) + BigInt(1);
-    const nodeText = model.extractText(nodeId, attributes);
 
     const beforeMentions = model.extractMentions(nodeId, node);
     const afterMentions = model.extractMentions(nodeId, attributes);
@@ -769,17 +784,6 @@ export class NodeService {
 
       if (!createdMutation) {
         throw new Error('Failed to create mutation');
-      }
-
-      if (nodeText) {
-        await trx
-          .insertInto('node_texts')
-          .values({
-            id: nodeId,
-            name: nodeText.name,
-            attributes: nodeText.attributes,
-          })
-          .execute();
       }
 
       const { createdNodeReferences, deletedNodeReferences } =
@@ -1061,11 +1065,7 @@ export class NodeService {
           after: String(revisions.get(id) ?? '0'),
         }));
 
-        const { updates } = await this.workspace.account.client
-          .post(`v1/workspaces/${this.workspace.workspaceId}/node-catch-up`, {
-            json: { nodes },
-          })
-          .json<NodeCatchUpOutput>();
+        const updates = await this.requestNodeCatchUp(nodes);
 
         for (const update of updates) {
           await this.syncServerNodeUpdate({
@@ -1083,6 +1083,99 @@ export class NodeService {
     } catch (error) {
       debug(`Could not catch up nodes: ${error}`);
     }
+  }
+
+  /**
+   * Brings the named nodes here to where they stand on the server, also ones
+   * this device does not hold. Unlike a page that is caught up on the way,
+   * the caller learns of a failure, and may take a node back at any time.
+   *
+   * `onWriting` is given each piece of writing as it starts, so that whoever
+   * removes a node can wait for it and not have the node return afterwards.
+   */
+  public async readNodesNow(
+    ids: string[],
+    canContinue: (id: string) => boolean,
+    onWriting: (writing: Promise<void>) => void
+  ): Promise<void> {
+    const write = async (task: () => Promise<void>) => {
+      const writing = task();
+      onWriting(writing);
+      await writing;
+    };
+    const readHeld = (ids: string[]) =>
+      this.workspace.database
+        .selectFrom('nodes')
+        .select([
+          'id',
+          sql<string>`cast(server_revision as text)`.as('revision'),
+        ])
+        .where('id', 'in', ids)
+        .execute();
+
+    const held = new Set((await readHeld(ids)).map((node) => node.id));
+    const missing = ids.filter((id) => !held.has(id));
+    const created = new Set<string>();
+    if (missing.length > 0) {
+      const nodes = await this.fetchServerNodes(missing);
+      await write(async () => {
+        for (const node of nodes) {
+          const { nodeId } = node;
+          if (!canContinue(nodeId)) continue;
+          try {
+            const isCreated = await this.tryCreateServerNode(
+              node,
+              () => canContinue(nodeId),
+              canContinue
+            );
+            if (isCreated) created.add(nodeId);
+          } catch (error) {
+            // The stream can have brought it first, and it is held then.
+            debug(`Could not create node ${nodeId} now: ${error}`);
+          }
+        }
+      });
+    }
+
+    // The same updates the stream would bring, so nothing written here and
+    // not sent is lost. An answer is limited in size, so ask until it is empty.
+    const rest = ids.filter((id) => !created.has(id));
+    const asked = new Map<string, string>();
+    while (rest.length > 0) {
+      const behind = (await readHeld(rest)).filter(
+        ({ id, revision }) => canContinue(id) && asked.get(id) !== revision
+      );
+      if (behind.length === 0) return;
+      for (const { id, revision } of behind) asked.set(id, revision);
+
+      const updates = await this.requestNodeCatchUp(
+        behind.map(({ id, revision }) => ({ id, after: revision }))
+      );
+      if (updates.length === 0) return;
+      await write(async () => {
+        await this.prepareNodeStates(
+          updates.map(({ nodeId }) => nodeId).filter(canContinue)
+        );
+        for (const update of updates) {
+          if (!canContinue(update.nodeId)) continue;
+          await this.syncServerNodeUpdate({
+            ...update,
+            mergedUpdates: update.mergedUpdates ?? null,
+          });
+        }
+      });
+    }
+  }
+
+  private async requestNodeCatchUp(
+    nodes: NodeCatchUpRequest[]
+  ): Promise<NodeCatchUpUpdate[]> {
+    const { updates } = await this.workspace.account.client
+      .post(`v1/workspaces/${this.workspace.workspaceId}/node-catch-up`, {
+        json: { nodes },
+      })
+      .json<NodeCatchUpOutput>();
+    return updates;
   }
 
   /**
@@ -1152,7 +1245,17 @@ export class NodeService {
     }
   }
 
+  private hasLeftRoot(update: {
+    nodeId: string;
+    rootId: string;
+    revision: string;
+  }): boolean {
+    const last = this.leftRoots.get(`${update.nodeId}.${update.rootId}`);
+    return last !== undefined && BigInt(update.revision) <= last;
+  }
+
   public async syncServerNodeUpdate(update: SyncNodeUpdateData) {
+    if (this.hasLeftRoot(update)) return;
     let lastError: unknown;
     for (let count = 0; count < UPDATE_RETRIES_LIMIT; count++) {
       try {
@@ -1299,16 +1402,12 @@ export class NodeService {
         id,
         after: updates.get(id)!.at(-1)?.revision ?? '0',
       }));
-      const output = await this.workspace.account.client
-        .post(`v1/workspaces/${this.workspace.workspaceId}/node-catch-up`, {
-          json: { nodes },
-        })
-        .json<NodeCatchUpOutput>();
-      for (const update of output.updates) {
+      const answer = await this.requestNodeCatchUp(nodes);
+      for (const update of answer) {
         updates.get(update.nodeId)?.push(update);
       }
       // An answer is limited in size, so only an empty one is the end.
-      isComplete = output.updates.length === 0;
+      isComplete = answer.length === 0;
     }
 
     return [...updates.values()].flatMap((all): ServerNodeCreation[] => {
@@ -1415,6 +1514,7 @@ export class NodeService {
       candidates.push(update);
     }
     if (candidates.length < 2 || !canContinue()) return 0;
+    if (candidates.some((update) => this.hasLeftRoot(update))) return 0;
 
     let created: CreatedServerNode[];
     try {
@@ -1524,7 +1624,6 @@ export class NodeService {
     attributes: NodeAttributes
   ): Promise<CreatedServerNode> {
     const model = getNodeModel(attributes.type);
-    const nodeText = model.extractText(update.nodeId, attributes);
     const mentions = model.extractMentions(update.nodeId, attributes);
     const nodeReferencesToCreate = mentions.map((mention) => ({
       node_id: update.nodeId,
@@ -1571,17 +1670,6 @@ export class NodeService {
         .execute();
     }
 
-    if (nodeText) {
-      await trx
-        .insertInto('node_texts')
-        .values({
-          id: update.nodeId,
-          name: nodeText.name,
-          attributes: nodeText.attributes,
-        })
-        .execute();
-    }
-
     let createdNodeReferences: SelectNodeReference[] = [];
     if (nodeReferencesToCreate.length > 0) {
       createdNodeReferences = await trx
@@ -1623,10 +1711,11 @@ export class NodeService {
     }
   }
 
-  private async tryUpdateServerNode(
+  /** Null when the server has no state for the node: there is nothing to do. */
+  private async prepareServerNodeUpdate(
     existingNode: SelectNode,
     update: SyncNodeUpdateData
-  ): Promise<boolean> {
+  ) {
     const lookup = await this.readNodeState(existingNode.id);
     if (lookup.status === 'unreachable') {
       // The change is to a state this device does not hold and could not ask
@@ -1643,7 +1732,7 @@ export class NodeService {
       debug(
         `Skipping update for node ${existingNode.id}: the server has no state for it`
       );
-      return true;
+      return null;
     }
 
     const nodeState = lookup.state;
@@ -1672,7 +1761,6 @@ export class NodeService {
     const localRevision = BigInt(existingNode.local_revision) + BigInt(1);
 
     const model = getNodeModel(attributes.type);
-    const nodeText = model.extractText(existingNode.id, attributes);
 
     const beforeAttributes = JSON.parse(existingNode.attributes);
     const beforeMentions = model.extractMentions(
@@ -1685,87 +1773,100 @@ export class NodeService {
     const mergedUpdateIds = update.mergedUpdates?.map((u) => u.id) ?? [];
     const updatesToDelete = [update.id, ...mergedUpdateIds];
 
-    const { updatedNode, createdNodeReferences, deletedNodeReferences } =
-      await this.workspace.database.transaction().execute(async (trx) => {
-        const updatedNode = await trx
-          .updateTable('nodes')
-          .returningAll()
-          .set({
-            attributes: JSON.stringify(attributes),
-            updated_at: update.createdAt,
-            updated_by: update.createdBy,
-            local_revision: localRevision.toString(),
-            server_revision: update.revision,
-            has_document:
-              update.hasDocument == null
-                ? existingNode.has_document
-                : Number(update.hasDocument),
-          })
-          .where('id', '=', existingNode.id)
-          .where('local_revision', '=', existingNode.local_revision)
-          .executeTakeFirst();
+    return {
+      existingNode,
+      update,
+      nodeState,
+      attributes,
+      localRevision,
+      serverState,
+      updatesToDelete,
+      mentionChanges,
+    };
+  }
 
-        if (!updatedNode) {
-          throw new Error('Failed to update node');
-        }
+  private async writeServerNodeUpdate(
+    trx: Transaction<WorkspaceDatabaseSchema>,
+    {
+      existingNode,
+      update,
+      nodeState,
+      attributes,
+      localRevision,
+      serverState,
+      updatesToDelete,
+      mentionChanges,
+    }: PreparedNodeUpdate
+  ) {
+    const updatedNode = await trx
+      .updateTable('nodes')
+      .returningAll()
+      .set({
+        attributes: JSON.stringify(attributes),
+        updated_at: update.createdAt,
+        updated_by: update.createdBy,
+        local_revision: localRevision.toString(),
+        server_revision: update.revision,
+        root_id: update.rootId,
+        has_document:
+          update.hasDocument == null
+            ? existingNode.has_document
+            : Number(update.hasDocument),
+      })
+      .where('id', '=', existingNode.id)
+      .where('local_revision', '=', existingNode.local_revision)
+      .executeTakeFirst();
 
-        const upsertedState = await trx
-          .insertInto('node_states')
-          .returningAll()
-          .values({
-            id: existingNode.id,
+    if (!updatedNode) {
+      throw new Error('Failed to update node');
+    }
+
+    const upsertedState = await trx
+      .insertInto('node_states')
+      .returningAll()
+      .values({
+        id: existingNode.id,
+        revision: update.revision,
+        state: serverState,
+      })
+      .onConflict((cb) =>
+        cb
+          .doUpdateSet({
             revision: update.revision,
             state: serverState,
           })
-          .onConflict((cb) =>
-            cb
-              .doUpdateSet({
-                revision: update.revision,
-                state: serverState,
-              })
-              .where('revision', '=', nodeState.revision)
-          )
-          .executeTakeFirst();
+          .where('revision', '=', nodeState.revision)
+      )
+      .executeTakeFirst();
 
-        if (!upsertedState) {
-          throw new Error('Failed to update node state');
-        }
-
-        if (nodeText) {
-          await trx
-            .insertInto('node_texts')
-            .values({
-              id: existingNode.id,
-              name: nodeText.name,
-              attributes: nodeText.attributes,
-            })
-            .execute();
-        }
-
-        if (updatesToDelete.length > 0) {
-          await trx
-            .deleteFrom('node_updates')
-            .where('id', 'in', updatesToDelete)
-            .execute();
-        }
-
-        const { createdNodeReferences, deletedNodeReferences } =
-          await applyMentionUpdates(
-            trx,
-            existingNode.id,
-            update.createdBy,
-            update.createdAt,
-            mentionChanges
-          );
-
-        return { updatedNode, createdNodeReferences, deletedNodeReferences };
-      });
-
-    if (!updatedNode) {
-      debug(`Failed to update node ${existingNode.id}`);
-      return false;
+    if (!upsertedState) {
+      throw new Error('Failed to update node state');
     }
 
+    if (updatesToDelete.length > 0) {
+      await trx
+        .deleteFrom('node_updates')
+        .where('id', 'in', updatesToDelete)
+        .execute();
+    }
+
+    const { createdNodeReferences, deletedNodeReferences } =
+      await applyMentionUpdates(
+        trx,
+        existingNode.id,
+        update.createdBy,
+        update.createdAt,
+        mentionChanges
+      );
+
+    return { updatedNode, createdNodeReferences, deletedNodeReferences };
+  }
+
+  private publishServerNodeUpdate({
+    updatedNode,
+    createdNodeReferences,
+    deletedNodeReferences,
+  }: Awaited<ReturnType<NodeService['writeServerNodeUpdate']>>): void {
     debug(`Updated node ${updatedNode.id} with type ${updatedNode.type}`);
 
     eventBus.publish({
@@ -1801,52 +1902,279 @@ export class NodeService {
         nodeReference: mapNodeReference(deletedNodeReference),
       });
     }
+  }
+
+  private async tryUpdateServerNode(
+    existingNode: SelectNode,
+    update: SyncNodeUpdateData
+  ): Promise<boolean> {
+    const prepared = await this.prepareServerNodeUpdate(existingNode, update);
+    if (!prepared) return true;
+    const written = await this.workspace.database
+      .transaction()
+      .execute((trx) => this.writeServerNodeUpdate(trx, prepared));
+    this.publishServerNodeUpdate(written);
+
+    if (written.updatedNode.root_id !== existingNode.root_id)
+      await this.workspace.synchronizer.moveOpenDocument(
+        written.updatedNode.id
+      );
 
     return true;
   }
 
-  public async syncServerNodeDelete(tombstone: SyncNodeTombstoneData) {
+  /**
+   * Commits changes to several rows at once: a change to a whole column is one
+   * update per row, and a transaction for each takes minutes. Anything but a
+   * plain change to a row held here ends the batch and keeps its ordinary
+   * path, as does the whole batch when something else changed a row meanwhile.
+   */
+  public async trySyncServerNodeUpdateBatch(
+    updates: SyncNodeUpdateData[],
+    canContinue: () => boolean
+  ): Promise<number> {
+    const candidates: SyncNodeUpdateData[] = [];
+    const ids = new Set<string>();
+    for (const update of updates) {
+      if (
+        ids.has(update.nodeId) ||
+        getIdType(update.nodeId) !== IdType.Record ||
+        this.hasLeftRoot(update)
+      )
+        break;
+      ids.add(update.nodeId);
+      candidates.push(update);
+    }
+    if (candidates.length < 2 || !canContinue()) return 0;
+
+    let written;
+    try {
+      const rows = await this.workspace.database
+        .selectFrom('nodes')
+        .selectAll()
+        .where('id', 'in', [...ids])
+        .execute();
+      const held = new Map(rows.map((row) => [row.id, row]));
+      const prepared: PreparedNodeUpdate[] = [];
+      for (const update of candidates) {
+        const row = held.get(update.nodeId);
+        if (
+          !row ||
+          row.root_id !== update.rootId ||
+          BigInt(row.server_revision) >= BigInt(update.revision)
+        )
+          break;
+        const item = await this.prepareServerNodeUpdate(row, update);
+        if (!item) break;
+        prepared.push(item);
+      }
+      if (prepared.length < 2 || !canContinue()) return 0;
+
+      written = await this.workspace.database
+        .transaction()
+        .execute(async (trx) => {
+          const result = [];
+          for (const item of prepared)
+            result.push(await this.writeServerNodeUpdate(trx, item));
+          if (!canContinue()) throw new Error('Synchronization scope changed.');
+          return result;
+        });
+    } catch (error) {
+      debug(`Batch update failed; using ordinary synchronization: ${error}`);
+      return 0;
+    }
+
+    for (const node of written) {
+      try {
+        this.publishServerNodeUpdate(node);
+      } catch (error) {
+        debug(`Failed to publish node ${node.updatedNode.id}: ${error}`);
+      }
+    }
+    return written.length;
+  }
+
+  /**
+   * Gives nodes the root they were moved to, for a user who may read that
+   * root too. What was written here and not sent stays with them. A node that
+   * has the next root already came from there first.
+   */
+  private async moveServerNodes(
+    ids: string[],
+    rootId: string,
+    nextRootId: string
+  ): Promise<void> {
+    const moved = await this.workspace.database
+      .transaction()
+      .execute(async (trx) => {
+        // One deleted here keeps its row in case the server refuses that.
+        await trx
+          .updateTable('tombstones')
+          .set({
+            data: sql<string>`json_set(data, '$.root_id', ${nextRootId})`,
+          })
+          .where('id', 'in', ids)
+          .execute();
+        for (const table of ['node_interactions', 'node_reactions'] as const)
+          await trx
+            .updateTable(table)
+            .set({ root_id: nextRootId })
+            .where('node_id', 'in', ids)
+            .execute();
+        return trx
+          .updateTable('nodes')
+          .set({
+            root_id: nextRootId,
+            local_revision: sql<string>`local_revision + 1`,
+          })
+          .where('id', 'in', ids)
+          .where('root_id', '=', rootId)
+          .returningAll()
+          .execute();
+      });
+
+    for (const node of moved) {
+      eventBus.publish({
+        type: 'node.updated',
+        workspace: {
+          workspaceId: this.workspace.workspaceId,
+          userId: this.workspace.userId,
+          accountId: this.workspace.accountId,
+        },
+        node: mapNode(node),
+      });
+      await this.workspace.synchronizer.moveOpenDocument(node.id);
+    }
+  }
+
+  private noteServerNodeDelete(tombstone: SyncNodeTombstoneData): void {
     // A reply taken before this delete must not resurrect an absent row.
     this.workspace.databaseAhead?.stop(tombstone.rootId, tombstone.id);
+    this.workspace.nodeAhead?.noteDeleted(tombstone.id);
+    this.workspace.fileAhead?.noteDeleted(tombstone.id);
+    if (!tombstone.movedToRootId)
+      this.workspace.archives?.noteDeleted(tombstone.id);
+    if (tombstone.nodeRevision)
+      this.leftRoots.set(
+        `${tombstone.id}.${tombstone.rootId}`,
+        BigInt(tombstone.nodeRevision)
+      );
+  }
+
+  /**
+   * Applies tombstones in one transaction, as a moved database can bring
+   * thousands. Returns how many it applied, or zero to have them applied one
+   * at a time.
+   */
+  public async trySyncServerNodeDeleteBatch(
+    tombstones: SyncNodeTombstoneData[],
+    canContinue: () => boolean
+  ): Promise<number> {
+    const { rootId, movedToRootId } = tombstones[0]!;
+    const end = tombstones.findIndex(
+      (tombstone) => tombstone.movedToRootId !== movedToRootId
+    );
+    const batch = end === -1 ? tombstones : tombstones.slice(0, end);
+    if (batch.length < 2 || !canContinue()) return 0;
+
+    batch.forEach((tombstone) => this.noteServerNodeDelete(tombstone));
+    if (movedToRootId) {
+      await this.moveServerNodes(
+        batch.map((tombstone) => tombstone.id),
+        rootId,
+        movedToRootId
+      );
+      return batch.length;
+    }
+
+    let deletions: ServerNodeDeletion[];
+    try {
+      deletions = await this.workspace.database
+        .transaction()
+        .execute(async (trx) => {
+          const result: ServerNodeDeletion[] = [];
+          for (const tombstone of batch) {
+            const deletion = await this.writeServerNodeDeletion(trx, tombstone);
+            if (deletion) result.push(deletion);
+          }
+          return result;
+        });
+    } catch (error) {
+      debug(`Batch deletion failed; using ordinary deletion: ${error}`);
+      return 0;
+    }
+    for (const deletion of deletions)
+      await this.finishServerNodeDeletion(deletion);
+    return batch.length;
+  }
+
+  public async syncServerNodeDelete(tombstone: SyncNodeTombstoneData) {
+    this.noteServerNodeDelete(tombstone);
+    if (tombstone.movedToRootId) {
+      await this.moveServerNodes(
+        [tombstone.id],
+        tombstone.rootId,
+        tombstone.movedToRootId
+      );
+      return;
+    }
+
     debug(
       `Applying server delete transaction ${tombstone.id} for node ${tombstone.id}`
     );
 
-    const { deletedNode, deletedCollaborations, isKept } =
-      await this.workspace.database.transaction().execute(async (trx) => {
-        const deletedNode = await trx
-          .deleteFrom('nodes')
-          .returningAll()
-          .where('id', '=', tombstone.id)
-          .executeTakeFirst();
+    const deletion = await this.workspace.database
+      .transaction()
+      .execute((trx) => this.writeServerNodeDeletion(trx, tombstone));
+    if (deletion) await this.finishServerNodeDeletion(deletion);
+  }
 
-        // What was written here and not sent yet goes away with the node, and
-        // the server would only refuse it.
-        const isKept =
-          !!deletedNode && (await dropQueuedChanges(trx, tombstone.id));
-        if (isKept) {
-          await keepUndoneChange(trx, {
-            type: 'node.gone',
-            node: mapNode(deletedNode),
-            content: await readDocumentContent(trx, tombstone.id),
-          });
-        }
+  private async writeServerNodeDeletion(
+    trx: Transaction<WorkspaceDatabaseSchema>,
+    tombstone: SyncNodeTombstoneData
+  ): Promise<ServerNodeDeletion | null> {
+    const existing = await trx
+      .selectFrom('nodes')
+      .select('root_id')
+      .where('id', '=', tombstone.id)
+      .executeTakeFirst();
+    // It is gone from a root it has left, and here from the one it is in.
+    if (existing && existing.root_id !== tombstone.rootId) return null;
 
-        const deletedCollaborations = await trx
-          .deleteFrom('collaborations')
-          .where('node_id', '=', tombstone.id)
-          .returningAll()
-          .execute();
+    const deletedNode = await trx
+      .deleteFrom('nodes')
+      .returningAll()
+      .where('id', '=', tombstone.id)
+      .executeTakeFirst();
 
-        await deleteNodeRelations(trx, tombstone.id);
-
-        return { deletedNode, deletedCollaborations, isKept };
+    // What was written here and not sent yet goes away with the node, and
+    // the server would only refuse it.
+    const isKept =
+      !!deletedNode && (await dropQueuedChanges(trx, tombstone.id));
+    if (isKept) {
+      await keepUndoneChange(trx, {
+        type: 'node.gone',
+        node: mapNode(deletedNode),
+        content: await readDocumentContent(trx, tombstone.id),
       });
-
-    if (!deletedNode) {
-      return;
     }
 
+    const deletedCollaborations = await trx
+      .deleteFrom('collaborations')
+      .where('node_id', '=', tombstone.id)
+      .returningAll()
+      .execute();
+
+    await deleteNodeRelations(trx, tombstone.id);
+
+    return deletedNode ? { deletedNode, deletedCollaborations, isKept } : null;
+  }
+
+  private async finishServerNodeDeletion({
+    deletedNode,
+    deletedCollaborations,
+    isKept,
+  }: ServerNodeDeletion): Promise<void> {
     if (isKept) {
       eventBus.publish({
         type: 'undone.changes.added',
@@ -2058,7 +2386,6 @@ export class NodeService {
 
     const attributes = ydoc.getObject<NodeAttributes>();
     const model = getNodeModel(attributes.type);
-    const nodeText = model.extractText(node.id, attributes);
     const localRevision = BigInt(node.local_revision) + BigInt(1);
 
     const beforeAttributes = JSON.parse(node.attributes);
@@ -2100,17 +2427,6 @@ export class NodeService {
             before: mapNode(updatedNode),
             after: mapNode(node),
           });
-        }
-
-        if (nodeText) {
-          await trx
-            .insertInto('node_texts')
-            .values({
-              id: node.id,
-              name: nodeText.name,
-              attributes: nodeText.attributes,
-            })
-            .execute();
         }
 
         const { createdNodeReferences, deletedNodeReferences } =

@@ -1,8 +1,10 @@
 // Modified in the Tsuzunowa fork.
+import AsyncLock from 'async-lock';
 import { HTTPError } from 'ky';
-import { type Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import ms from 'ms';
 
+import { SelectTempFile } from '@colanode/client/databases/app';
 import {
   SelectDownload,
   SelectLocalFile,
@@ -10,7 +12,13 @@ import {
   SelectUpload,
   WorkspaceDatabaseSchema,
 } from '@colanode/client/databases/workspace';
+import {
+  FileStorageLimits,
+  STANDARD_STORAGE_LIMITS,
+} from '@colanode/client/lib/browser-storage';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { createFileUrl } from '@colanode/client/lib/file-url';
+import { isFileUnavailable } from '@colanode/client/lib/ky';
 import {
   mapDownload,
   mapLocalFile,
@@ -45,10 +53,22 @@ export type CreatedFileCopy = {
   upload?: SelectUpload;
 };
 
+// A file that was just asked for once, to save it, is still being read.
+const JUST_OPENED = ms('1 minute');
+
+type StoredFile = SelectLocalFile & { unsent: boolean };
+
 export class FileService {
   protected readonly app: AppService;
   protected readonly workspace: WorkspaceService;
   protected readonly filesDir: string;
+
+  /** Between a new file and the row that says it belongs here. */
+  private readonly newFiles = new AsyncLock();
+  /** Downloads that are shown without being stored on this device. */
+  private readonly heldFiles = new Map<string, string>();
+  /** Measured sizes. The bytes of a complete file do not change. */
+  private readonly sizes = new Map<string, number>();
 
   constructor(workspace: WorkspaceService) {
     this.app = workspace.account.app;
@@ -112,6 +132,16 @@ export class FileService {
       );
     }
 
+    await this.newFiles.acquire('files', () =>
+      this.storeNewFile(fileId, tempFile, parentId)
+    );
+  }
+
+  private async storeNewFile(
+    fileId: string,
+    tempFile: SelectTempFile,
+    parentId: string
+  ): Promise<void> {
     const destinationFilePath = this.buildFilePath(fileId, tempFile.extension);
     await this.app.fs.makeDirectory(this.filesDir);
     await this.app.fs.copy(tempFile.path, destinationFilePath);
@@ -136,53 +166,59 @@ export class FileService {
       parentId: parentId,
     });
 
-    const createdLocalFile = await this.workspace.database
-      .insertInto('local_files')
-      .returningAll()
-      .values({
-        id: fileId,
-        version: generateId(IdType.Version),
-        created_at: new Date().toISOString(),
-        path: this.buildFilePath(fileId, tempFile.extension),
-        opened_at: new Date().toISOString(),
-        download_status: DownloadStatus.Completed,
-        download_progress: 100,
-        download_completed_at: new Date().toISOString(),
-        download_error_code: null,
-        download_error_message: null,
-        download_retries: 0,
-      })
-      .executeTakeFirst();
+    // Together: without the upload, this is a file that may be removed.
+    const { createdLocalFile, createdUpload } = await this.workspace.database
+      .transaction()
+      .execute(async (trx) => {
+        const createdLocalFile = await trx
+          .insertInto('local_files')
+          .returningAll()
+          .values({
+            id: fileId,
+            version: generateId(IdType.Version),
+            created_at: new Date().toISOString(),
+            path: this.buildFilePath(fileId, tempFile.extension),
+            opened_at: new Date().toISOString(),
+            download_status: DownloadStatus.Completed,
+            download_progress: 100,
+            download_completed_at: new Date().toISOString(),
+            download_error_code: null,
+            download_error_message: null,
+            download_retries: 0,
+          })
+          .executeTakeFirst();
 
-    if (!createdLocalFile) {
-      throw new MutationError(
-        MutationErrorCode.FileCreateFailed,
-        'Failed to create file state'
-      );
-    }
+        if (!createdLocalFile) {
+          throw new MutationError(
+            MutationErrorCode.FileCreateFailed,
+            'Failed to create file state'
+          );
+        }
 
-    const createdUpload = await this.workspace.database
-      .insertInto('uploads')
-      .returningAll()
-      .values({
-        file_id: fileId,
-        status: UploadStatus.Pending,
-        retries: 0,
-        created_at: createdNode.created_at,
-        progress: 0,
-      })
-      .executeTakeFirst();
+        const createdUpload = await trx
+          .insertInto('uploads')
+          .returningAll()
+          .values({
+            file_id: fileId,
+            status: UploadStatus.Pending,
+            retries: 0,
+            created_at: createdNode.created_at,
+            progress: 0,
+          })
+          .executeTakeFirst();
 
-    if (!createdUpload) {
-      throw new MutationError(
-        MutationErrorCode.FileCreateFailed,
-        'Failed to create upload'
-      );
-    }
+        if (!createdUpload) {
+          throw new MutationError(
+            MutationErrorCode.FileCreateFailed,
+            'Failed to create upload'
+          );
+        }
+        return { createdLocalFile, createdUpload };
+      });
 
     await this.app.database
       .deleteFrom('temp_files')
-      .where('id', '=', tempFileId)
+      .where('id', '=', tempFile.id)
       .execute();
 
     const url = await this.app.fs.url(createdLocalFile.path);
@@ -293,7 +329,9 @@ export class FileService {
       }
       throw new MutationError(
         MutationErrorCode.ApiError,
-        'An attachment could not be downloaded. Check the connection and try again.'
+        isFileUnavailable(error)
+          ? 'The server cannot read an attachment right now. Please try again later.'
+          : 'An attachment could not be downloaded. Check the connection and try again.'
       );
     }
 
@@ -439,7 +477,7 @@ export class FileService {
           .returningAll()
           .executeTakeFirstOrThrow();
       }
-      const url = await this.app.fs.url(updatedLocalFile.path);
+      const url = await this.getFileUrl(updatedLocalFile);
       if (
         autoDownload &&
         !url &&
@@ -611,14 +649,214 @@ export class FileService {
     return this.workspace.paths.file(id, suffix);
   }
 
-  public async cleanupFiles(): Promise<void> {
+  /**
+   * Shows a download without storing it. The browser drops the bytes with the
+   * page, so a shared computer is left without them even when it is closed.
+   */
+  public async holdFile(file: LocalFileNode, content: Blob): Promise<void> {
+    const url = await createFileUrl(
+      content.slice(0, content.size, file.mimeType)
+    );
+    this.releaseFile(file.id);
+    this.heldFiles.set(file.id, url);
+  }
+
+  private releaseFile(fileId: string): void {
+    const url = this.heldFiles.get(fileId);
+    this.heldFiles.delete(fileId);
+    if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
+  }
+
+  public async getFileUrl(
+    file: Pick<SelectLocalFile, 'id' | 'path'>
+  ): Promise<string | null> {
+    return this.heldFiles.get(file.id) ?? (await this.app.fs.url(file.path));
+  }
+
+  /**
+   * Brings the stored attachments down to the limits, the ones opened longest
+   * ago first. One that is open, or that the server does not have yet, stays
+   * even if that means staying over the limit.
+   */
+  public async cleanupFiles(
+    limits: FileStorageLimits = STANDARD_STORAGE_LIMITS.files,
+    isOpen: (fileId: string) => boolean = () => false
+  ): Promise<void> {
     await this.cleanDeletedFiles();
-    await this.cleanUnopenedFiles();
+
+    debug(`Cleaning stored files for workspace ${this.workspace.workspaceId}`);
+    const now = Date.now();
+    const unopened = new Date(now - ms('1 day') * limits.days).toISOString();
+    const justOpened = new Date(now - JUST_OPENED).toISOString();
+    const files = await this.fetchStoredFiles();
+
+    const rest: StoredFile[] = [];
+    for (const file of files) {
+      const isDone =
+        file.opened_at < unopened ||
+        (file.download_status === DownloadStatus.Completed &&
+          file.opened_at < justOpened &&
+          (!limits.keep || this.heldFiles.has(file.id)));
+      if (!isDone || !(await this.removeStoredFile(file, isOpen)))
+        rest.push(file);
+    }
+    const known = new Set(rest.map(({ id }) => id));
+    for (const id of [...this.heldFiles.keys()]) {
+      if (!known.has(id)) this.releaseFile(id);
+    }
+
+    if (limits.bytes === null) return;
+    let total = 0;
+    const stored: { file: StoredFile; bytes: number }[] = [];
+    for (const file of rest) {
+      if (
+        file.download_status !== DownloadStatus.Completed ||
+        this.heldFiles.has(file.id)
+      )
+        continue;
+      const bytes = await this.measureFile(file.path);
+      total += bytes;
+      stored.push({ file, bytes });
+    }
+    for (const { file, bytes } of stored) {
+      if (total <= limits.bytes || file.opened_at >= justOpened) break;
+      if (await this.removeStoredFile(file, isOpen)) total -= bytes;
+    }
+  }
+
+  /**
+   * Removes every attachment that can be downloaded again. Returns how many
+   * stayed because the server does not have them, or because they are in use.
+   */
+  public async clearFiles(
+    isOpen: (fileId: string) => boolean
+  ): Promise<{ unsent: number; open: number }> {
+    await this.cleanDeletedFiles();
+    const kept = { unsent: 0, open: 0 };
+    for (const file of await this.fetchStoredFiles()) {
+      if (file.unsent) kept.unsent++;
+      else if (
+        file.download_status === DownloadStatus.Downloading ||
+        !(await this.removeStoredFile(file, isOpen))
+      )
+        kept.open++;
+    }
+    return kept;
+  }
+
+  /** The files of this workspace as they are on this device. */
+  public async measureFiles(): Promise<{ bytes: number; files: number }> {
+    if (!(await this.app.fs.exists(this.filesDir)))
+      return { bytes: 0, files: 0 };
+    const names = await this.app.fs.listFiles(this.filesDir);
+    let bytes = 0;
+    for (const name of names) {
+      const path = this.app.path.workspaceFile(this.workspace.userId, name, '');
+      this.sizes.delete(path);
+      bytes += await this.measureFile(path);
+    }
+    return { bytes, files: names.length };
+  }
+
+  private async measureFile(path: string): Promise<number> {
+    const known = this.sizes.get(path);
+    if (known !== undefined) return known;
+    try {
+      const size = await this.app.fs.size(path);
+      this.sizes.set(path, size);
+      return size;
+    } catch {
+      // The browser can drop a file on its own.
+      return 0;
+    }
+  }
+
+  /**
+   * A file that the server does not have is only here: one whose upload did
+   * not finish, whatever became of it, or whose node still waits for it.
+   */
+  private isUnsent() {
+    return sql<boolean>`(
+      exists (
+        select 1 from uploads
+        where uploads.file_id = local_files.id
+          and uploads.status != ${UploadStatus.Completed}
+      )
+      or (
+        local_files.download_status = ${DownloadStatus.Completed}
+        and exists (
+          select 1 from nodes
+          where nodes.id = local_files.id
+            and json_extract(nodes.attributes, '$.status') = ${FileStatus.Pending}
+        )
+      )
+    )`;
+  }
+
+  /** Which of these files are only on this device. */
+  public fetchUnsent(
+    fileIds: string[],
+    db: Kysely<WorkspaceDatabaseSchema> = this.workspace.database
+  ): Promise<{ id: string }[]> {
+    return db
+      .selectFrom('local_files')
+      .select('id')
+      .where('id', 'in', fileIds)
+      .where(this.isUnsent())
+      .execute();
+  }
+
+  /** The ones opened longest ago first. */
+  private async fetchStoredFiles(): Promise<StoredFile[]> {
+    const files = await this.workspace.database
+      .selectFrom('local_files')
+      .selectAll()
+      .select(this.isUnsent().as('unsent'))
+      .orderBy('opened_at', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+    return files.map((file) => ({ ...file, unsent: !!file.unsent }));
+  }
+
+  private async removeStoredFile(
+    file: StoredFile,
+    isOpen: (fileId: string) => boolean
+  ): Promise<boolean> {
+    if (file.unsent || isOpen(file.id)) return false;
+    // It may have been opened or attached again since it was read.
+    const removed = await this.workspace.database
+      .deleteFrom('local_files')
+      .where('id', '=', file.id)
+      .where('opened_at', '=', file.opened_at)
+      .where((eb) => eb.not(this.isUnsent()))
+      .returningAll()
+      .executeTakeFirst();
+    if (!removed) return false;
+
+    this.releaseFile(file.id);
+    this.sizes.delete(file.path);
+    await this.app.fs.delete(file.path);
+
+    eventBus.publish({
+      type: 'local.file.deleted',
+      workspace: {
+        workspaceId: this.workspace.workspaceId,
+        userId: this.workspace.userId,
+        accountId: this.workspace.accountId,
+      },
+      localFile: mapLocalFile(removed, ''),
+    });
+    return true;
   }
 
   private async cleanDeletedFiles(): Promise<void> {
+    await this.newFiles.acquire('files', () => this.removeUnknownFiles());
+  }
+
+  private async removeUnknownFiles(): Promise<void> {
     debug(`Checking deleted files for workspace ${this.workspace.workspaceId}`);
 
+    await this.app.fs.makeDirectory(this.filesDir);
     const fsFiles = await this.app.fs.listFiles(this.filesDir);
     while (fsFiles.length > 0) {
       const batch = fsFiles.splice(0, 100);
@@ -637,35 +875,9 @@ export class FileService {
           continue;
         }
 
+        this.sizes.delete(filePath);
         await this.app.fs.delete(filePath);
       }
-    }
-  }
-
-  private async cleanUnopenedFiles(): Promise<void> {
-    debug(
-      `Cleaning unopened files for workspace ${this.workspace.workspaceId}`
-    );
-
-    const sevenDaysAgo = new Date(Date.now() - ms('7 days')).toISOString();
-    const unopenedFiles = await this.workspace.database
-      .deleteFrom('local_files')
-      .where('opened_at', '<', sevenDaysAgo)
-      .returningAll()
-      .execute();
-
-    for (const localFile of unopenedFiles) {
-      await this.app.fs.delete(localFile.path);
-
-      eventBus.publish({
-        type: 'local.file.deleted',
-        workspace: {
-          workspaceId: this.workspace.workspaceId,
-          userId: this.workspace.userId,
-          accountId: this.workspace.accountId,
-        },
-        localFile: mapLocalFile(localFile, ''),
-      });
     }
   }
 }

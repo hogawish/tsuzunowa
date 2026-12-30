@@ -29,11 +29,9 @@ const DatabaseReadError = ({ id }: { id: string }) => (
 
 const LoadingDatabase = ({
   id,
-  linked,
   children = <DatabaseFrame />,
 }: {
   id: string;
-  linked?: boolean;
   children?: ReactNode;
 }) => (
   <NodeViewWrapper
@@ -42,8 +40,8 @@ const LoadingDatabase = ({
     className="my-4 w-full outline-none"
     contentEditable={false}
   >
-    {/* The line the name of a linked database goes on. */}
-    {linked && <p className="mb-1 text-sm">&nbsp;</p>}
+    {/* The line the name goes on. */}
+    <p className="mb-1 text-sm">&nbsp;</p>
     {children}
   </NodeViewWrapper>
 );
@@ -82,7 +80,7 @@ const DatabaseNodeViewContent = ({
           e.stopPropagation();
         }}
       >
-        {linked && <p className="mb-1 text-sm font-medium">{database.name}</p>}
+        <p className="mb-1 text-sm font-medium">{database.name || 'Unnamed'}</p>
         <Database database={database} role={role}>
           <DatabaseViews
             inline
@@ -122,17 +120,13 @@ export const DatabaseNodeView = ({ node, editor, getPos }: NodeViewProps) => {
   if (typeof sourceDatabaseId === 'string' && sourceDatabaseId) {
     return (
       <DeferredDatabase
-        wrap={(frame) => (
-          <LoadingDatabase id={id} linked>
-            {frame}
-          </LoadingDatabase>
-        )}
+        wrap={(frame) => <LoadingDatabase id={id}>{frame}</LoadingDatabase>}
       >
         <NodeProvider
           nodeId={sourceDatabaseId}
           fallback={<UnavailableDatabase id={id} />}
           readError={<DatabaseReadError id={id} />}
-          loading={<LoadingDatabase id={id} linked />}
+          loading={<LoadingDatabase id={id} />}
         >
           <DatabaseNodeViewContent
             id={id}

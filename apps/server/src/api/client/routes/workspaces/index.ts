@@ -7,22 +7,30 @@ import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 
 import { bodyRoutes } from './bodies';
 import { cachedNodeAccessRoute } from './cached-node-access';
+import { changeHistoryRoutes } from './change-history';
 import { contentReviewsRoutes } from './content-reviews';
 import { databaseAheadRoute } from './database-ahead';
-import { documentHistoryRoutes } from './document-history';
+import { fieldChangeRoutes } from './field-changes';
+import { fileAheadRoutes } from './file-ahead';
 import { fileRoutes } from './files';
 import { groupRoutes } from './groups';
+import { inviteeSearchRoute } from './invitee-search';
 import { mutationsRoutes } from './mutations';
+import { nodeAheadRoute } from './node-ahead';
+import { nodeArchiveRoutes } from './node-archives';
 import { nodeCatchUpRoute } from './node-catch-up';
 import { nodeStatesRoute } from './node-states';
 import { notionEnrichmentRoutes } from './notion-enrichment';
 import { notionMigrationRoutes } from './notion-migrations';
 import { notionPageRoutes } from './notion-pages';
 import { notionRepairRoutes } from './notion-repairs';
+import { spaceMoveRoutes } from './space-moves';
 import { pageInvitationAcceptRoute } from './page-invitation-accept';
 import { pageSharesRoutes } from './page-shares';
 import { recordRoutes } from './records';
 import { workspaceRootHeadersRoute } from './root-headers';
+import { spaceAdminRoutes } from './space-admins';
+import { spaceCreationRoutes } from './space-creation';
 import { spaceCreationPolicyRoutes } from './space-creation-policy';
 import {
   spaceInvitationAcceptRoute,
@@ -33,6 +41,7 @@ import { workspaceCreateRoute } from './workspace-create';
 import { workspaceDeleteRoute } from './workspace-delete';
 import { workspaceGetRoute } from './workspace-get';
 import { workspaceUpdateRoute } from './workspace-update';
+import { accessMonitorRoutes } from '../accounts/access-monitor';
 import { workspaceAgentKeyRoutes } from '../accounts/agent-keys';
 import { adminManagementRoutes } from '../accounts/agent-management';
 
@@ -55,15 +64,20 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
         prefix: '/management-keys',
         workspace: true,
       });
+      subInstance.register(accessMonitorRoutes, {
+        prefix: '/access',
+        workspace: true,
+      });
       subInstance.register(workspaceAgentKeyRoutes, { prefix: '/agent-keys' });
       subInstance.register(spaceCreationPolicyRoutes);
+      subInstance.register(spaceCreationRoutes, { prefix: '/space-creation' });
       subInstance.register(workspaceDeleteRoute);
       subInstance.register(workspaceGetRoute);
       subInstance.register(workspaceUpdateRoute);
 
       subInstance.register(bodyRoutes, { prefix: '/bodies' });
-      subInstance.register(documentHistoryRoutes, {
-        prefix: '/document-history',
+      subInstance.register(changeHistoryRoutes, {
+        prefix: '/change-history',
       });
       subInstance.register(cachedNodeAccessRoute);
       subInstance.register(groupRoutes, { prefix: '/groups' });
@@ -75,6 +89,8 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(spaceInvitationRoutes, {
         prefix: '/space-invitations',
       });
+      subInstance.register(spaceAdminRoutes, { prefix: '/space-admins' });
+      subInstance.register(inviteeSearchRoute);
       subInstance.register(recordRoutes, { prefix: '/records' });
       subInstance.register(notionEnrichmentRoutes, {
         prefix: '/notion-enrichment',
@@ -83,6 +99,9 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
         prefix: '/notion-migrations',
       });
       subInstance.register(notionRepairRoutes, { prefix: '/notion-repairs' });
+      subInstance.register(spaceMoveRoutes, { prefix: '/space-moves' });
+      subInstance.register(nodeArchiveRoutes, { prefix: '/node-archives' });
+      subInstance.register(fieldChangeRoutes, { prefix: '/field-changes' });
       subInstance.register(notionPageRoutes, { prefix: '/notion-pages' });
       subInstance.register(userRoutes, { prefix: '/users' });
       subInstance.register(mutationsRoutes, { prefix: '/mutations' });
@@ -90,7 +109,9 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(workspaceRootHeadersRoute);
       subInstance.register(nodeCatchUpRoute);
       subInstance.register(databaseAheadRoute);
+      subInstance.register(nodeAheadRoute);
       subInstance.register(nodeStatesRoute);
+      subInstance.register(fileAheadRoutes);
     },
     {
       prefix: '/:workspaceId',

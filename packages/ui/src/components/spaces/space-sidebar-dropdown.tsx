@@ -22,6 +22,7 @@ import { extractNodeRole } from '@colanode/core';
 import { ChannelCreateDialog } from '@colanode/ui/components/channels/channel-create-dialog';
 import { DatabaseCreateDialog } from '@colanode/ui/components/databases/database-create-dialog';
 import { FolderCreateDialog } from '@colanode/ui/components/folders/folder-create-dialog';
+import { NodeArchiveDialog } from '@colanode/ui/components/nodes/node-archive-dialog';
 import { NotionImportDialog } from '@colanode/ui/components/pages/notion-import-dialog';
 import { PageCreateDialog } from '@colanode/ui/components/pages/page-create-dialog';
 import { TsuzunowaImportDialog } from '@colanode/ui/components/pages/tsuzunowa-import-dialog';
@@ -37,6 +38,7 @@ import {
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useChatEnabled, useHasServer } from '@colanode/ui/contexts/server';
+import { useSidebarVisibility } from '@colanode/ui/contexts/sidebar-visibility';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 interface SpaceSidebarDropdownProps {
@@ -59,7 +61,11 @@ export const SpaceSidebarDropdown = ({
   const chatEnabled = useChatEnabled();
   const { userId, groupRoles } = useWorkspace();
   const hasServer = useHasServer();
-  const effectiveRole = extractNodeRole(space, userId, groupRoles);
+  const visibility = useSidebarVisibility();
+  const isArchived = visibility?.archives.has(space.id) ?? false;
+  const role = extractNodeRole(space, userId, groupRoles);
+  const effectiveRole = role && isArchived ? 'viewer' : role;
+  const [openArchive, setOpenArchive] = useState(false);
 
   const [openCreatePage, setOpenCreatePage] = useState(false);
   const [openCreateChannel, setOpenCreateChannel] = useState(false);
@@ -161,6 +167,19 @@ export const SpaceSidebarDropdown = ({
             <Archive className="size-4" />
             <span>Hidden and archived</span>
           </DropdownMenuItem>
+          {role === 'admin' && visibility?.archivesContents(space) && (
+            <DropdownMenuItem
+              onSelect={() =>
+                isArchived
+                  ? void visibility.setArchived(space.id, false)
+                  : setOpenArchive(true)
+              }
+              className="flex flex-row items-center gap-2 cursor-pointer"
+            >
+              <Archive className="size-4" />
+              <span>{isArchived ? 'Restore Space' : 'Archive Space'}</span>
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem
             onClick={() =>
               navigate({
@@ -207,6 +226,9 @@ export const SpaceSidebarDropdown = ({
           parentId={space.id}
           onClose={() => setOpenTransferImport(false)}
         />
+      )}
+      {openArchive && (
+        <NodeArchiveDialog node={space} onClose={() => setOpenArchive(false)} />
       )}
       {openVisibility && (
         <SpaceSidebarVisibilityDialog

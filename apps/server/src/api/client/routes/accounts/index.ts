@@ -7,7 +7,9 @@ import {
   readPersonalWorkspaceAllowance,
 } from '@colanode/server/lib/creation-policy';
 
+import { accessMonitorRoutes } from './access-monitor';
 import { accountApprovalRoutes } from './account-approvals';
+import { accountSuspensionRoutes } from './account-suspensions';
 import { accountPasswordChangeRoute } from './account-password-change';
 import { accountRecoveryInventoryRoutes } from './account-recovery-inventory';
 import { accountSyncRoute } from './account-sync';
@@ -16,7 +18,12 @@ import { accountVerificationSettingsRoutes } from './account-verification-settin
 import { ownAgentKeyRoutes, serverAgentKeyRoutes } from './agent-keys';
 import { ownManagementRoutes, adminManagementRoutes } from './agent-management';
 import { agentMembershipDelegationRoutes } from './agent-membership-delegations';
+import { ipRestrictionRoutes } from './ip-restriction';
 import { serverAppearanceRoutes } from './server-appearance';
+import { serverBrowserStorageRoutes } from './server-browser-storage';
+import { serverNoticeRoutes } from './server-notice';
+import { serverStorageRoutes } from './server-storage';
+import { serverUsageRoutes } from './server-usage';
 import { workspaceCreationGrantRoutes } from './workspace-creation-grants';
 
 export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
@@ -54,14 +61,35 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     subInstance.register(agentMembershipDelegationRoutes, {
       prefix: '/server-administration/agent-membership-delegations',
     });
+    subInstance.register(serverNoticeRoutes, {
+      prefix: '/server-administration/notice',
+    });
     subInstance.register(serverAppearanceRoutes, {
       prefix: '/server-administration/appearance',
+    });
+    subInstance.register(serverBrowserStorageRoutes, {
+      prefix: '/server-administration/browser-storage',
+    });
+    subInstance.register(serverStorageRoutes, {
+      prefix: '/server-administration/storage',
+    });
+    subInstance.register(serverUsageRoutes, {
+      prefix: '/server-administration/usage',
     });
     subInstance.register(accountVerificationSettingsRoutes, {
       prefix: '/server-administration/account-verification',
     });
+    subInstance.register(ipRestrictionRoutes, {
+      prefix: '/server-administration/ip-restriction',
+    });
     subInstance.register(accountApprovalRoutes, {
       prefix: '/server-administration/account-approvals',
+    });
+    subInstance.register(accessMonitorRoutes, {
+      prefix: '/server-administration/access',
+    });
+    subInstance.register(accountSuspensionRoutes, {
+      prefix: '/server-administration/accounts',
     });
     subInstance.register(accountRecoveryInventoryRoutes, {
       prefix: '/server-administration/account-recovery-inventory',

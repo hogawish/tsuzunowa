@@ -8,16 +8,18 @@ import {
   ListChecks,
   Mail,
   ShieldQuestion,
+  Sigma,
   Smartphone,
   SquareCheck,
+  SquareFunction,
   Text,
   User,
 } from 'lucide-react';
 
-import { FieldType } from '@colanode/core';
+import type { FieldKind } from '@colanode/core';
 
 interface FieldIconProps {
-  type?: FieldType;
+  type?: FieldKind;
   className?: string;
 }
 
@@ -47,6 +49,10 @@ export const FieldIcon = ({ type, className }: FieldIconProps) => {
       return <ListCheck className={className} />;
     case 'relation':
       return <Cable className={className} />;
+    case 'formula':
+      return <SquareFunction className={className} />;
+    case 'rollup':
+      return <Sigma className={className} />;
     case 'text':
       return <Text className={className} />;
     case 'url':

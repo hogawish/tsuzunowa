@@ -60,7 +60,9 @@ it.each([
     await show({ locked });
     fireEvent.click(await screen.findByText('Note'));
     await screen.findByText('Filter');
-    for (const item of ['Sort ascending', 'Hide in view', 'Delete field'])
+    // Sorting only changes what this person sees.
+    expect(screen.getByText('Sort ascending')).toBeVisible();
+    for (const item of ['Hide in view', 'Delete field'])
       expect(screen.queryByText(item) !== null).toBe(offered);
     expect(screen.queryByText('Locked') !== null).toBe(locked);
   }

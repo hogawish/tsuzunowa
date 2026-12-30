@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { DayPicker, DayProps, getDefaultClassNames } from 'react-day-picker';
 
 import { orderRecordIds } from '@colanode/client/lib';
@@ -16,30 +16,25 @@ import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 import { filterRecords } from '@colanode/ui/lib/databases';
-import { cn, getDisplayedDates } from '@colanode/ui/lib/utils';
-
-const toUTCDate = (dateParam: Date | string): Date => {
-  const date = typeof dateParam === 'string' ? new Date(dateParam) : dateParam;
-
-  const year = date.getFullYear();
-  const month = date.getMonth();
-  const day = date.getDate();
-
-  return new Date(Date.UTC(year, month, day, 0, 0, 0, 0));
-};
+import { cn, getDisplayedDates, toUTCDate } from '@colanode/ui/lib/utils';
 
 interface CalendarViewGridProps {
   field: FieldAttributes;
+  month: Date;
+  onMonthChange: (month: Date) => void;
 }
 
-export const CalendarViewGrid = ({ field }: CalendarViewGridProps) => {
+export const CalendarViewGrid = ({
+  field,
+  month,
+  onMonthChange,
+}: CalendarViewGridProps) => {
   const workspace = useWorkspace();
   const database = useDatabase();
   const view = useDatabaseView();
 
   const defaultClassNames = getDefaultClassNames();
 
-  const [month, setMonth] = useState(new Date());
   const { first, last } = useMemo(() => getDisplayedDates(month), [month]);
 
   const filters: DatabaseViewFilterAttributes[] = useMemo(
@@ -78,9 +73,7 @@ export const CalendarViewGrid = ({ field }: CalendarViewGridProps) => {
       showOutsideDays
       className="p-3"
       month={month}
-      onMonthChange={(month) => {
-        setMonth(month);
-      }}
+      onMonthChange={onMonthChange}
       formatters={{
         formatMonthDropdown: (date) =>
           date.toLocaleString('default', { month: 'short' }),

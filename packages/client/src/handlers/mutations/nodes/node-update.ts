@@ -1,4 +1,5 @@
 import { WorkspaceMutationHandlerBase } from '@colanode/client/handlers/mutations/workspace-mutation-handler-base';
+import { mergeEdit } from '@colanode/client/lib/merge-edit';
 import { MutationHandler } from '@colanode/client/lib/types';
 import {
   NodeUpdateMutationInput,
@@ -20,8 +21,12 @@ export class NodeUpdateMutationHandler
       // Parent changes are performed by the dedicated move operation.
       // Ordinary editors do not expose metadata. Preserve the current record
       // even when an older editor snapshot omitted it or has stale values.
+      // Someone else may have changed other values since that snapshot, and a
+      // change of theirs must not be taken for one made here.
       let attributes: NodeAttributes = {
-        ...input.attributes,
+        ...(input.before
+          ? mergeEdit(current, input.before, input.attributes)
+          : input.attributes),
         metadata: current.metadata,
       };
       if (current.type === 'file' && attributes.type === 'file')

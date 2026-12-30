@@ -10,11 +10,13 @@ import {
 } from '@colanode/client/databases/app';
 import { Mediator } from '@colanode/client/handlers';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { refusalOptions } from '@colanode/client/lib/ky';
 import { mapAccount, mapWorkspace } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { AccountSessions } from '@colanode/client/services/accounts/account-sessions';
 import { AppMeta } from '@colanode/client/services/app-meta';
 import { AssetService } from '@colanode/client/services/asset-service';
+import { BrowserStorageService } from '@colanode/client/services/browser-storage-service';
 import { FileSystem } from '@colanode/client/services/file-system';
 import { JobService } from '@colanode/client/services/job-service';
 import { KyselyService } from '@colanode/client/services/kysely-service';
@@ -34,6 +36,8 @@ import {
   IdType,
   serverIntegrationsConfigSchema,
   serverAppearanceSchema,
+  serverBrowserStorageSchema,
+  serverNoticeSchema,
 } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:app');
@@ -84,6 +88,7 @@ export class AppService {
   public readonly path: PathService;
   public readonly database: Kysely<AppDatabaseSchema>;
   public readonly metadata: MetadataService;
+  public readonly storage: BrowserStorageService;
   public readonly kysely: KyselyService;
   public readonly mediator: Mediator;
   public readonly syncScheduler?: SyncScheduler;
@@ -115,6 +120,11 @@ export class AppService {
     this.jobs = new JobService(this);
 
     this.client = ky.create({
+      ...refusalOptions((url, { address }) => {
+        for (const server of this.servers.values())
+          if (url.startsWith(`${server.httpBaseUrl}/`))
+            server.markRefused(address);
+      }),
       headers: {
         [ApiHeader.ClientType]: this.meta.type,
         [ApiHeader.ClientPlatform]: this.meta.platform,
@@ -124,6 +134,7 @@ export class AppService {
     });
 
     this.metadata = new MetadataService(this);
+    this.storage = new BrowserStorageService(this);
 
     this.eventSubscriptionId = eventBus.subscribe((event) => {
       if (event.type === 'account.deleted') {
@@ -360,12 +371,19 @@ export class AppService {
 
     const attributes: ServerAttributes = {
       sha: config.sha,
+      awaitingSetup: config.awaitingSetup,
       bodySearch: config.bodySearch,
       workspaceBrowse: config.workspaceBrowse,
       scopedDocumentSync: config.scopedDocumentSync,
       nodeStates: config.nodeStates,
+      filesOnOpen: config.filesOnOpen,
+      archives: config.archives,
       chatEnabled: config.chatEnabled,
       appearance: serverAppearanceSchema.safeParse(config.appearance).data,
+      browserStorage: serverBrowserStorageSchema.safeParse(
+        config.browserStorage
+      ).data,
+      notice: serverNoticeSchema.safeParse(config.notice).data,
       integrations: serverIntegrationsConfigSchema.safeParse(
         config.integrations
       ).data,

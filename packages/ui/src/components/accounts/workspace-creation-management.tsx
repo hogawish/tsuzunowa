@@ -160,9 +160,11 @@ const WorkspaceCreationGrantForm = ({
             <p className="font-medium">{target.name}</p>
             <p className="text-sm text-muted-foreground">{target.email}</p>
             <p role="status" className="text-sm">
-              {target.allowed
-                ? 'Workspace creation allowed'
-                : 'Workspace creation blocked'}
+              {!target.allowed
+                ? 'Workspace creation blocked'
+                : target.changedAt === null
+                  ? 'Workspace creation allowed as a server operator'
+                  : 'Workspace creation allowed'}
             </p>
             {!target.active && (
               <p className="text-sm text-muted-foreground">
@@ -199,6 +201,10 @@ const WorkspaceCreationGrantForm = ({
         className="space-y-3"
       >
         <h3 className="font-semibold">Current Workspace creation grants</h3>
+        <p className="text-sm text-muted-foreground">
+          Server operators can create Workspaces without a grant. To stop one,
+          find the account above and revoke access.
+        </p>
         {grants.isError && (
           <div className="flex flex-wrap items-center gap-2">
             <p role="alert">Could not load the current grants.</p>
@@ -283,9 +289,9 @@ const WorkspaceCreationGrantForm = ({
               Revoke Workspace creation access?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {revoke?.email} will lose the ability to create a Workspace
-              through this grant. Their existing memberships retain their
-              current access.
+              {revoke?.email} will lose the ability to create a Workspace with
+              this access. Their existing memberships retain their current
+              access.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

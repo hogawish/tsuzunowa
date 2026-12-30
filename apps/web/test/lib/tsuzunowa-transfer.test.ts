@@ -13,11 +13,13 @@ import {
   fieldAttributesSchema,
   generateId,
   IdType,
+  readFieldCell,
   type DatabaseAttributes,
   type DatabaseViewAttributes,
   type FieldAttributes,
   type NodeAttributes,
   type RecordAttributes,
+  type RollupFieldAttributes,
 } from '@colanode/core';
 import { applyTransfer } from '@colanode/ui/lib/transfer/apply';
 import { findLocalNodes, matchPeople } from '@colanode/ui/lib/transfer/client';
@@ -198,6 +200,7 @@ const buildSource = () => {
     type: 'page',
     parentId: one,
     name: 'Page in a row',
+    locked: true,
   });
   setContent(source, one, [
     paragraph('Row body'),
@@ -306,7 +309,7 @@ const buildSource = () => {
   const cell = (type: string, value: string, attrs = {}) =>
     block(type, [paragraph(value)], { colspan: 1, rowspan: 1, ...attrs });
   setContent(source, root, [
-    block('heading1', [text('Heading 1')]),
+    block('heading1', [text('Heading 1')], { textAlign: 'right' }),
     block('heading2', [text('Heading 2')], { blockBackground: 'blue' }),
     block('heading3', [text('Heading 3')]),
     block('paragraph', [
@@ -323,11 +326,16 @@ const buildSource = () => {
       text('web', link('https://x.test/a?b=c#d')),
     ]),
     paragraph('Nested', { indent: 2 }),
+    paragraph('Centered', { textAlign: 'center' }),
     block('blockquote', [paragraph('Quote')]),
     block('blockquote', [paragraph('Container')], {
       container: true,
       icon: '💡',
       blockBackground: 'gray',
+    }),
+    block('blockquote', [paragraph('Pictured')], {
+      container: true,
+      icon: uploaded,
     }),
     block('bulletList', [block('listItem', [paragraph('Bullet')])]),
     block('orderedList', [block('listItem', [paragraph('Number')])], {
@@ -449,6 +457,48 @@ describe('a file brought into another workspace', () => {
     );
   });
 
+  it('keeps what a column was before its type was changed', async () => {
+    const [was, now, option] = [
+      generateId(IdType.Field),
+      generateId(IdType.Field),
+      generateId(IdType.SelectOption),
+    ];
+    const options = {
+      [option]: { id: option, name: 'n/a', color: 'red', index: 'a0' },
+    };
+    const database = made.source.create(IdType.Database, {
+      type: 'database',
+      parentId: made.root,
+      name: 'Prices',
+      fields: {
+        [now]: {
+          id: now,
+          type: 'number',
+          name: 'Price',
+          index: 'a0',
+          previous: [{ id: was, type: 'select', options }],
+        },
+      },
+    });
+    made.source.create(IdType.Record, {
+      type: 'record',
+      parentId: database,
+      databaseId: database,
+      name: 'Unpriced',
+      fields: { [was]: { type: 'string', value: option } },
+    });
+    const { bytes, notes } = await made.source.export(made.root);
+    const target = emptyWorkspace();
+    const { plan } = await importInto(target, bytes);
+    expect([...notes, ...plan.notes]).toEqual([]);
+    const [, prices] = nodeNamed(target, 'Prices');
+    const [, row] = nodeNamed(target, 'Unpriced');
+    const [field] = Object.values((prices as DatabaseAttributes).fields);
+    const values = (row as RecordAttributes).fields;
+    expect(readFieldCell(values, field!).original).toBe('n/a');
+    expect(Object.keys(values)).not.toContain(was);
+  });
+
   it('is written out again with the same content', async () => {
     const first = await made.source.export(made.root);
     const target = emptyWorkspace();
@@ -522,6 +572,91 @@ describe('a file brought into another workspace', () => {
     const { bytes } = await made.source.export(made.root, true);
     expect(manifestOf(bytes).people).toContainEqual(alice);
   });
+});
+
+it('points a rollup and a formula at the new ids of the columns it reads', async () => {
+  const source = new TransferWorkspace(
+    generateId(IdType.Workspace),
+    'https://old.example.test'
+  );
+  const root = source.create(IdType.Page, {
+    type: 'page',
+    parentId: 'space',
+    name: 'Plan',
+  });
+  const [relation, hours, rollup, formula] = [1, 2, 3, 4].map(() =>
+    generateId(IdType.Field)
+  ) as [string, string, string, string];
+  // Before the database it reads: neither order may matter.
+  const projects = source.create(IdType.Database, {
+    type: 'database',
+    parentId: root,
+    name: 'Projects',
+    fields: {},
+  });
+  const tasks = source.create(IdType.Database, {
+    type: 'database',
+    parentId: root,
+    name: 'Tasks',
+    fields: {
+      [hours]: { id: hours, type: 'number', name: 'Hours', index: 'a0' },
+    },
+  });
+  Object.assign((source.nodes.get(projects) as DatabaseAttributes).fields, {
+    [relation]: {
+      id: relation,
+      type: 'relation',
+      name: 'Tasks',
+      index: 'a0',
+      databaseId: tasks,
+    },
+    [rollup]: {
+      id: rollup,
+      type: 'rollup',
+      name: 'Total',
+      index: 'a1',
+      relationFieldId: relation,
+      targetFieldId: hours,
+      aggregation: 'sum',
+    },
+    [formula]: {
+      id: formula,
+      type: 'rollup',
+      name: 'Label',
+      index: 'a2',
+      expression: `[name] & "[${rollup}]" & [${rollup}]`,
+      resultType: 'text',
+    },
+  });
+  const { bytes } = await source.export(root);
+  const target = emptyWorkspace();
+  await importInto(target, bytes);
+  const [tasksId, newTasks] = nodeNamed(target, 'Tasks') as [
+    string,
+    DatabaseAttributes,
+  ];
+  const [, newProjects] = nodeNamed(target, 'Projects') as [
+    string,
+    DatabaseAttributes,
+  ];
+  const find = (name: string) =>
+    Object.values(newProjects.fields).find(
+      (field) => field.name === name
+    ) as RollupFieldAttributes;
+  const copy = find('Total');
+  expect(newProjects.fields[copy.relationFieldId!]).toMatchObject({
+    type: 'relation',
+    databaseId: tasksId,
+  });
+  expect(newTasks.fields[copy.targetFieldId!]).toMatchObject({
+    name: 'Hours',
+  });
+  expect(copy).toMatchObject({ aggregation: 'sum' });
+  expect(copy.targetFieldId).not.toBe(hours);
+  // Texts are left as they are, also one that looks like a field.
+  expect(find('Label').expression).toBe(
+    `[name] & "[${rollup}]" & [${copy.id}]`
+  );
 });
 
 describe('what the file does not hold', () => {
@@ -1121,5 +1256,58 @@ describe('a page that was stored against the rules of the editor', () => {
     expect(notes).toEqual([
       expect.objectContaining({ code: 'body-adjusted', count: 1 }),
     ]);
+  });
+});
+
+describe('the image icon of a container', () => {
+  const iconOf = (workspace: TransferWorkspace, id: string) =>
+    Object.values(workspace.bodies.get(id)?.blocks ?? {}).find(
+      (item) => item.type === 'blockquote'
+    )?.attrs?.icon;
+  const make = () => {
+    const source = new TransferWorkspace(
+      generateId(IdType.Workspace),
+      'https://old.example.test',
+      []
+    );
+    const image = generateId(IdType.Avatar);
+    const root = source.create(IdType.Page, {
+      type: 'page',
+      parentId: 'space',
+      name: 'Pictured',
+    });
+    setContent(source, root, [
+      block('blockquote', [paragraph('Inside')], {
+        container: true,
+        icon: image,
+      }),
+    ]);
+    return { source, image, root };
+  };
+
+  it('is uploaded again and gets the ID of the other workspace', async () => {
+    const { source, image, root } = make();
+    source.icons.set(image, strToU8('\u0089PNG picture', true));
+    const { bytes } = await source.export(root);
+    expect(manifestOf(bytes).icons).toMatchObject([{ mimeType: 'image/png' }]);
+    const target = emptyWorkspace([]);
+    await importInto(target, bytes);
+    const icon = iconOf(target, nodeNamed(target, 'Pictured')[0]);
+    expect(icon).toEqual(expect.stringMatching(/av$/));
+    expect(icon).not.toBe(image);
+    expect(target.icons.has(String(icon))).toBe(true);
+  });
+
+  it('is left out and noted when it cannot be read', async () => {
+    const { source, root } = make();
+    const { bytes } = await source.export(root);
+    expect(manifestOf(bytes).notes.map(({ code }) => code)).toContain(
+      'icon-unavailable'
+    );
+    const target = emptyWorkspace([]);
+    await importInto(target, bytes);
+    const [id] = nodeNamed(target, 'Pictured');
+    expect(iconOf(target, id) ?? null).toBeNull();
+    expect(JSON.stringify(target.bodies.get(id))).toContain('Inside');
   });
 });

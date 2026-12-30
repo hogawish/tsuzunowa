@@ -8,20 +8,41 @@ import type {
 } from '@colanode/client/queries/groups';
 import { AppService } from '@colanode/client/services/app-service';
 
+import { AccessMonitorQueryHandler } from './accounts/access-monitor';
 import { AccountApprovalsQueryHandler } from './accounts/account-approvals';
+import { AccountSuspensionsQueryHandler } from './accounts/account-suspensions';
 import { AccountUnsentChangesQueryHandler } from './accounts/account-unsent-changes';
 import { AccountVerificationQueryHandler } from './accounts/account-verification';
 import { AccountListQueryHandler } from './accounts/accounts-list';
 import { AgentKeysQueryHandler } from './accounts/agent-keys';
 import { CreationCapabilityQueryHandler } from './accounts/creation-capabilities';
+import {
+  IpRestrictionPreviewQueryHandler,
+  IpRestrictionQueryHandler,
+} from './accounts/ip-restriction';
+import {
+  ServerStoragePreviewQueryHandler,
+  ServerStorageQueryHandler,
+} from './accounts/server-storage';
+import {
+  ServerMeasurementPointsQueryHandler,
+  ServerReadingsRequestQueryHandler,
+  ServerMeasurementsQueryHandler,
+  ServerUsageQueryHandler,
+  ServerUsageSeriesQueryHandler,
+} from './accounts/server-usage';
 import { WorkspaceCreationGrantsQueryHandler } from './accounts/workspace-creation-grants';
+import { BrowserStorageUsageQueryHandler } from './apps/browser-storage-usage';
 import { MetadataListQueryHandler } from './apps/metadata-list';
 import { TabsListQueryHandler } from './apps/tabs-list';
 import { AvatarGetQueryHandler } from './avatars/avatar-get';
 import { UndoneChangesListQueryHandler } from './changes/undone-changes-list';
 import { BodySearchQueryHandler } from './documents/body-search';
+import {
+  ChangeHistoryBodyQueryHandler,
+  ChangeHistoryQueryHandler,
+} from './documents/change-history';
 import { DocumentGetQueryHandler } from './documents/document-get';
-import { DocumentHistoryQueryHandler } from './documents/document-history';
 import { DocumentOutboxGetQueryHandler } from './documents/document-outbox-get';
 import {
   ConnectionQueryHandler,
@@ -33,6 +54,7 @@ import { SourceSearchHandler } from './documents/source-search';
 import { EmojiCategoryListQueryHandler } from './emojis/emoji-category-list';
 import { EmojiGetQueryHandler } from './emojis/emoji-get';
 import { EmojiGetBySkinIdQueryHandler } from './emojis/emoji-get-by-skin-id';
+import { EmojiGetByUnifiedQueryHandler } from './emojis/emoji-get-by-unified';
 import { EmojiListQueryHandler } from './emojis/emoji-list';
 import { EmojiSearchQueryHandler } from './emojis/emoji-search';
 import { EmojiSvgGetQueryHandler } from './emojis/emoji-svg-get';
@@ -54,10 +76,14 @@ import { SharedPagesListQueryHandler } from './nodes/shared-pages-list';
 import { RankedRecordsQueryHandler } from './records/ranked-records';
 import { RecordFieldValueCountQueryHandler } from './records/record-field-value-count';
 import { RecordSearchQueryHandler } from './records/record-search';
+import { RollupListQueryHandler } from './records/rollup-list';
+import { RollupPendingQueryHandler } from './records/rollup-pending';
 import { ServerListQueryHandler } from './servers/server-list';
 import { UserListQueryHandler } from './users/user-list';
+import { UserPreviousAccessQueryHandler } from './users/user-previous-access';
 import { UserSearchQueryHandler } from './users/user-search';
-import { SpaceCreationPolicyQueryHandler } from './workspaces/space-creation-policy';
+import { SpaceAdminRecordsQueryHandler } from './workspaces/space-admin-records';
+import { SpaceCreationQueryHandler } from './workspaces/space-creation';
 import {
   WorkspaceBrowseQueryHandler,
   WorkspaceReadModeQueryHandler,
@@ -75,16 +101,30 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'group.target': new GroupQueryHandler<GroupTargetQueryInput>(app),
     'group.access': new GroupQueryHandler<GroupAccessQueryInput>(app),
     'group.sources': new GroupQueryHandler<GroupSourcesQueryInput>(app),
+    'browser.storage.usage': new BrowserStorageUsageQueryHandler(app),
     'metadata.list': new MetadataListQueryHandler(app),
     'avatar.get': new AvatarGetQueryHandler(app),
     'account.list': new AccountListQueryHandler(app),
     'account.unsent.changes': new AccountUnsentChangesQueryHandler(app),
     'creation.capability': new CreationCapabilityQueryHandler(app),
+    'access.monitor': new AccessMonitorQueryHandler(app),
+    'space.admin.records': new SpaceAdminRecordsQueryHandler(app),
     'account.approvals': new AccountApprovalsQueryHandler(app),
+    'account.suspensions': new AccountSuspensionsQueryHandler(app),
+    'user.previous-access': new UserPreviousAccessQueryHandler(app),
     'account.verification-settings': new AccountVerificationQueryHandler(app),
+    'ip-restriction.get': new IpRestrictionQueryHandler(app),
+    'ip-restriction.preview': new IpRestrictionPreviewQueryHandler(app),
     'agent.keys': new AgentKeysQueryHandler(app),
+    'server.storage': new ServerStorageQueryHandler(app),
+    'server.storage.preview': new ServerStoragePreviewQueryHandler(app),
+    'server.measurements': new ServerMeasurementsQueryHandler(app),
+    'server.measurements.points': new ServerMeasurementPointsQueryHandler(app),
+    'server.readings.request': new ServerReadingsRequestQueryHandler(app),
+    'server.usage': new ServerUsageQueryHandler(app),
+    'server.usage.series': new ServerUsageSeriesQueryHandler(app),
     'workspace.creation-grants': new WorkspaceCreationGrantsQueryHandler(app),
-    'workspace.space-creation-policy': new SpaceCreationPolicyQueryHandler(app),
+    'workspace.space-creation': new SpaceCreationQueryHandler(app),
     'node.reaction.list': new NodeReactionsListQueryHandler(app),
     'node.list': new NodeListQueryHandler(app),
     'shared.pages.list': new SharedPagesListQueryHandler(app),
@@ -99,6 +139,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'emoji.list': new EmojiListQueryHandler(app),
     'emoji.get': new EmojiGetQueryHandler(app),
     'emoji.get.by.skin.id': new EmojiGetBySkinIdQueryHandler(app),
+    'emoji.get.by.unified': new EmojiGetByUnifiedQueryHandler(app),
     'emoji.category.list': new EmojiCategoryListQueryHandler(app),
     'emoji.search': new EmojiSearchQueryHandler(app),
     'icon.list': new IconListQueryHandler(app),
@@ -107,6 +148,8 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'radar.data.get': new RadarDataGetQueryHandler(app),
     'record.search': new RecordSearchQueryHandler(app),
     'record.ranked.list': new RankedRecordsQueryHandler(app),
+    'record.rollup.list': new RollupListQueryHandler(app),
+    'record.rollup.pending': new RollupPendingQueryHandler(app),
     'local.file.get': new LocalFileGetQueryHandler(app),
     'file.download.request.get': new FileDownloadRequestGetQueryHandler(app),
     'document.get': new DocumentGetQueryHandler(app),
@@ -114,7 +157,8 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'document.presence': new DocumentPresenceQueryHandler(app),
     'body.search': new BodySearchQueryHandler(app),
     'source.search': new SourceSearchHandler(app),
-    'document.history': new DocumentHistoryQueryHandler(app),
+    'change.history': new ChangeHistoryQueryHandler(app),
+    'change.history.body': new ChangeHistoryBodyQueryHandler(app),
     'document.state.get': new DocumentStateGetQueryHandler(app),
     'document.outbox.get': new DocumentOutboxGetQueryHandler(app),
     'undone.changes.list': new UndoneChangesListQueryHandler(app),

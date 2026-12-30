@@ -5,6 +5,8 @@ export type UserSearchQueryInput = {
   searchQuery: string;
   userId: string;
   exclude?: string[];
+  /** Leaves out people removed from the Workspace, and matches emails too. */
+  forInvitation?: boolean;
 };
 
 declare module '@colanode/client/queries' {

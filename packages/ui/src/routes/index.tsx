@@ -11,6 +11,7 @@ import {
   spaceInviteRoute,
 } from '@colanode/ui/routes/page-invite';
 import { rootRoute } from '@colanode/ui/routes/root';
+import { setupRoute } from '@colanode/ui/routes/setup';
 import {
   workspaceRoute,
   workspaceMaskRoute,
@@ -51,8 +52,10 @@ import {
   workspaceRedirectRoute,
 } from '@colanode/ui/routes/workspace/redirect';
 import {
-  serverAdministrationRoute,
   serverAdministrationMaskRoute,
+  serverAdministrationRoute,
+  serverAdministrationSectionMaskRoute,
+  serverAdministrationSectionRoute,
 } from '@colanode/ui/routes/workspace/server-administration';
 import {
   workspaceSettingsMaskRoute,
@@ -66,6 +69,10 @@ import {
   sharedPageMaskRoute,
   sharedPageRoute,
 } from '@colanode/ui/routes/workspace/shared-page';
+import {
+  browserStorageMaskRoute,
+  browserStorageRoute,
+} from '@colanode/ui/routes/workspace/storage';
 import {
   libraryTrashMaskRoute,
   libraryTrashRoute,
@@ -83,6 +90,7 @@ export const routeTree = rootRoute.addChildren([
   homeRoute,
   pageInviteRoute,
   spaceInviteRoute,
+  setupRoute,
   authRoute.addChildren([loginRoute, registerRoute, resetRoute]),
   workspaceCreateRoute,
   workspaceRoute.addChildren([
@@ -98,11 +106,13 @@ export const routeTree = rootRoute.addChildren([
     workspaceSettingsRoute,
     accountSettingsRoute,
     serverAdministrationRoute,
+    serverAdministrationSectionRoute,
     logoutRoute,
     infoRoute,
     libraryTrashRoute,
     integrationsRoute,
     appAppearanceRoute,
+    browserStorageRoute,
   ]),
   workspaceMaskRoute.addChildren([
     workspaceRedirectMaskRoute,
@@ -117,11 +127,13 @@ export const routeTree = rootRoute.addChildren([
     workspaceDownloadsMaskRoute,
     accountSettingsMaskRoute,
     serverAdministrationMaskRoute,
+    serverAdministrationSectionMaskRoute,
     logoutMaskRoute,
     infoMaskRoute,
     libraryTrashMaskRoute,
     integrationsMaskRoute,
     appAppearanceMaskRoute,
+    browserStorageMaskRoute,
   ]),
 ]);
 

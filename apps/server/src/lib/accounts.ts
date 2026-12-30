@@ -3,6 +3,9 @@ import type { Transaction } from 'kysely';
 import ms from 'ms';
 
 import {
+  ApiErrorCode,
+  canSeeEmailAddresses,
+  hideEmailAddresses,
   IdType,
   AccountStatus,
   UserStatus,
@@ -27,6 +30,11 @@ import {
   generateOtpCode,
   saveOtp,
 } from '@colanode/server/lib/otps';
+import {
+  clearAccountCodeAttempts,
+  isAccountCodeRateLimited,
+  isCodeRateLimited,
+} from '@colanode/server/lib/rate-limits';
 import { generateToken } from '@colanode/server/lib/tokens';
 import { createDefaultWorkspace } from '@colanode/server/lib/workspaces';
 import { emailService } from '@colanode/server/services/email-service';
@@ -36,13 +44,21 @@ import {
   emailVerifyTemplate,
   workspaceInvitationTemplate,
 } from '@colanode/server/templates';
+import { AccountAttributes } from '@colanode/server/types/accounts';
 import { ClientContext } from '@colanode/server/types/api';
 import { DeviceType } from '@colanode/server/types/devices';
 import {
   Otp,
+  AccountRegistration,
   AccountVerifyOtpAttributes,
   AccountPasswordResetOtpAttributes,
 } from '@colanode/server/types/otps';
+
+/** Only for someone who has already proven that the account is theirs. */
+export const accountSuspendedError = {
+  code: ApiErrorCode.AccountSuspended,
+  message: 'This account is suspended. Contact your administrator.',
+};
 
 export const generatePasswordHash = async (
   password: string
@@ -103,6 +119,7 @@ export async function buildLoginSuccessOutput(
   client: ClientContext,
   expectedPassword?: string
 ): Promise<LoginSuccessOutput | null> {
+  if (account.status === AccountStatus.Suspended) return null;
   const manual = (await readAccountVerificationMode()) === 'manual';
   if (manual && account.status !== AccountStatus.Active) return null;
   const users = await database
@@ -190,19 +207,22 @@ export async function buildLoginSuccessOutput(
       .returning('id')
       .executeTakeFirst();
 
-  // Device issuance using a verified password must serialize with changes.
+  // Device issuance must serialize with suspension and, when a password was
+  // verified, with password changes.
   const device = await database.transaction().execute(async (trx) => {
     const currentManual = (await readAccountVerificationMode(trx)) === 'manual';
-    if (expectedPassword === undefined && !currentManual)
-      return insertDevice(trx);
+    const checkStatus = expectedPassword !== undefined || currentManual;
     const match = await trx
       .selectFrom('accounts')
       .select('id')
       .where('id', '=', account.id)
-      .where(
-        'status',
-        '=',
-        currentManual ? AccountStatus.Active : account.status
+      .where('status', '!=', AccountStatus.Suspended)
+      .$if(checkStatus, (q) =>
+        q.where(
+          'status',
+          '=',
+          currentManual ? AccountStatus.Active : account.status
+        )
       )
       .$if(expectedPassword !== undefined, (q) =>
         q.where('password', '=', expectedPassword!)
@@ -232,22 +252,68 @@ export async function buildLoginSuccessOutput(
   };
 }
 
-export const buildLoginVerifyOutput = async (
+/** Account attributes recording that its address has been confirmed. */
+export const withVerifiedEmail = (account: SelectAccount): string => {
+  const attributes: AccountAttributes = {
+    ...account.attributes,
+    emailVerified: true,
+  };
+  return JSON.stringify(attributes);
+};
+
+/**
+ * Whether the account's password belongs to its owner: they entered an emailed
+ * code, or a server operator approved the registration.
+ */
+export const isPasswordConfirmed = async (
+  tx: Transaction<DatabaseSchema>,
   account: SelectAccount
+): Promise<boolean> => {
+  if (account.attributes?.emailVerified) return true;
+  const approval = await tx
+    .selectFrom('account_approval_audit')
+    .select('sequence')
+    .where('target_account_id', '=', account.id)
+    .limit(1)
+    .executeTakeFirst();
+  return approval !== undefined;
+};
+
+/** Close the connections of devices removed with a credential change. */
+export const publishDevicesSignedOut = (
+  accountId: string,
+  devices: readonly { id: string }[]
+) => {
+  for (const device of devices) {
+    eventBus.publish({
+      type: 'device.deleted',
+      accountId,
+      deviceId: device.id,
+      reason: 'password-change',
+    });
+  }
+};
+
+export const buildLoginVerifyOutput = async (
+  account: SelectAccount,
+  registration?: AccountRegistration
 ): Promise<LoginVerifyOutput> => {
   const id = generateId(IdType.OtpCode);
   const expiresAt = new Date(
     Date.now() + ms(`${config.account.otpTimeout} seconds`)
   ).toISOString();
-  const otpCode = generateOtpCode();
+  const output: LoginVerifyOutput = { type: 'verify', id, expiresAt };
+
+  // A code exists only when it can be delivered to the account's address.
+  if (!config.email.enabled) return output;
 
   const otp: Otp<AccountVerifyOtpAttributes> = {
     id,
     expiresAt,
-    otp: otpCode,
+    otp: generateOtpCode(),
     attributes: {
       accountId: account.id,
-      attempts: 0,
+      registration,
     },
   };
 
@@ -257,36 +323,32 @@ export const buildLoginVerifyOutput = async (
     otpId: id,
   });
 
-  return {
-    type: 'verify',
-    id,
-    expiresAt,
-  };
+  return output;
 };
 
 export const verifyOtpCode = async (
   id: string,
   otpCode: string
-): Promise<string | null> => {
+): Promise<AccountVerifyOtpAttributes | null> => {
   const otp = await fetchOtp<AccountVerifyOtpAttributes>(id);
   if (!otp) {
     return null;
   }
 
-  if (otp.otp !== otpCode) {
-    if (otp.attributes.attempts >= 3) {
-      await deleteOtp(id);
-      return null;
-    }
-
-    otp.attributes.attempts++;
-
-    await saveOtp(id, otp);
+  // Every attempt is counted before the code is compared, so attempts sent
+  // together cannot share one count.
+  const { accountId } = otp.attributes;
+  if (await isCodeRateLimited(id)) {
+    await deleteOtp(id);
     return null;
   }
+  if (await isAccountCodeRateLimited(accountId)) return null;
+  if (otp.otp !== otpCode) return null;
 
-  await deleteOtp(id);
-  return otp.attributes.accountId;
+  // Only the request that removes the code may use it.
+  if (!(await deleteOtp(id))) return null;
+  await clearAccountCodeAttempts(accountId);
+  return otp.attributes;
 };
 
 export const sendEmailVerifyEmail = async (otpId: string): Promise<void> => {
@@ -362,10 +424,13 @@ export const sendWorkspaceInvitationEmail = async (
     return;
   }
 
+  // The email may have been queued before the person was suspended.
   const user = await database
     .selectFrom('users')
-    .where('id', '=', userId)
-    .selectAll()
+    .innerJoin('accounts', 'accounts.id', 'users.account_id')
+    .where('users.id', '=', userId)
+    .where('accounts.status', '!=', AccountStatus.Suspended)
+    .selectAll('users')
     .executeTakeFirst();
 
   if (!user) {
@@ -392,15 +457,19 @@ export const sendWorkspaceInvitationEmail = async (
     return;
   }
 
+  const inviterName = canSeeEmailAddresses(user.role as WorkspaceRole)
+    ? inviterAccount.name
+    : hideEmailAddresses(inviterAccount.name);
+
   const html = workspaceInvitationTemplate({
     inviteeName: user.name,
-    inviterName: inviterAccount.name,
+    inviterName,
     workspaceName: workspace.name,
     invitationUrl: `${config.web.protocol}://${config.web.domain}`,
   });
 
   await emailService.sendEmail({
-    subject: `${inviterAccount.name} invited you to ${workspace.name} on Tsuzunowa`,
+    subject: `${inviterName} invited you to ${workspace.name} on Tsuzunowa`,
     to: user.email,
     html,
   });

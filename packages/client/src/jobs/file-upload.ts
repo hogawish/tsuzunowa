@@ -12,7 +12,9 @@ import {
   JobConcurrencyConfig,
 } from '@colanode/client/jobs';
 import { eventBus, mapNode, mapUpload } from '@colanode/client/lib';
+import { readAddressRefusal } from '@colanode/client/lib/ky';
 import { isNodeSynced } from '@colanode/client/lib/nodes';
+import { readRetryAfter } from '@colanode/client/lib/retry-after';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { AppService } from '@colanode/client/services/app-service';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -60,6 +62,32 @@ const personalQuotaError = (error: unknown) => {
     return undefined;
   }
 };
+
+/** How long the server asks to wait before it takes this upload, if it does. */
+const waitForRoom = (error: unknown): number | undefined => {
+  if (!(error instanceof DetailedError)) return undefined;
+  const response = error.originalResponse;
+  if (response?.getStatus() !== 429) return undefined;
+  try {
+    const parsed = apiErrorOutputSchema.safeParse(
+      JSON.parse(response.getBody())
+    );
+    if (parsed.data?.code !== ApiErrorCode.ServerStorageLow) return undefined;
+  } catch {
+    return undefined;
+  }
+  const after = readRetryAfter(
+    new Headers({ 'retry-after': response.getHeader('Retry-After') ?? '' })
+  );
+  return Math.max(after ?? 0, ms('1 minute'));
+};
+
+const isRefusedHere = (error: unknown): boolean =>
+  error instanceof DetailedError &&
+  !!readAddressRefusal(
+    error.originalResponse?.getStatus(),
+    error.originalResponse?.getBody() ?? ''
+  );
 
 const UPLOAD_RETRIES_LIMIT = 10;
 
@@ -174,6 +202,8 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
             [ApiHeader.ClientVersion]: build.version,
           },
           onError: function (error) {
+            if (waitForRoom(error) !== undefined || isRefusedHere(error))
+              return reject(error);
             updateUpload({
               status: UploadStatus.Failed,
               completed_at: new Date().toISOString(),
@@ -232,6 +262,20 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
           error_message: quotaError.message,
         });
         return { type: 'cancel' };
+      }
+
+      const refused = isRefusedHere(error);
+      if (refused) void account.server.sync().catch(() => {});
+      const wait = refused ? ms('5 seconds') : waitForRoom(error);
+      if (wait !== undefined) {
+        // Nothing went wrong, so it does not count as a try.
+        await this.updateUpload(workspace, upload.file_id, {
+          status: UploadStatus.Pending,
+          started_at: null,
+          error_code: null,
+          error_message: null,
+        });
+        return { type: 'retry', delay: wait };
       }
 
       const newRetries = upload.retries + 1;

@@ -45,8 +45,55 @@ export const serverAppearanceSchema = z.object({
 });
 export type ServerAppearance = z.infer<typeof serverAppearanceSchema>;
 
+const storedBytesSchema = z
+  .number()
+  .int()
+  .min(1024 * 1024)
+  .max(2 ** 50);
+const storedAmountSchema = {
+  /** What a browser keeps until the person chooses. Null is the standard. */
+  default: storedBytesSchema.nullable(),
+  /** The most a person may choose. Null is no maximum. */
+  max: storedBytesSchema.nullable(),
+};
+
+/**
+ * How much a browser keeps of each workspace. It bounds disk space; it does
+ * not stop anyone from saving what they can open.
+ */
+export const browserStoragePolicySchema = z.object({
+  text: z.object(storedAmountSchema),
+  files: z.object({
+    ...storedAmountSchema,
+    /** Whether attachments stay in the browser after they were viewed. */
+    keep: z.boolean(),
+    /** Days an attachment stays without being opened. Null is the standard. */
+    days: z.number().int().min(1).max(3650).nullable(),
+  }),
+});
+export type BrowserStoragePolicy = z.infer<typeof browserStoragePolicySchema>;
+
+export const serverBrowserStorageSchema = browserStoragePolicySchema.extend({
+  version: z.number().int().nonnegative(),
+});
+export type ServerBrowserStorage = z.infer<typeof serverBrowserStorageSchema>;
+
+export const serverNoticeSchema = z.object({
+  /** One line of plain text. Empty when there is nothing to show. */
+  message: z
+    .string()
+    .trim()
+    .max(200)
+    .regex(/^\P{Cc}*$/u, 'Use a single line of text.'),
+  tone: z.enum(['info', 'warning']),
+  version: z.number().int().nonnegative(),
+});
+export type ServerNotice = z.infer<typeof serverNoticeSchema>;
+
 export const serverConfigSchema = z.object({
   appearance: serverAppearanceSchema.optional(),
+  notice: serverNoticeSchema.optional(),
+  browserStorage: serverBrowserStorageSchema.optional(),
   name: z.string(),
   avatar: z.string(),
   version: z.string(),
@@ -55,6 +102,8 @@ export const serverConfigSchema = z.object({
   pathPrefix: z.string().nullable().optional(),
   account: serverAccountConfigSchema.nullable().optional(),
   integrations: serverIntegrationsConfigSchema.optional(),
+  /** Nobody can sign in until the first operator has registered. */
+  awaitingSetup: z.boolean().optional(),
   bodySearch: z.boolean().optional(),
   workspaceBrowse: z.boolean().optional(),
   scopedDocumentSync: z.boolean().optional(),
@@ -62,6 +111,10 @@ export const serverConfigSchema = z.object({
   cachedNodeAccess: z.boolean().optional(),
   /** The server can hand back a node's merged state on request. */
   nodeStates: z.boolean().optional(),
+  /** A first sync can leave out files, and hand them over on request. */
+  filesOnOpen: z.boolean().optional(),
+  /** What is archived is left out of the sync, and handed over on request. */
+  archives: z.boolean().optional(),
 });
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;

@@ -15,7 +15,7 @@ import { database } from '@colanode/server/data/database';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import { config } from '@colanode/server/lib/config';
 import { generateOtpCode, saveOtp } from '@colanode/server/lib/otps';
-import { isAuthEmailRateLimited } from '@colanode/server/lib/rate-limits';
+import { isPasswordResetRateLimited } from '@colanode/server/lib/rate-limits';
 import { jobService } from '@colanode/server/services/job-service';
 import {
   AccountPasswordResetOtpAttributes,
@@ -42,7 +42,7 @@ export const emailPasswordResetInitRoute: FastifyPluginCallbackZod = (
       const input = request.body;
       const email = input.email.toLowerCase();
 
-      const isEmailRateLimited = await isAuthEmailRateLimited(email);
+      const isEmailRateLimited = await isPasswordResetRateLimited(email);
       if (isEmailRateLimited) {
         return reply.code(429).send({
           code: ApiErrorCode.TooManyRequests,
@@ -54,16 +54,18 @@ export const emailPasswordResetInitRoute: FastifyPluginCallbackZod = (
       const expiresAt = new Date(
         Date.now() + ms(`${config.account.otpTimeout} seconds`)
       ).toISOString();
-      const otpCode = generateOtpCode();
-
       const account = await database
         .selectFrom('accounts')
         .selectAll()
         .where('email', '=', email)
         .executeTakeFirst();
 
+      // A code exists only when it can be delivered to the account's address.
+      // The response is the same in every case.
       if (
+        !config.email.enabled ||
         !account ||
+        account.status === AccountStatus.Suspended ||
         ((await readAccountVerificationMode()) === 'manual' &&
           account.status === AccountStatus.Pending)
       ) {
@@ -77,10 +79,9 @@ export const emailPasswordResetInitRoute: FastifyPluginCallbackZod = (
       const otp: Otp<AccountPasswordResetOtpAttributes> = {
         id,
         expiresAt,
-        otp: otpCode,
+        otp: generateOtpCode(),
         attributes: {
           accountId: account.id,
-          attempts: 0,
         },
       };
 

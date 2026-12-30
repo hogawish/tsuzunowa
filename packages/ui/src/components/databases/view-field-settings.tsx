@@ -1,8 +1,11 @@
-import { Eye, EyeOff, Trash2 } from 'lucide-react';
+import { ArrowRightLeft, Eye, EyeOff, Trash2 } from 'lucide-react';
 import { Fragment, useCallback, useState } from 'react';
 
+import { getFieldKind, isConvertibleField } from '@colanode/core';
+import { FieldAddButton } from '@colanode/ui/components/databases/fields/field-add-button';
 import { FieldDeleteDialog } from '@colanode/ui/components/databases/fields/field-delete-dialog';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
+import { FieldTypeDialog } from '@colanode/ui/components/databases/fields/field-type-dialog';
 import { ViewFieldSortable } from '@colanode/ui/components/databases/view-field-sortable';
 import {
   Tooltip,
@@ -11,6 +14,7 @@ import {
 } from '@colanode/ui/components/ui/tooltip';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMoveViewField } from '@colanode/ui/hooks/use-move-view-field';
 import { cn } from '@colanode/ui/lib/utils';
@@ -23,6 +27,7 @@ interface MutationInput {
 export const ViewFieldSettings = () => {
   const workspace = useWorkspace();
   const database = useDatabase();
+  const hasServer = useHasServer();
   const view = useDatabaseView();
 
   const { allFields } = view;
@@ -42,6 +47,8 @@ export const ViewFieldSettings = () => {
   };
 
   const [deleteFieldId, setDeleteFieldId] = useState<string | null>(null);
+  const [typeFieldId, setTypeFieldId] = useState<string | null>(null);
+  const typeField = database.fields.find(({ id }) => id === typeFieldId);
 
   const handleDisplayChange = useCallback(
     (input: MutationInput) => {
@@ -91,7 +98,7 @@ export const ViewFieldSettings = () => {
                 )}
               >
                 <div className="flex flex-row items-center gap-2">
-                  <FieldIcon type={field.type} className="size-4" />
+                  <FieldIcon type={getFieldKind(field)} className="size-4" />
                   <div>{field.name}</div>
                 </div>
                 <div className="flex flex-row items-center gap-2">
@@ -125,6 +132,22 @@ export const ViewFieldSettings = () => {
                         : 'Show field in this view'}
                     </TooltipContent>
                   </Tooltip>
+                  {database.canEdit &&
+                    !database.isLocked &&
+                    hasServer &&
+                    isConvertibleField(field) && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <ArrowRightLeft
+                            className="size-4 cursor-pointer"
+                            onClick={() => setTypeFieldId(field.id)}
+                          />
+                        </TooltipTrigger>
+                        <TooltipContent className="flex flex-row items-center gap-2">
+                          Change the type of this field
+                        </TooltipContent>
+                      </Tooltip>
+                    )}
                   {database.canEdit && !database.isLocked && (
                     <Tooltip>
                       <TooltipTrigger asChild>
@@ -150,7 +173,14 @@ export const ViewFieldSettings = () => {
             </ViewFieldSortable>
           );
         })}
+        <FieldAddButton />
       </div>
+      {typeField && (
+        <FieldTypeDialog
+          field={typeField}
+          onClose={() => setTypeFieldId(null)}
+        />
+      )}
       {deleteFieldId && (
         <FieldDeleteDialog
           id={deleteFieldId}

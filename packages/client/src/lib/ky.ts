@@ -1,10 +1,77 @@
-import { HTTPError } from 'ky';
+import { HTTPError, type Options } from 'ky';
 
 import { ApiErrorCode, ApiErrorOutput } from '@colanode/core';
+
+/**
+ * The server is not used from this address. That says nothing about what the
+ * person may see, so it is not an HTTPError: every caller handles it as a
+ * server that cannot be reached.
+ */
+export class AddressRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly address: string | null
+  ) {
+    super(message);
+    this.name = 'AddressRefusedError';
+  }
+}
+
+export const readAddressRefusal = (
+  status: number | undefined,
+  body: string
+): AddressRefusedError | null => {
+  if (status !== 403) return null;
+  try {
+    const error = JSON.parse(body);
+    if (error?.code !== ApiErrorCode.IpNotAllowed) return null;
+    return new AddressRefusedError(
+      String(error.message),
+      typeof error.ip === 'string' ? error.ip : null
+    );
+  } catch {
+    return null;
+  }
+};
+
+/** Request options that tell a refused address apart from a missing right. */
+export const refusalOptions = (
+  onRefused?: (url: string, error: AddressRefusedError) => void
+): Options => ({
+  hooks: {
+    afterResponse: [
+      async (request, _options, response) => {
+        if (
+          response.status !== 403 ||
+          !response.headers.get('content-type')?.includes('application/json')
+        )
+          return;
+        const refusal = readAddressRefusal(
+          response.status,
+          await response.clone().text()
+        );
+        if (!refusal) return;
+        onRefused?.(request.url, refusal);
+        throw refusal;
+      },
+    ],
+  },
+  retry: {
+    // Asking again from the same address does not help.
+    shouldRetry: ({ error }) =>
+      error instanceof AddressRefusedError ? false : undefined,
+  },
+});
+
+/** Whether the server has a file but cannot read it at the moment. */
+export const isFileUnavailable = (error: unknown): boolean =>
+  error instanceof HTTPError && error.response.status === 503;
 
 export const parseApiError = async (
   error: unknown
 ): Promise<ApiErrorOutput> => {
+  if (error instanceof AddressRefusedError)
+    return { code: ApiErrorCode.IpNotAllowed, message: error.message };
   if (
     error instanceof Error ||
     (typeof DOMException !== 'undefined' && error instanceof DOMException)

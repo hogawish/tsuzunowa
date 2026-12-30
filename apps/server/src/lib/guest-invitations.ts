@@ -3,17 +3,23 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { Transaction } from 'kysely';
 
 import {
+  AccountStatus,
   generateId,
   IdType,
   UserStatus,
   type WorkspaceKind,
+  WorkspaceStatus,
 } from '@colanode/core';
 import type {
   DatabaseSchema,
   SelectAccount,
 } from '@colanode/server/data/schema';
-import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
+import {
+  allowsWorkspaceInvitations,
+  canReachServerAccounts,
+} from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import { jobService } from '@colanode/server/services/job-service';
 
 export const hashInvitationToken = (token: string) =>
   createHash('sha256').update(token).digest('hex');
@@ -100,6 +106,65 @@ export const joinWorkspaceAsGuest = async (
   if (!member || member.status !== UserStatus.Active || member.role === 'none')
     return null;
   return { userId: member.id, joined };
+};
+
+/**
+ * Adds a registered person as a guest without an invitation link. The same
+ * people may do this who can find accounts outside the Workspace. The check
+ * is repeated here because a request need not come from the search.
+ */
+export const addRegisteredGuest = async (
+  trx: Transaction<DatabaseSchema>,
+  input: { workspaceId: string; inviterId: string; email: string }
+) => {
+  const inviter = await trx
+    .selectFrom('users')
+    .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
+    .innerJoin('accounts', 'accounts.id', 'users.account_id')
+    .select(['users.role', 'users.account_id', 'workspaces.kind'])
+    .where('accounts.status', '=', AccountStatus.Active)
+    .where('users.id', '=', input.inviterId)
+    .where('users.status', '=', UserStatus.Active)
+    .where('workspaces.id', '=', input.workspaceId)
+    .where('workspaces.status', '=', WorkspaceStatus.Active)
+    .forShare()
+    .executeTakeFirst();
+  if (!inviter || !canReachServerAccounts(inviter.kind, inviter.role))
+    return null;
+
+  const account = await trx
+    .selectFrom('accounts')
+    .select(['id', 'email', 'name', 'avatar'])
+    .where('email', '=', input.email)
+    .where('status', '=', AccountStatus.Active)
+    .forShare()
+    .executeTakeFirst();
+  if (!account) return null;
+
+  const member = await joinWorkspaceAsGuest(
+    trx,
+    { id: input.workspaceId, kind: inviter.kind },
+    account,
+    inviter.account_id
+  );
+  return member && { ...member, accountId: account.id };
+};
+
+export type AddedGuest = NonNullable<
+  Awaited<ReturnType<typeof addRegisteredGuest>>
+>;
+
+/** Call after the transaction. Tells the person's devices, and emails them. */
+export const announceAddedGuest = async (
+  workspaceId: string,
+  { accountId, ...member }: AddedGuest
+) => {
+  publishGuestJoined(accountId, { workspaceId, ...member });
+  if (member.joined)
+    await jobService.addJob({
+      type: 'email.workspace.invitation.send',
+      userId: member.userId,
+    });
 };
 
 export const publishGuestJoined = (

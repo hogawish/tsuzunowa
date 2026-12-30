@@ -12,6 +12,23 @@ export type NodeUpdatedEvent = {
   workspaceId: string;
 };
 
+/** A node, with all it holds, left `previousRootId` for `rootId`. */
+export type NodeMovedEvent = {
+  type: 'node.moved';
+  nodeId: string;
+  previousRootId: string;
+  rootId: string;
+  workspaceId: string;
+};
+
+/** A node, with all it holds, was archived or restored. */
+export type NodeArchivedEvent = {
+  type: 'node.archived';
+  nodeId: string;
+  rootId: string;
+  workspaceId: string;
+};
+
 export type NodeDeletedEvent = {
   type: 'node.deleted';
   nodeId: string;
@@ -39,6 +56,13 @@ export type NodeReactionDeletedEvent = {
   type: 'node.reaction.deleted';
   nodeId: string;
   collaboratorId: string;
+  rootId: string;
+  workspaceId: string;
+};
+
+/** New results of calculated fields are saved. */
+export type RecordResultsUpdatedEvent = {
+  type: 'record.results.updated';
   rootId: string;
   workspaceId: string;
 };
@@ -124,7 +148,7 @@ export type DeviceDeletedEvent = {
   type: 'device.deleted';
   accountId: string;
   deviceId: string;
-  reason?: 'password-change';
+  reason?: 'password-change' | 'account-suspended';
 };
 
 export type DocumentUpdatedEvent = {
@@ -140,15 +164,22 @@ export type DocumentUpdateCreatedEvent = {
   workspaceId: string;
 };
 
+export type IpRestrictionUpdatedEvent = {
+  type: 'ip-restriction.updated';
+};
+
 export type Event =
   | NodeCreatedEvent
   | NodeUpdatedEvent
+  | NodeMovedEvent
+  | NodeArchivedEvent
   | NodeDeletedEvent
   | CollaborationCreatedEvent
   | CollaborationUpdatedEvent
   | NodeInteractionUpdatedEvent
   | NodeReactionCreatedEvent
   | NodeReactionDeletedEvent
+  | RecordResultsUpdatedEvent
   | UserCreatedEvent
   | UserUpdatedEvent
   | AccountUpdatedEvent
@@ -161,4 +192,5 @@ export type Event =
   | FileDeletedEvent
   | FileInteractionUpdatedEvent
   | DocumentUpdatedEvent
-  | DocumentUpdateCreatedEvent;
+  | DocumentUpdateCreatedEvent
+  | IpRestrictionUpdatedEvent;

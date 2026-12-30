@@ -77,8 +77,9 @@ const run = async () => {
   await app.click('[role=menuitem]', 'Move to…');
   await app.click('[role=dialog] li button', '来週の予定');
   await app.click('[role=dialog] button', 'Review move here');
-  await says('Ready to move 1 item(s)');
-  await app.click('[role=dialog] button', 'Confirm move');
+  await says('There is nothing inside it.');
+  assert.doesNotMatch(await shown(), /The same people/);
+  await app.click('[role=dialog] button', 'Move to 来週の予定');
   await gone('[role=dialog]');
   await app.until(
     `[...document.querySelectorAll('.breadcrumb, nav, header')].length >= 0

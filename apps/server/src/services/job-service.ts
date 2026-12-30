@@ -1,6 +1,7 @@
 import { Job, JobsOptions, Queue, Worker } from 'bullmq';
 
 import { jobHandlerMap, JobHandler, JobInput } from '@colanode/server/jobs';
+import { runAsActor } from '@colanode/server/lib/change-actor';
 import { config } from '@colanode/server/lib/config';
 import { createLogger } from '@colanode/server/lib/logger';
 
@@ -79,7 +80,14 @@ class JobService {
       return;
     }
 
-    await handler(input);
+    await runAsActor(
+      {
+        type: 'server',
+        source: input.type,
+        ...('userId' in input && { userId: input.userId }),
+      },
+      () => handler(input)
+    );
 
     logger.debug(`Job ${job.id} with type ${input.type} completed.`);
   };

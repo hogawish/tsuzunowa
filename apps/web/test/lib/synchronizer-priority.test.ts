@@ -8,6 +8,7 @@ import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspac
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { MetadataService } from '@colanode/client/services/metadata-service';
+import { FileAheadService } from '@colanode/client/services/workspaces/file-ahead-service';
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -190,6 +191,10 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     nodeReactions: { syncServerNodeReaction: noop },
     documents: { syncServerDocumentUpdate: noop },
   });
+  const fetchRoot = vi.fn();
+  Object.assign(workspace, {
+    rootAhead: { fetch: fetchRoot, invalidate: async () => {} },
+  });
   const service = new SyncService(workspace);
   const roots = (
     service as unknown as {
@@ -240,6 +245,14 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     expect(await initial('disconnected')).toBeUndefined();
     expect(await initial('interrupted')).toBe('false');
     expect(await initial('warm')).toBe('true');
+    // Only what was not read to the end is asked for ahead, and one left
+    // halfway still counts as being read for the first time.
+    expect(new Set(fetchRoot.mock.calls.map(([id]) => id))).toEqual(
+      new Set(['pending', 'other', 'disconnected', 'interrupted'])
+    );
+    expect(service.isReadingFirst('interrupted')).toBe(true);
+    expect(service.isReadingFirst('warm')).toBe(false);
+    expect(service.isReadingFirst('disconnected')).toBe(false);
     const progress = roots.get('interrupted')!.nodeUpdates.onCaughtUpChange;
     progress(true);
     await vi.waitFor(async () =>
@@ -292,7 +305,9 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     expect(await read('member.pending')).toBeUndefined();
     expect(await read('member.other')).toBe('false');
     active.add('pending');
+    fetchRoot.mockClear();
     event('collaboration.created', 'pending');
+    expect(fetchRoot).toHaveBeenCalledExactlyOnceWith('pending');
     await vi.waitFor(async () =>
       expect(await read('member.pending')).toBe('false')
     );
@@ -345,6 +360,111 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
       expect(await initial('pending')).toBe('false')
     );
     expect(await read('member.other')).toBe('false');
+  } finally {
+    service.destroy();
+    await database.destroy();
+  }
+});
+
+it('leaves files out only of spaces that begin here, with a position of their own', async () => {
+  const { database, send, workspace } = build();
+  const migration = await new Migrator({
+    db: database,
+    provider: { getMigrations: async () => workspaceDatabaseMigrations },
+  }).migrateToLatest();
+  expect(migration.error).toBeUndefined();
+  const active = new Set(['fresh', 'begun', 'lost']);
+  const noop = async () => {};
+  const metadata = { get: noop, set: noop, delete: noop };
+  const get = vi.fn(() => ({
+    json: async () => {
+      // Access to one of the spaces ends while the position is asked for.
+      active.delete('lost');
+      return { revision: '70' };
+    },
+  }));
+  Object.assign(workspace.account, {
+    client: { get },
+    server: { server: { attributes: { filesOnOpen: true } } },
+  });
+  Object.assign(workspace.account.app, {
+    metadata,
+    database,
+    meta: { type: 'web' },
+  });
+  Object.assign(workspace, {
+    users: { syncServerUser: noop, lacksContactDetails: async () => false },
+    collaborations: {
+      syncServerCollaboration: noop,
+      getActiveCollaborations: () =>
+        [...active].map((node_id) => ({ node_id })),
+      getCollaboration: (id: string) =>
+        active.has(id) ? { node_id: id } : undefined,
+    },
+    nodes: {
+      syncServerNodeUpdate: noop,
+      syncServerNodeDelete: noop,
+      restoreMissedDeletions: noop,
+    },
+    nodeInteractions: { syncServerNodeInteraction: noop },
+    nodeReactions: { syncServerNodeReaction: noop },
+    documents: { syncServerDocumentUpdate: noop },
+    fileAhead: new FileAheadService(workspace),
+  });
+  const setCursor = (key: string, value: string) =>
+    database
+      .insertInto('cursors')
+      .values({ key, value, created_at: new Date().toISOString() })
+      .execute();
+  await setCursor('begun.node.updates', '42');
+  await setCursor('fresh.files.node.updates', '30');
+  const service = new SyncService(workspace);
+  const start = (rootId: string) =>
+    (
+      service as unknown as {
+        initRootSynchronizers: (rootId: string) => Promise<void>;
+      }
+    ).initRootSynchronizers(rootId);
+  try {
+    // Asked for twice at once, as a start and an event can do.
+    await Promise.all([
+      start('lost'),
+      start('fresh'),
+      start('fresh'),
+      start('begun'),
+    ]);
+    const asked = send.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.input.type === 'node.updates')
+      .map(({ input, cursor }) => ({ input, cursor }));
+    expect(asked).toHaveLength(2);
+    expect(asked).toContainEqual({
+      input: { type: 'node.updates', rootId: 'fresh', filesAfter: '70' },
+      cursor: '30',
+    });
+    expect(asked).toContainEqual({
+      input: { type: 'node.updates', rootId: 'begun' },
+      cursor: '42',
+    });
+    // No stream of a space is set up and then left alone.
+    const { rootSynchronizers } = service as unknown as {
+      rootSynchronizers: Map<string, object>;
+    };
+    const types = Object.values(rootSynchronizers.get('fresh')!).flatMap(
+      (stream) =>
+        stream instanceof Synchronizer
+          ? [(stream as unknown as { input: { type: string } }).input.type]
+          : []
+    );
+    expect(types).toContain('record.results');
+    expect(
+      send.mock.calls.flatMap(([{ input }]) =>
+        'rootId' in input && input.rootId === 'fresh' ? [input.type] : []
+      )
+    ).toEqual(expect.arrayContaining(types));
+    expect(service.leavesOutFiles('fresh')).toBe(true);
+    expect(service.leavesOutFiles('begun')).toBe(false);
+    expect(service.leavesOutAnyFiles()).toBe(true);
   } finally {
     service.destroy();
     await database.destroy();

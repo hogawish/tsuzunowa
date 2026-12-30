@@ -8,6 +8,8 @@ export type NodeContextValue<T extends LocalNode = LocalNode> = {
   breadcrumb: LocalNode[];
   root: LocalNode;
   role: NodeRole;
+  /** The archived item this is, or is inside of. Nobody edits it then. */
+  archived?: { id: string; name: string; at: string; by: string };
 };
 
 export const NodeContext = createContext<NodeContextValue | null>(null);

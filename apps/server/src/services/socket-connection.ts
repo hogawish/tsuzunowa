@@ -17,8 +17,13 @@ import {
   getDocumentSyncAccess,
   getRootSyncAccess,
 } from '@colanode/server/lib/groups';
+import { normalizeAddress } from '@colanode/server/lib/ip-restriction/addresses';
 import { createLogger } from '@colanode/server/lib/logger';
-import { safeSyncInputType, SyncDropReason, SyncLog } from '@colanode/server/lib/sync-log';
+import {
+  safeSyncInputType,
+  SyncDropReason,
+  SyncLog,
+} from '@colanode/server/lib/sync-log';
 import {
   recordTraffic,
   usageEnabled,
@@ -31,11 +36,13 @@ import {
   DocumentUpdateSynchronizer,
   type DocumentUpdateWindows,
 } from '@colanode/server/synchronizers/document-updates';
+import { NodeArchivesSynchronizer } from '@colanode/server/synchronizers/node-archives';
 import { NodeInteractionSynchronizer } from '@colanode/server/synchronizers/node-interactions';
 import { NodeReactionSynchronizer } from '@colanode/server/synchronizers/node-reactions';
 import { NodeTombstoneSynchronizer } from '@colanode/server/synchronizers/node-tombstones';
 import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
 import { RecordActivitySynchronizer } from '@colanode/server/synchronizers/record-activity';
+import { RecordResultsSynchronizer } from '@colanode/server/synchronizers/record-results';
 import { UserSynchronizer } from '@colanode/server/synchronizers/users';
 import {
   AccountUpdatedEvent,
@@ -78,6 +85,11 @@ type ReceivedTraffic = {
 const syncSpace = (access: boolean | string): string | undefined =>
   typeof access === 'string' ? access : undefined;
 
+const isRevision = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  /^[0-9]{1,19}$/.test(value) &&
+  BigInt(value) <= 9223372036854775807n;
+
 const logger = createLogger('server:service:socket-connection');
 
 export class SocketConnection {
@@ -107,7 +119,12 @@ export class SocketConnection {
       let message: Message;
       try {
         message = JSON.parse(data.toString()) as Message;
-        if (!message || typeof message !== 'object' || Array.isArray(message) || typeof message.type !== 'string') {
+        if (
+          !message ||
+          typeof message !== 'object' ||
+          Array.isArray(message) ||
+          typeof message.type !== 'string'
+        ) {
           this.syncLog.dropped('invalid-input');
           return;
         }
@@ -138,6 +155,10 @@ export class SocketConnection {
 
   public getDeviceId() {
     return this.context.deviceId;
+  }
+
+  public getAddress() {
+    return normalizeAddress(this.context.client.ip);
   }
 
   public getAccountId() {
@@ -202,9 +223,18 @@ export class SocketConnection {
       {
         socketId: this.context.id,
         deviceId: this.context.deviceId,
-        messageType: ['synchronizer.input', 'synchronizer.cancel', 'workspace.watch'].includes(message.type) ? message.type : 'invalid',
+        messageType: [
+          'synchronizer.input',
+          'synchronizer.cancel',
+          'workspace.watch',
+        ].includes(message.type)
+          ? message.type
+          : 'invalid',
         inputType:
-          message.type === 'synchronizer.input' && message.input && typeof message.input === 'object' && 'type' in message.input
+          message.type === 'synchronizer.input' &&
+          message.input &&
+          typeof message.input === 'object' &&
+          'type' in message.input
             ? safeSyncInputType(message.input.type)
             : undefined,
       },
@@ -213,7 +243,12 @@ export class SocketConnection {
 
     try {
       if (message.type === 'synchronizer.input') {
-        if (!message.input || typeof message.input !== 'object' || Array.isArray(message.input) || typeof message.input.type !== 'string') {
+        if (
+          !message.input ||
+          typeof message.input !== 'object' ||
+          Array.isArray(message.input) ||
+          typeof message.input.type !== 'string'
+        ) {
           this.syncLog.dropped('invalid-input');
           return;
         }
@@ -449,7 +484,7 @@ export class SocketConnection {
         if (pending.deferredEvent)
           await this.wakePending(user, pending, pending.deferredEvent);
         if (
-          input.type === 'node.updates' &&
+          (input.type === 'node.updates' || input.type === 'node.archives') &&
           message.notifyCaughtUp === true &&
           user.synchronizers.get(synchronizer.id) === pending
         ) {
@@ -596,10 +631,16 @@ export class SocketConnection {
 
     if (
       (message.input.type === 'record.activity' ||
+        message.input.type === 'record.results' ||
         message.input.type === 'document.scoped.updates') &&
-      (typeof cursor !== 'string' ||
-        !/^[0-9]{1,19}$/.test(cursor) ||
-        BigInt(cursor) > 9223372036854775807n)
+      !isRevision(cursor)
+    )
+      return { reason: 'invalid-input' };
+
+    if (
+      message.input.type === 'node.updates' &&
+      message.input.filesAfter !== undefined &&
+      !isRevision(message.input.filesAfter)
     )
       return { reason: 'invalid-input' };
 
@@ -660,11 +701,35 @@ export class SocketConnection {
           cursor
         )
       );
+    } else if (message.input.type === 'node.archives') {
+      if (!user.rootIds.has(message.input.rootId)) {
+        return { reason: 'root-not-shared' };
+      }
+
+      return built(
+        new NodeArchivesSynchronizer(
+          message.id,
+          user.user,
+          message.input,
+          cursor
+        )
+      );
     } else if (message.input.type === 'record.activity') {
       if (!user.rootIds.has(message.input.rootId))
         return { reason: 'root-not-shared' };
       return built(
         new RecordActivitySynchronizer(
+          message.id,
+          user.user,
+          message.input,
+          cursor
+        )
+      );
+    } else if (message.input.type === 'record.results') {
+      if (!user.rootIds.has(message.input.rootId))
+        return { reason: 'root-not-shared' };
+      return built(
+        new RecordResultsSynchronizer(
           message.id,
           user.user,
           message.input,

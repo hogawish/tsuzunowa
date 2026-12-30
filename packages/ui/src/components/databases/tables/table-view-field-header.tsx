@@ -1,13 +1,23 @@
 import { debounceStrategy, usePacedMutations } from '@tanstack/react-db';
-import { ArrowDownAz, ArrowDownZa, EyeOff, Filter, Trash2 } from 'lucide-react';
+import {
+  ArrowDownAz,
+  ArrowDownZa,
+  ArrowRightLeft,
+  EyeOff,
+  Filter,
+  Trash2,
+} from 'lucide-react';
 import { Resizable } from 're-resizable';
 import { Fragment, useCallback, useRef, useState } from 'react';
 import { useDrag, useDrop } from 'react-dnd';
 
 import { LocalNode, ViewField } from '@colanode/client/types';
+import { getFieldKind, isConvertibleField, isFormula } from '@colanode/core';
+import { CalculationDialog } from '@colanode/ui/components/databases/fields/calculation-dialog';
 import { FieldDeleteDialog } from '@colanode/ui/components/databases/fields/field-delete-dialog';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { FieldRenameInput } from '@colanode/ui/components/databases/fields/field-rename-input';
+import { FieldTypeDialog } from '@colanode/ui/components/databases/fields/field-type-dialog';
 import {
   Popover,
   PopoverContent,
@@ -16,6 +26,7 @@ import {
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMoveViewField } from '@colanode/ui/hooks/use-move-view-field';
 import { isFilterableField, isSortableField } from '@colanode/ui/lib/databases';
@@ -32,9 +43,12 @@ export const TableViewFieldHeader = ({
   const workspace = useWorkspace();
   const database = useDatabase();
   const view = useDatabaseView();
+  const hasServer = useHasServer();
 
   const [openPopover, setOpenPopover] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  const [showTypeDialog, setShowTypeDialog] = useState(false);
+  const [showCalculation, setShowCalculation] = useState(false);
 
   const resize = usePacedMutations<number, LocalNode>({
     onMutate: (value) => {
@@ -129,7 +143,7 @@ export const TableViewFieldHeader = ({
 
   const canChange = database.canEdit && !database.isLocked;
   const canFilter = isFilterableField(viewField.field);
-  const canSort = canChange && isSortableField(viewField.field);
+  const canSort = isSortableField(viewField.field);
 
   return (
     <Fragment>
@@ -179,7 +193,10 @@ export const TableViewFieldHeader = ({
               )}
               ref={dragDropRef as React.LegacyRef<HTMLDivElement>}
             >
-              <FieldIcon type={viewField.field.type} className="size-4" />
+              <FieldIcon
+                type={getFieldKind(viewField.field)}
+                className="size-4"
+              />
               <p>{viewField.field.name}</p>
             </div>
           </PopoverTrigger>
@@ -224,6 +241,35 @@ export const TableViewFieldHeader = ({
               </div>
             )}
             {canChange && <Separator />}
+            {hasServer && canChange && isConvertibleField(viewField.field) && (
+              <div
+                className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent rounded-sm"
+                onClick={() => {
+                  setOpenPopover(false);
+                  setShowTypeDialog(true);
+                }}
+              >
+                <ArrowRightLeft className="size-4" />
+                <span>Change type</span>
+              </div>
+            )}
+            {viewField.field.type === 'rollup' && (
+              <div
+                className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent rounded-sm"
+                onClick={() => {
+                  setOpenPopover(false);
+                  setShowCalculation(true);
+                }}
+              >
+                <FieldIcon
+                  type={getFieldKind(viewField.field)}
+                  className="size-4"
+                />
+                <span>
+                  {isFormula(viewField.field) ? 'Formula' : 'Rollup settings'}
+                </span>
+              </div>
+            )}
             {canChange && (
               <div
                 className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent rounded-sm"
@@ -247,6 +293,18 @@ export const TableViewFieldHeader = ({
           </PopoverContent>
         </Popover>
       </Resizable>
+      {showTypeDialog && (
+        <FieldTypeDialog
+          field={viewField.field}
+          onClose={() => setShowTypeDialog(false)}
+        />
+      )}
+      {showCalculation && viewField.field.type === 'rollup' && (
+        <CalculationDialog
+          field={viewField.field}
+          onOpenChange={setShowCalculation}
+        />
+      )}
       {showDeleteDialog && (
         <FieldDeleteDialog
           id={viewField.field.id}

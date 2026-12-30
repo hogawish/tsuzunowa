@@ -1,7 +1,7 @@
 import { Check, ChevronsUpDown } from 'lucide-react';
 import { useState } from 'react';
 
-import { FieldType } from '@colanode/core';
+import type { FieldKind } from '@colanode/core';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -22,80 +22,14 @@ import {
   ScrollViewport,
   ScrollBar,
 } from '@colanode/ui/components/ui/scroll-area';
+import { useHasServer } from '@colanode/ui/contexts/server';
+import { fieldTypes } from '@colanode/ui/lib/field-types';
 import { cn } from '@colanode/ui/lib/utils';
-
-interface FieldTypeOption {
-  name: string;
-  type: FieldType;
-}
-
-const fieldTypes: FieldTypeOption[] = [
-  {
-    name: 'Boolean',
-    type: 'boolean',
-  },
-  {
-    name: 'Collaborator',
-    type: 'collaborator',
-  },
-  {
-    name: 'Created Date & Time',
-    type: 'created_at',
-  },
-  {
-    name: 'Created by user',
-    type: 'created_by',
-  },
-  {
-    name: 'Date',
-    type: 'date',
-  },
-  {
-    name: 'Email',
-    type: 'email',
-  },
-  {
-    name: 'Multi Select',
-    type: 'multi_select',
-  },
-  {
-    name: 'Number',
-    type: 'number',
-  },
-  {
-    name: 'Phone',
-    type: 'phone',
-  },
-  {
-    name: 'Select',
-    type: 'select',
-  },
-  {
-    name: 'Relation',
-    type: 'relation',
-  },
-  {
-    name: 'Text',
-    type: 'text',
-  },
-  {
-    name: 'Url',
-    type: 'url',
-  },
-  {
-    name: 'Last Updated Date & Time',
-    type: 'updated_at',
-  },
-  {
-    name: 'Last Updated By',
-    type: 'updated_by',
-  },
-];
 
 interface FieldTypeSelectProps {
   value: string | null;
-  onChange: (type: FieldType) => void;
-  types?: FieldType[];
+  onChange: (type: FieldKind) => void;
+  types?: FieldKind[];
 }
 
 export const FieldTypeSelect = ({
@@ -104,8 +38,12 @@ export const FieldTypeSelect = ({
   types,
 }: FieldTypeSelectProps) => {
   const [open, setOpen] = useState(false);
-  const filteredFieldTypes = fieldTypes.filter((fieldType) =>
-    types ? types.includes(fieldType.type) : true
+  const hasServer = useHasServer();
+  const filteredFieldTypes = fieldTypes.filter(
+    ({ type }) =>
+      (types ? types.includes(type) : true) &&
+      // Only a server calculates these.
+      (hasServer || (type !== 'formula' && type !== 'rollup'))
   );
 
   return (
@@ -119,7 +57,7 @@ export const FieldTypeSelect = ({
           className="w-full justify-between p-2"
         >
           <span className="flex flex-row items-center gap-1">
-            <FieldIcon type={value as FieldType} className="size-4" />
+            <FieldIcon type={value as FieldKind} className="size-4" />
             {value
               ? fieldTypes.find((fieldType) => fieldType.type === value)?.name
               : 'Select field type...'}

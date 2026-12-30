@@ -68,6 +68,23 @@ export const applyNodeTransaction = async (
   userId: string,
   transaction: TransactionWithMutations<LocalNode, OperationType>
 ) => {
+  try {
+    await saveNodeTransaction(userId, transaction);
+  } finally {
+    // A write stops being shown from the transaction once this ends. What the
+    // database said about it has to be in the collection by then, or the
+    // value from before the write would show for a moment.
+    const collection = transaction.mutations[0]?.collection as
+      | { utils?: { flush?: () => void } }
+      | undefined;
+    collection?.utils?.flush?.();
+  }
+};
+
+const saveNodeTransaction = async (
+  userId: string,
+  transaction: TransactionWithMutations<LocalNode, OperationType>
+) => {
   const created: string[] = [];
   for (const mutation of transaction.mutations) {
     const node = mutation.modified;
@@ -85,6 +102,7 @@ export const applyNodeTransaction = async (
           type: 'node.update',
           userId,
           nodeId: mutation.key,
+          before: mapNodeAttributes(cloneDeep(mutation.original as LocalNode)),
           attributes: mapNodeAttributes(cloneDeep(node)),
         });
       } else if (mutation.type === 'delete') {

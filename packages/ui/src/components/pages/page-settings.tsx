@@ -7,6 +7,8 @@ import {
   FolderInput,
   LetterText,
   Link2,
+  Lock,
+  LockOpen,
   Settings,
   Share2,
   Trash2,
@@ -20,6 +22,7 @@ import { NodeRole, hasNodeRole } from '@colanode/core';
 import { NodeCollaboratorAudit } from '@colanode/ui/components/collaborators/node-collaborator-audit';
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
 import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
+import { NodeMoveLabel } from '@colanode/ui/components/nodes/node-move-label';
 import { NotionImportDialog } from '@colanode/ui/components/pages/notion-import-dialog';
 import { NotionPageDialog } from '@colanode/ui/components/pages/notion-page-dialog';
 import { PageExportMenuItem } from '@colanode/ui/components/pages/page-export';
@@ -39,6 +42,7 @@ import { useApp } from '@colanode/ui/contexts/app';
 import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useDuplicateNode } from '@colanode/ui/hooks/use-duplicate-node';
+import { usePageLock } from '@colanode/ui/hooks/use-page-lock';
 import { createNotionPageTransferApi } from '@colanode/ui/lib/notion-page-transfer';
 
 interface PageSettingsProps {
@@ -66,7 +70,11 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
 
   const canEdit = hasNodeRole(role, 'editor');
   const canCompare = useHasServer() && canEdit && !page.publicationId;
-  const canDelete = hasNodeRole(role, 'editor');
+  const locked = !!page.locked && !page.publicationId;
+  const setLocked = usePageLock(page);
+  const canChange = canEdit && !locked;
+  // It cannot be brought back, and all that the lock is there for goes with it.
+  const canDelete = canChange;
   const canDuplicate = canEdit && !page.publicationId;
   const duplicate = useDuplicateNode();
 
@@ -108,8 +116,12 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
               </DropdownMenuItem>
             )}
             {canEdit && !page.publicationId && (
-              <DropdownMenuItem onSelect={() => setShowMove(true)}>
-                <FolderInput className="size-4" /> Move to…
+              <DropdownMenuItem
+                disabled={!hasNodeRole(role, 'admin')}
+                onSelect={() => setShowMove(true)}
+              >
+                <FolderInput className="size-4" />
+                <NodeMoveLabel canMove={hasNodeRole(role, 'admin')} />
               </DropdownMenuItem>
             )}
             {canShare && (
@@ -149,22 +161,22 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
             <DropdownMenuItem
               className="flex items-center gap-2 cursor-pointer"
               onClick={() => {
-                if (!canEdit) {
+                if (!canChange) {
                   return;
                 }
 
                 setShowUpdateDialog(true);
               }}
-              disabled={!canEdit}
+              disabled={!canChange}
             >
               <LetterText className="size-4" />
               Rename
             </DropdownMenuItem>
             <DropdownMenuItem
               className="flex items-center gap-2 cursor-pointer"
-              disabled={!canEdit}
+              disabled={!canChange}
               onClick={() => {
-                if (!canEdit) {
+                if (!canChange) {
                   return;
                 }
 
@@ -174,6 +186,19 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
               <Image className="size-4" />
               Update icon
             </DropdownMenuItem>
+            {canEdit && !page.publicationId && (
+              <DropdownMenuItem
+                className="flex items-center gap-2 cursor-pointer"
+                onSelect={() => setLocked(!locked)}
+              >
+                {locked ? (
+                  <LockOpen className="size-4" />
+                ) : (
+                  <Lock className="size-4" />
+                )}
+                {locked ? 'Unlock page' : 'Lock page'}
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem
               className="flex items-center gap-2 cursor-pointer"
               disabled={!canDuplicate}
@@ -194,7 +219,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
               disabled={!canDelete}
             >
               <Trash2 className="size-4" />
-              Delete
+              {canEdit && locked ? 'Delete (unlock first)' : 'Delete'}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuLabel>Created by</DropdownMenuLabel>

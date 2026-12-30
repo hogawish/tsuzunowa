@@ -9,6 +9,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 
 import type { SharedDatabase, SharedPage } from '@colanode/client/mutations';
 import type { LocalNode } from '@colanode/client/types';
+import type { FieldValue, RollupCell, RollupResults } from '@colanode/core';
 import { Database } from '@colanode/ui/components/databases/database';
 import { DatabaseViews } from '@colanode/ui/components/databases/database-views';
 import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
@@ -47,7 +48,12 @@ export const SharedDatabaseBlock = ({
   if (shared && id && linked) {
     return (
       <div data-document-block={id} className="my-4 w-full">
-        <SharedDatabaseView pageId={shared.pageId} databaseId={id} linked />
+        <SharedDatabaseView
+          pageId={shared.pageId}
+          databaseId={id}
+          linked
+          named
+        />
       </div>
     );
   }
@@ -59,7 +65,11 @@ export const SharedDatabaseBlock = ({
       className={inline ? 'my-4 w-full' : undefined}
     >
       {inline ? (
-        <SharedDatabaseView pageId={shared.pageId} databaseId={database.id} />
+        <SharedDatabaseView
+          pageId={shared.pageId}
+          databaseId={database.id}
+          named
+        />
       ) : (
         <SharedDatabaseDialog pageId={shared.pageId} database={database} />
       )}
@@ -132,6 +142,7 @@ const SharedDatabaseView = ({
   pageId,
   databaseId,
   linked = false,
+  named = false,
   fullPage = false,
   recordId,
   closeRecord,
@@ -139,6 +150,8 @@ const SharedDatabaseView = ({
   pageId: string;
   databaseId: string;
   linked?: boolean;
+  /** Put the name above it, for a database that is a block on a page. */
+  named?: boolean;
   fullPage?: boolean;
   recordId?: string;
   closeRecord?: () => void;
@@ -202,6 +215,7 @@ const SharedDatabaseView = ({
       <SharedDatabaseContent
         data={result}
         instanceId={linked ? databaseId : undefined}
+        named={named}
         recordId={fullPage ? recordId : undefined}
         closeRecord={closeRecord}
       />
@@ -209,18 +223,51 @@ const SharedDatabaseView = ({
   );
 };
 
+/** A server that does not work rollups out says nothing about them. */
+const readSharedRollups = ({
+  database,
+  rollups,
+}: SharedDatabase): RollupResults =>
+  rollups ?? {
+    values: {},
+    unavailable: Object.values(database.fields)
+      .filter(({ type }) => type === 'rollup')
+      .map(({ id }) => id),
+  };
+
+const withRollups = (
+  fields: Record<string, FieldValue>,
+  rollups: Record<string, RollupCell> = {}
+): Record<string, FieldValue> => ({
+  ...fields,
+  ...Object.fromEntries(
+    Object.entries(rollups).flatMap<[string, FieldValue]>(([id, { value }]) =>
+      typeof value === 'number'
+        ? [[id, { type: 'number' as const, value }]]
+        : typeof value === 'boolean'
+          ? [[id, { type: 'boolean' as const, value }]]
+          : typeof value === 'string'
+            ? [[id, { type: 'string' as const, value }]]
+            : []
+    )
+  ),
+});
+
 const SharedDatabaseContent = ({
   data,
   instanceId,
+  named,
   recordId,
   closeRecord,
 }: {
   data: SharedDatabase;
   instanceId?: string;
+  named?: boolean;
   recordId?: string;
   closeRecord?: () => void;
 }) => {
   const workspace = useWorkspace();
+  const rollups = useMemo(() => readSharedRollups(data), [data]);
   const nodes = useMemo(
     () =>
       createCollection(
@@ -228,14 +275,21 @@ const SharedDatabaseContent = ({
           getKey: (node) => node.id,
           defaultIndexType: BasicIndex,
           autoIndex: 'eager',
+          // Nobody edits these rows, so they can hold the results. Filters and
+          // sorts read them there.
           initialData: data.nodes.map((node) => ({
-            ...node,
+            ...(node.type === 'record'
+              ? {
+                  ...node,
+                  fields: withRollups(node.fields, rollups.values[node.id]),
+                }
+              : node),
             localRevision: '0',
             serverRevision: '0',
           })),
         })
       ),
-    [data]
+    [data, rollups]
   );
 
   return (
@@ -253,9 +307,12 @@ const SharedDatabaseContent = ({
         database={{ ...data.database, localRevision: '0', serverRevision: '0' }}
         role="viewer"
         shared
+        rollups={rollups}
       >
-        {instanceId && (
-          <p className="mb-1 text-sm font-medium">{data.database.name}</p>
+        {named && (
+          <p className="mb-1 text-sm font-medium">
+            {data.database.name || 'Unnamed'}
+          </p>
         )}
         <DatabaseViews
           instanceId={instanceId}

@@ -120,7 +120,10 @@ it('keeps a removed selection removed here, on another device and after a reload
   // What arrives from the other device does not bring the rows back either.
   revision++;
   publish(row(there));
+  // It follows closely on the last change, so it is shown a moment later.
+  await vi.waitFor(() =>
+    expect((nodes.get('view') as LocalDatabaseViewNode).name).toBe('Renamed')
+  );
   const received = nodes.get('view') as LocalDatabaseViewNode;
-  expect(received.name).toBe('Renamed');
   expect('recordIds' in received).toBe(false);
 });

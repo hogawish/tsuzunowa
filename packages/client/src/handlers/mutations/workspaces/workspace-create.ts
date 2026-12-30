@@ -43,6 +43,9 @@ export class WorkspaceCreateMutationHandler implements MutationHandler<Workspace
         })
         .json<WorkspaceOutput>();
 
+      // An account sync that is still waiting does not know this workspace.
+      this.app.accountSessions.confirmWorkspace(response.user.id);
+
       const createdWorkspace = await this.app.database
         .insertInto('workspaces')
         .returningAll()

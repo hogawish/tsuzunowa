@@ -10,6 +10,7 @@ import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
 import { config } from '@colanode/server/lib/config';
 import { workspaceConfigSchema } from '@colanode/server/lib/config/workspace';
 import { updateNode } from '@colanode/server/lib/nodes';
+import { setDiskLow } from '@colanode/server/lib/storage/external/room';
 
 import { buildTestApp } from '../helpers/app';
 import {
@@ -46,6 +47,95 @@ const extractPath = (location?: string) => {
 };
 
 describe('file uploads', () => {
+  it('rejects a team upload whose declared length differs from its file', async () => {
+    const account = await createAccount();
+    const workspace = await createWorkspace({ createdBy: account.id });
+    const user = await createUser({
+      workspaceId: workspace.id,
+      account,
+      role: 'owner',
+    });
+    const { token } = await createDevice({ accountId: account.id });
+    const rootId = await createSpaceNode({
+      workspaceId: workspace.id,
+      userId: user.id,
+    });
+    const fileId = await createFileNode({
+      workspaceId: workspace.id,
+      userId: user.id,
+      parentId: rootId,
+      rootId,
+      size: 4,
+      name: 'bounded.txt',
+      extension: '.txt',
+    });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/client/v1/workspaces/${workspace.id}/files/${fileId}/tus`,
+      headers: {
+        ...buildAuthHeader(token),
+        'Tus-Resumable': '1.0.0',
+        'Upload-Length': '8',
+      },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().code).toBe(ApiErrorCode.FileSizeMismatch);
+    expect(
+      await database
+        .selectFrom('uploads')
+        .select('file_id')
+        .where('file_id', '=', fileId)
+        .executeTakeFirst()
+    ).toBeUndefined();
+
+    const started = await app.inject({
+      method: 'POST',
+      url: `/client/v1/workspaces/${workspace.id}/files/${fileId}/tus`,
+      headers: {
+        ...buildAuthHeader(token),
+        'Tus-Resumable': '1.0.0',
+        'Upload-Length': '4',
+      },
+    });
+    expect(started.statusCode).toBe(201);
+    const uploadPath = extractPath(started.headers.location as string);
+    await updateNode({
+      nodeId: fileId,
+      userId: user.id,
+      workspaceId: workspace.id,
+      updater: (attributes) =>
+        attributes.type === 'file' ? { ...attributes, size: 2 } : null,
+    });
+    const completed = await app.inject({
+      method: 'PATCH',
+      url: uploadPath,
+      headers: {
+        ...buildAuthHeader(token),
+        'Tus-Resumable': '1.0.0',
+        'Upload-Offset': '0',
+        'Content-Type': 'application/offset+octet-stream',
+      },
+      payload: Buffer.from('data'),
+    });
+    expect(completed.statusCode).toBe(400);
+    expect(
+      await database
+        .selectFrom('uploads')
+        .select('file_id')
+        .where('file_id', '=', fileId)
+        .executeTakeFirst()
+    ).toBeUndefined();
+    const fileNode = await database
+      .selectFrom('nodes')
+      .select('attributes')
+      .where('id', '=', fileId)
+      .executeTakeFirstOrThrow();
+    expect((fileNode.attributes as { status: number }).status).toBe(
+      FileStatus.Pending
+    );
+  });
+
   it('marks file Ready and sets uploaded_at after TUS completion', async () => {
     const account = await createAccount({
       email: 'upload@example.com',
@@ -79,16 +169,25 @@ describe('file uploads', () => {
       extension: '.txt',
     });
 
-    const createResponse = await app.inject({
-      method: 'POST',
-      url: `/client/v1/workspaces/${workspace.id}/files/${fileId}/tus`,
-      headers: {
-        ...buildAuthHeader(token),
-        'Tus-Resumable': '1.0.0',
-        'Upload-Length': payload.length.toString(),
-      },
-    });
+    const create = () =>
+      app.inject({
+        method: 'POST',
+        url: `/client/v1/workspaces/${workspace.id}/files/${fileId}/tus`,
+        headers: {
+          ...buildAuthHeader(token),
+          'Tus-Resumable': '1.0.0',
+          'Upload-Length': payload.length.toString(),
+        },
+      });
+    // While the disk is low, an upload is asked to wait and leaves no trace.
+    setDiskLow(true);
+    const waiting = await create();
+    setDiskLow(false);
+    expect(waiting.statusCode).toBe(429);
+    expect(waiting.headers['retry-after']).toBe('60');
+    expect(waiting.json().code).toBe(ApiErrorCode.ServerStorageLow);
 
+    const createResponse = await create();
     expect([201, 204]).toContain(createResponse.statusCode);
 
     const location = createResponse.headers.location as string | undefined;

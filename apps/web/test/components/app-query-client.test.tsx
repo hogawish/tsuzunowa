@@ -1,5 +1,5 @@
 import { QueryClient, useQueryClient } from '@tanstack/react-query';
-import { render } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { expect, it, vi } from 'vitest';
 
@@ -67,6 +67,28 @@ it('only delivers live results to the active App and releases its worker queries
     second.unmount();
   } finally {
     setQueryData.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('says who brought the person into a new workspace', async () => {
+  const bus = new EventBusService();
+  vi.stubGlobal('eventBus', bus);
+  const view = render(<App type="web" />);
+  try {
+    const workspace = (name: string) => ({ userId: name, name }) as never;
+    // A workspace the person created themselves needs no notice.
+    bus.publish({ type: 'workspace.created', workspace: workspace('Own') });
+    bus.publish({
+      type: 'workspace.created',
+      workspace: workspace('Studio'),
+      invitedBy: 'Olive',
+    });
+    expect(await screen.findByText('You joined Studio')).toBeVisible();
+    expect(screen.getByText(/^Invited by Olive\./)).toBeVisible();
+    expect(screen.queryByText('You joined Own')).toBeNull();
+  } finally {
+    view.unmount();
     vi.unstubAllGlobals();
   }
 });

@@ -93,7 +93,7 @@ it('shows persisted OR branches and resolves option names, with existing filters
   expect(state.hook).toHaveBeenCalledWith({ viewId: 'view', filterId: 'g' });
 });
 it.each(['viewer', 'locked', 'shared'])(
-  'keeps group conditions readable but prevents %s removal',
+  'lets a person in a %s database take a group away for themselves',
   (mode) => {
     state.edit = mode !== 'viewer';
     state.locked = mode === 'locked';
@@ -102,8 +102,9 @@ it.each(['viewer', 'locked', 'shared'])(
     render(<ViewFilters />);
     fireEvent.click(screen.getByText('AND filter group (2 conditions)'));
     expect(screen.getByText('Match all conditions')).toBeVisible();
-    expect(
-      screen.queryByRole('button', { name: /Remove.*filter group/ })
-    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Remove AND filter group' })
+    );
+    expect(state.remove).toHaveBeenCalledOnce();
   }
 );

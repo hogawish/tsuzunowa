@@ -1759,3 +1759,72 @@ test('parallel split documents respect the operation budget and resume in order'
     }
   });
 });
+
+test('one rate limit holds every request once, and they come back apart', async (t) => {
+  const env = process.env;
+  process.env = { ...env, TSUZUNOWA_MIGRATION_TOKEN: 'fixture-session' };
+  t.after(() => {
+    process.env = env;
+  });
+  const messages: string[] = [];
+  t.mock.method(console, 'error', (message: string) => messages.push(message));
+  let answered = 0;
+  let limitedAt = 0;
+  const early: number[] = [];
+  const late: number[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: URL) =>
+    serveOpening(input.pathname, () => {
+      if (!input.pathname.includes('/export')) return new Response(null);
+      if (limitedAt && performance.now() - limitedAt > 100)
+        late.push(performance.now() - limitedAt);
+      else if (++answered > 4) {
+        limitedAt ||= performance.now();
+        early.push(answered);
+        return new Response(null, {
+          status: 429,
+          headers: { 'retry-after': '1' },
+        });
+      }
+      return Response.json({ children: [], nextOffset: null });
+    })
+  );
+  await withClient(target, false, async (client) => {
+    await Promise.all(
+      Array.from({ length: 16 }, async (_, index) => {
+        await client.snapshot('first-' + index);
+        await client.snapshot('second-' + index);
+      })
+    );
+    assert.equal(client.rateLimitWaits, 1);
+    assert(client.rateLimitWaitMs >= 1000 && client.rateLimitWaitMs < 1500);
+  });
+  assert.equal(messages.filter((text) => /rate limit/.test(text)).length, 1);
+  // Those in the air are refused. Nothing more is sent before the time is up.
+  assert(early.length <= 16);
+  assert.equal(late.length, 28);
+  assert(Math.min(...late) >= 950);
+  assert(Math.max(...late) - Math.min(...late) > 20);
+});
+
+test('waits for as long as the server is making room for attachments', async (t) => {
+  const env = process.env;
+  process.env = { ...env, TSUZUNOWA_MIGRATION_TOKEN: 'fixture-session' };
+  t.after(() => {
+    process.env = env;
+  });
+  let refused = 0;
+  t.mock.method(globalThis, 'fetch', async (input: URL) =>
+    serveOpening(input.pathname, () =>
+      // One more than the tries that a rate limit is given.
+      refused < 5
+        ? (refused++,
+          Response.json(
+            { code: 'server_storage_low', message: 'Wait.' },
+            { status: 429, headers: { 'retry-after': '0' } }
+          ))
+        : Response.json({ results: [] })
+    )
+  );
+  await withClient(target, true, (client) => client.mutate([]));
+  assert.equal(refused, 5);
+});

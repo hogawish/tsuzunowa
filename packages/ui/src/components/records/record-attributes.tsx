@@ -1,5 +1,6 @@
 import { Fragment } from 'react';
 
+import { FieldAddButton } from '@colanode/ui/components/databases/fields/field-add-button';
 import { RecordAvatar } from '@colanode/ui/components/records/record-avatar';
 import { RecordField } from '@colanode/ui/components/records/record-field';
 import { RecordFieldValue } from '@colanode/ui/components/records/record-field-value';
@@ -43,6 +44,7 @@ export const RecordAttributes = () => {
               </div>
             </Fragment>
           ))}
+        <FieldAddButton />
       </div>
     </div>
   );

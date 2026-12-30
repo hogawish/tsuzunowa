@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
 
 import { CalendarViewGrid } from '@colanode/ui/components/databases/calendars/calendar-view-grid';
 import { CalendarViewNoGroup } from '@colanode/ui/components/databases/calendars/calendar-view-no-group';
@@ -12,14 +12,31 @@ import { ViewNewRecordButton } from '@colanode/ui/components/databases/view-new-
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
+import { getShownDateFilter } from '@colanode/ui/lib/databases';
+import { toUTCDate } from '@colanode/ui/lib/utils';
 
 export const CalendarView = () => {
   const database = useDatabase();
   const view = useDatabaseView();
+  const [month, setMonth] = useState(() => new Date());
 
   const groupByField = database.fields.find(
     (field) => field.id === view.groupBy
   );
+
+  const getNewRecordFilters = () => {
+    // A calendar can also go by when a record was made, which nobody sets.
+    if (groupByField?.type !== 'date') return [];
+    const [year, index] = [month.getFullYear(), month.getMonth()];
+    return [
+      getShownDateFilter(
+        groupByField.id,
+        toUTCDate(new Date()),
+        toUTCDate(new Date(year, index, 1)),
+        toUTCDate(new Date(year, index + 1, 0))
+      ),
+    ];
+  };
 
   return (
     <Fragment>
@@ -31,13 +48,17 @@ export const CalendarView = () => {
           <CalendarViewSettings />
           <ViewSortButton />
           <ViewFilterButton />
-          <ViewNewRecordButton />
+          <ViewNewRecordButton getFilters={getNewRecordFilters} />
         </div>
       </div>
       <ViewSearchBar />
       <div className="mt-2 w-full min-w-full max-w-full overflow-auto pr-5">
         {groupByField ? (
-          <CalendarViewGrid field={groupByField} />
+          <CalendarViewGrid
+            field={groupByField}
+            month={month}
+            onMonthChange={setMonth}
+          />
         ) : (
           <CalendarViewNoGroup />
         )}

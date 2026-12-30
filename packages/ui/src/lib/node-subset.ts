@@ -21,12 +21,50 @@ const supportedOperators = new Set([
   'not_isNull',
 ]);
 
+type SubsetFilters = ReturnType<typeof parseLoadSubsetOptions>['filters'];
+
+/**
+ * Tells whether a node could belong to a subset. It may say yes to a node the
+ * query then leaves out, but never no to one it would show: only comparisons
+ * of a plain property with fixed strings are decided here.
+ */
+export const buildNodeSubsetMatcher = (filters: SubsetFilters) => {
+  const checks: { field: string; values: Set<unknown> }[] = [];
+  for (const { field, operator, value } of filters) {
+    const values =
+      operator === 'eq' ? [value] : operator === 'in' ? value : undefined;
+    if (
+      field.length === 1 &&
+      Array.isArray(values) &&
+      values.every((item) => typeof item === 'string')
+    )
+      checks.push({ field: String(field[0]), values: new Set(values) });
+  }
+  return (node: object) =>
+    checks.every(({ field, values }) =>
+      values.has((node as Record<string, unknown>)[field])
+    );
+};
+
+// Nothing equals a value that is not known yet, such as the page of a screen
+// that shows none. The parser leaves such a comparison out, which would turn
+// "nothing" into "everything".
+const matchesNothing = (expression: Expression) =>
+  expression.type === 'func' &&
+  expression.name === 'eq' &&
+  expression.args.some((arg) => arg.type === 'val' && arg.value == null);
+
 export const parseNodeSubset = (options: SubsetOptions) => {
   const filters: ReturnType<typeof parseLoadSubsetOptions>['filters'] = [];
   let complete = true;
+  let empty = false;
   const visit = (expression: Expression) => {
     if (expression.type === 'func' && expression.name === 'and') {
       expression.args.forEach((arg) => visit(arg as Expression));
+      return;
+    }
+    if (matchesNothing(expression)) {
+      empty = true;
       return;
     }
     try {
@@ -59,6 +97,8 @@ export const parseNodeSubset = (options: SubsetOptions) => {
     complete = false;
   }
   return {
+    /** No node can match, so there is nothing to read. */
+    empty,
     filters,
     sorts,
     // The backend reads a sorted prefix and upserts it by ID. An expansion

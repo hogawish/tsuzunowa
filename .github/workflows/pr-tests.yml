@@ -14,9 +14,12 @@ concurrency:
   group: pr-tests-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+# The jobs run side by side, each on its own runner, and share nothing: a job
+# that needs installed packages installs them itself. A new job must also be
+# listed under `needs` in the last job, or its failure will not block a merge.
 jobs:
-  tests:
-    name: Run affected tests
+  packages:
+    name: Server and package tests
     runs-on: ubuntu-latest
     env:
       TURBO_SCM_BASE: origin/main
@@ -30,8 +33,63 @@ jobs:
       - name: Ensure main ref is available
         run: git fetch origin main --depth=1
 
-      - name: Test paired backup and restore with synthetic Docker data
-        run: python3 hosting/backup/test_backup.py
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.node-version'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Turbo compares this PR against main and runs test tasks only for affected packages.
+      # Everything except Web runs here, so a new package is tested without a change to this file.
+      # `--watch false` prevents Vitest from staying in interactive watch mode.
+      - name: Run affected tests outside Web with Turbo
+        run: npx turbo run test --affected --filter='!@colanode/web' -- --watch false
+
+  web:
+    name: Web tests (${{ matrix.shard }}/2)
+    runs-on: ubuntu-latest
+    strategy:
+      # Let the other half finish, so one run reports every failing test.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      TURBO_SCM_BASE: origin/main
+      TURBO_SCM_HEAD: HEAD
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure main ref is available
+        run: git fetch origin main --depth=1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.node-version'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Vitest gives each file to exactly one shard. To change the number of
+      # shards, change the matrix, this command and the job name together.
+      - name: Run affected Web tests with Turbo
+        run: npx turbo run test --affected --filter=@colanode/web -- --watch false --shard=${{ matrix.shard }}/2
+
+  scripts:
+    name: Notion migration and script tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -64,11 +122,6 @@ jobs:
       - name: Test shared Notion sync and read adapter
         run: node --test packages/notion-migration/test/*.test.mjs packages/notion-migration/src/*.test.mjs
 
-      # Turbo compares this PR against main and runs test tasks only for affected packages.
-      # `--watch false` prevents web Vitest from staying in interactive watch mode.
-      - name: Run affected tests with Turbo
-        run: npx turbo run test --affected -- --watch false
-
       - name: Install Notion migration skill dependencies
         working-directory: .claude/notion-connected-migration
         run: npm ci
@@ -77,7 +130,19 @@ jobs:
         working-directory: .claude/notion-connected-migration
         run: npm test
 
-      # Use the release Dockerfiles and platform in the existing required job.
+  containers:
+    name: Production containers and backup
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Test paired backup and restore with synthetic Docker data
+        run: python3 hosting/backup/test_backup.py
+
+      # Use the release Dockerfiles and platform.
       # A compile or runtime-image build failure must block the merge.
       - name: Resolve source timestamp
         id: source
@@ -119,11 +184,44 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
         run: |
           docker run --rm --entrypoint sh "tsuzunowa-pr-server:ci-$SOURCE_SHA" -c 'cd /app && test -s LICENSE && test -s THIRD-PARTY-NOTICES && grep -q "^fastify [0-9]" THIRD-PARTY-LICENSES.txt'
-          docker run --rm --entrypoint sh "tsuzunowa-pr-web:ci-$SOURCE_SHA" -c 'cd /usr/share/nginx/html && test -s license.txt && test -s third-party-notices.txt && grep -q "^react [0-9]" third-party-licenses.txt'
+          docker run --rm --entrypoint sh "tsuzunowa-pr-web:ci-$SOURCE_SHA" -c 'cd /srv && test -s license.txt && test -s third-party-notices.txt && grep -q "^react [0-9]" third-party-licenses.txt'
 
       - name: Verify version and SHA in production artifacts
         env:
           SOURCE_SHA: ${{ github.sha }}
         run: |
           docker run --rm --entrypoint sh "tsuzunowa-pr-server:ci-$SOURCE_SHA" -c 'grep -qF -- "$1" /app/apps/server/dist/index.js && grep -qF -- "$2" /app/apps/server/dist/index.js' sh "ci-$SOURCE_SHA" "$SOURCE_SHA"
-          docker run --rm --entrypoint sh "tsuzunowa-pr-web:ci-$SOURCE_SHA" -c 'grep -rlF -- "$1" /usr/share/nginx/html/assets >/dev/null && grep -rlF -- "$2" /usr/share/nginx/html/assets >/dev/null' sh "ci-$SOURCE_SHA" "$SOURCE_SHA"
+          docker run --rm --entrypoint sh "tsuzunowa-pr-web:ci-$SOURCE_SHA" -c 'grep -rlF -- "$1" /srv/assets >/dev/null && grep -rlF -- "$2" /srv/assets >/dev/null' sh "ci-$SOURCE_SHA" "$SOURCE_SHA"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.node-version'
+
+      - name: Test the Compose deployment
+        env:
+          TSUZUNOWA_SERVER_IMAGE: tsuzunowa-pr-server:ci-${{ github.sha }}
+          TSUZUNOWA_WEB_IMAGE: tsuzunowa-pr-web:ci-${{ github.sha }}
+          EXPECTED_BUILD_VERSION: ci-${{ github.sha }}
+          EXPECTED_BUILD_SHA: ${{ github.sha }}
+        run: hosting/docker/smoke.sh
+
+  # Branch rules require a check with exactly this name. `always()` matters:
+  # without it a failed job would leave this one skipped, and GitHub accepts a
+  # skipped check as passed.
+  tests:
+    name: Run affected tests
+    if: ${{ always() }}
+    needs: [packages, web, scripts, containers]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          test -n "$RESULTS"
+          for result in $RESULTS; do
+            test "$result" = success
+          done

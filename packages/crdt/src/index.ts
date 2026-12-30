@@ -48,9 +48,11 @@ export class YDoc {
     }
   }
 
+  /** Undo never takes back an update that is not `undoable`. */
   public update(
     schema: z.ZodSchema,
-    object: z.infer<typeof schema>
+    object: z.infer<typeof schema>,
+    { undoable = true }: { undoable?: boolean } = {}
   ): Uint8Array | null {
     if (!schema.safeParse(object).success) {
       throw new Error('Invalid object', schema.safeParse(object).error);
@@ -69,14 +71,17 @@ export class YDoc {
     this.doc.on('update', onUpdateCallback);
 
     const objectMap = this.doc.getMap('object');
-    this.doc.transact(() => {
-      this.applyObjectChanges(objectSchema, object, objectMap);
+    this.doc.transact(
+      () => {
+        this.applyObjectChanges(objectSchema, object, objectMap);
 
-      const parseResult = schema.safeParse(objectMap.toJSON());
-      if (!parseResult.success) {
-        throw new Error('Invalid object', parseResult.error);
-      }
-    }, ORIGIN);
+        const parseResult = schema.safeParse(objectMap.toJSON());
+        if (!parseResult.success) {
+          throw new Error('Invalid object', parseResult.error);
+        }
+      },
+      undoable ? ORIGIN : undefined
+    );
 
     this.doc.off('update', onUpdateCallback);
 

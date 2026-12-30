@@ -233,6 +233,14 @@ export class LibraryFileService extends FileService {
   /** The cleanup is for a cache. Here it would remove the only copy. */
   public override async cleanupFiles(): Promise<void> {}
 
+  /** Nothing here can be downloaded again. */
+  public override async clearFiles(): Promise<{
+    unsent: number;
+    open: number;
+  }> {
+    return { unsent: 0, open: 0 };
+  }
+
   /** Removes the bytes of attachments that left the trash for good. */
   public async deleteStored(files: SelectLocalFile[]): Promise<void> {
     const { workspaceId, userId, accountId } = this.workspace;
