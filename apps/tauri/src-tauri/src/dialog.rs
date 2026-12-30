@@ -6,7 +6,10 @@ use windows::Win32::System::Com::{
     CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::{FileOpenDialog, FileSaveDialog, IFileDialog, SIGDN_FILESYSPATH};
+use windows::Win32::UI::Shell::{
+    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog,
+    SIGDN_FILESYSPATH,
+};
 use windows::core::{HRESULT, HSTRING, Result, w};
 
 use crate::failure::{Failure, Outcome};
@@ -18,6 +21,7 @@ pub enum Ask {
         library: bool,
     },
     OpenLibrary,
+    Folder,
 }
 
 /// Shows the file dialog of Windows. None when the person cancels it.
@@ -39,9 +43,13 @@ unsafe fn choose(owner: HWND, ask: &Ask) -> Result<Option<PathBuf>> {
     unsafe {
         let class = match ask {
             Ask::Save { .. } => &FileSaveDialog,
-            Ask::OpenLibrary => &FileOpenDialog,
+            Ask::OpenLibrary | Ask::Folder => &FileOpenDialog,
         };
         let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
+        if matches!(ask, Ask::Folder) {
+            // Only what is a folder on the disk, and not a view such as "This PC".
+            dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+        }
         if let Ask::Save { name, .. } = ask {
             dialog.SetFileName(&HSTRING::from(name))?;
         }
@@ -102,16 +110,9 @@ mod tests {
         unsafe { PostMessageW(dialog, WM_COMMAND, button, LPARAM(0)) }.unwrap();
     }
 
-    fn ask(button: MESSAGEBOX_RESULT) -> Option<PathBuf> {
+    fn ask(button: MESSAGEBOX_RESULT, what: Ask) -> Option<PathBuf> {
         let pressing = std::thread::spawn(move || press(button));
-        let name = format!("控え {}.zip", std::process::id());
-        let chosen = show(
-            HWND::default(),
-            Ask::Save {
-                name,
-                library: true,
-            },
-        );
+        let chosen = show(HWND::default(), what);
         pressing.join().unwrap();
         chosen.ok().unwrap()
     }
@@ -120,11 +121,17 @@ mod tests {
     #[test]
     #[ignore]
     fn answers_with_the_place_or_with_nothing() {
-        assert_eq!(ask(IDCANCEL), None);
-        let place = ask(IDOK).unwrap();
+        let save = || Ask::Save {
+            name: format!("控え {}.zip", std::process::id()),
+            library: true,
+        };
+        assert_eq!(ask(IDCANCEL, save()), None);
+        let place = ask(IDOK, save()).unwrap();
         assert!(place.is_absolute());
         let name = format!("控え {}.zip", std::process::id());
         assert_eq!(place.file_name().unwrap().to_str(), Some(name.as_str()));
         assert!(!place.exists());
+        assert_eq!(ask(IDCANCEL, Ask::Folder), None);
+        assert!(ask(IDOK, Ask::Folder).unwrap().is_dir());
     }
 }

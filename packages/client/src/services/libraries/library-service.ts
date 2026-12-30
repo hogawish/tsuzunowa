@@ -15,6 +15,8 @@ import {
 } from '@colanode/client/services/libraries/library-database';
 import { LibraryStorage } from '@colanode/client/services/libraries/library-storage';
 import {
+  LibraryCopies,
+  libraryCopiesSchema,
   LIBRARY_FORMAT,
   LibraryError,
   LibraryManifest,
@@ -31,6 +33,11 @@ const UPGRADES_KEPT = 2;
 const BEFORE = 'before-';
 const BEFORE_KEPT = 3;
 export const EXPORT_REMINDER_AFTER = ms('7 days');
+const COPIES_KEPT = 3;
+const COPY_AFTER = ms('1 day');
+const COPY_FAILURE_SHOWN_AFTER = ms('3 days');
+// The name is fixed, so what a closed app leaves behind is written over.
+const COPY_SNAPSHOT = 'copy.db';
 
 export type LibraryBackup = { name: string; createdAt: string };
 
@@ -41,6 +48,7 @@ export class LibraryService {
   private readonly opened = new Map<string, LibraryWorkspace>();
   // Two callers opening one library would otherwise fight over its lock.
   private queue: Promise<unknown> = Promise.resolve();
+  private copying: Promise<void> | undefined;
 
   constructor(app: AppService, storage: LibraryStorage) {
     this.app = app;
@@ -196,7 +204,11 @@ export class LibraryService {
    * removed, because it may hold more than the copy even when it is damaged.
    * When it is not, it becomes a copy itself, so there is a way back.
    */
-  public restoreBackup(id: string, name: string): Promise<LibraryWorkspace> {
+  public async restoreBackup(
+    id: string,
+    name: string
+  ): Promise<LibraryWorkspace> {
+    await this.copying;
     return this.inTurn(async () => {
       const manifest = await this.readManifest(id);
       if (!(await this.listBackups(id)).some((backup) => backup.name === name))
@@ -211,6 +223,7 @@ export class LibraryService {
         await this.stop(library);
       }
       await this.replaceDatabase(id, name);
+      await this.expectCopy(id);
       return this.start(manifest);
     });
   }
@@ -268,25 +281,181 @@ export class LibraryService {
   }
 
   /** Brings back an exported library, on this device or on another one. */
-  public restore(source: string, replace = false): Promise<LibraryManifest> {
+  public async restore(
+    source: string,
+    replace = false
+  ): Promise<LibraryManifest> {
+    await this.copying;
     return this.inTurn(async () => {
       // Which library the file holds is not known yet, and an open one could
       // not be set aside.
       if (replace)
         for (const library of [...this.opened.values()])
           await this.stop(library);
-      return this.storage.readArchive(source, replace);
+      const manifest = await this.storage.readArchive(source, replace);
+      await this.expectCopy(manifest.id);
+      return manifest;
     });
   }
 
   /** Whether there is something new that no export holds, and for a while. */
   public async needsExport(id: string, now = Date.now()): Promise<boolean> {
     const library = this.opened.get(id);
-    if (!library) return false;
+    if (!library || (await this.getCopies(id)).isOn) return false;
     const manifest = await this.readManifest(id);
     const since = new Date(manifest.exportedAt ?? manifest.createdAt).getTime();
     if (now - since < EXPORT_REMINDER_AFTER) return false;
     return (await library.getRevision()) !== manifest.exportedRevision;
+  }
+
+  public async getCopies(id: string): Promise<LibraryCopies> {
+    const stored = await this.app.metadata.get('library', `copies.${id}`);
+    if (stored) return libraryCopiesSchema.parse(JSON.parse(stored.value));
+    return {
+      isOn: false,
+      folder: null,
+      names: [],
+      pending: null,
+      copiedAt: null,
+      revision: null,
+      failure: null,
+    };
+  }
+
+  /** Turns the copies on or off, or has them made in another folder. */
+  public async setCopies(
+    id: string,
+    { isOn, folder }: { isOn: boolean; folder: string | null }
+  ): Promise<LibraryCopies> {
+    // One that is being made would write down the old settings after this.
+    await this.copying;
+    const copies = await this.getCopies(id);
+    await this.writeCopies(id, {
+      ...copies,
+      // What is in the folder before stays there, and is no longer looked after.
+      ...(folder !== copies.folder && {
+        folder,
+        names: [],
+        pending: null,
+        copiedAt: null,
+        revision: null,
+      }),
+      isOn: isOn && folder !== null,
+      failure: null,
+    });
+    // At once, so that a folder that does not work shows while it is chosen.
+    await this.copyIfDue(id);
+    return this.getCopies(id);
+  }
+
+  /** Makes a copy when the last one is a day old and something is new. */
+  public copyIfDue(id: string, now = Date.now()): Promise<void> {
+    this.copying ??= this.copy(id, now)
+      .catch((error) => debug(`Could not look after the copies: ${error}`))
+      .finally(() => {
+        this.copying = undefined;
+      });
+    return this.copying;
+  }
+
+  /** Why there has been no copy for days, or null when nothing is wrong. */
+  public async getCopyProblem(
+    id: string,
+    now = Date.now()
+  ): Promise<LibraryCopies['failure']> {
+    const { isOn, failure } = await this.getCopies(id);
+    if (!isOn || !failure) return null;
+    const lasted = now - new Date(failure.since).getTime();
+    return lasted >= COPY_FAILURE_SHOWN_AFTER ? failure : null;
+  }
+
+  private async copy(id: string, now: number): Promise<void> {
+    let copies = await this.getCopies(id);
+    const { folder, copiedAt } = copies;
+    if (!copies.isOn || folder === null) return;
+    if (copiedAt && now - new Date(copiedAt).getTime() < COPY_AFTER) return;
+
+    const paths = this.storage.paths(id);
+    const snapshot = this.storage.join(paths.backups, COPY_SNAPSHOT);
+    const at = new Date(now);
+    const clear = async (name: string) => {
+      await this.storage.deleteCopy({ folder, name, id });
+      copies = { ...copies, pending: null };
+    };
+    try {
+      if (copies.pending) await clear(copies.pending);
+      const manifest = await this.inTurn(async () => {
+        const library = this.opened.get(id);
+        if (!library) return null;
+        await library.mutations.sync();
+        const revision = await library.getRevision();
+        if (revision === copies.revision) return null;
+        await this.app.fs.makeDirectory(paths.backups);
+        await this.app.fs.delete(snapshot);
+        await snapshotLibraryDatabase(library.libraryDatabase, snapshot);
+        return {
+          ...(await this.readManifest(id)),
+          exportedRevision: revision,
+          exportedAt: at.toISOString(),
+        };
+      });
+      if (!manifest) return;
+
+      // The attachments may take minutes, and nobody should wait for them. The
+      // name is written down first: if the app is closed on the way, the next
+      // copy knows what to clear away.
+      const name = nameCopy(manifest.name, at);
+      copies = { ...copies, pending: name };
+      await this.writeCopies(id, copies);
+      await this.storage.writeCopy({
+        database: snapshot,
+        files: paths.files,
+        manifest,
+        folder,
+        name,
+      });
+      const names = [...copies.names, name];
+      const old = names.slice(0, -COPIES_KEPT);
+      const left: string[] = [];
+      for (const each of old)
+        await this.storage
+          .deleteCopy({ folder, name: each, id })
+          .catch(() => left.push(each));
+      await this.writeCopies(id, {
+        ...copies,
+        names: [...left, ...names.slice(-COPIES_KEPT)],
+        pending: null,
+        copiedAt: manifest.exportedAt,
+        revision: manifest.exportedRevision,
+        failure: null,
+      });
+    } catch (error) {
+      // A file that was there before under this name is not ours to clear away.
+      if (error instanceof LibraryError && error.code === 'already_exists')
+        copies = { ...copies, pending: null };
+      // What cannot be cleared away now is cleared away before the next copy.
+      if (copies.pending) await clear(copies.pending).catch(() => {});
+      await this.writeCopies(id, {
+        ...copies,
+        failure: {
+          since: copies.failure?.since ?? at.toISOString(),
+          message: error instanceof Error ? error.message : String(error),
+        },
+      });
+    } finally {
+      await this.app.fs.delete(snapshot).catch(() => {});
+    }
+  }
+
+  /** What was put back is new, even when it had come as far as the last copy. */
+  private async expectCopy(id: string): Promise<void> {
+    const copies = await this.getCopies(id);
+    if (copies.revision !== null)
+      await this.writeCopies(id, { ...copies, revision: null });
+  }
+
+  private async writeCopies(id: string, copies: LibraryCopies): Promise<void> {
+    await this.app.metadata.set('library', `copies.${id}`, copies);
   }
 
   private inTurn<T>(work: () => Promise<T>): Promise<T> {
@@ -436,3 +605,17 @@ export class LibraryService {
     await this.storage.rename(incoming, database);
   }
 }
+
+const nameCopy = (library: string, at: Date): string => {
+  // Windows refuses some characters, and a name must not start with a dot.
+  const name = [...library]
+    .slice(0, 80)
+    .join('')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/g, '_')
+    .replace(/^\./, '_');
+  // Swedish writes a date the way it sorts. Two may be made in one second.
+  const time = at.toLocaleString('sv').replaceAll(':', '');
+  const rest = String(at.getMilliseconds()).padStart(3, '0');
+  return `${name} ${time}-${rest}.zip`;
+};

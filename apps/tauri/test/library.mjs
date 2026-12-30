@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   rmSync,
@@ -120,6 +121,27 @@ const run = async () => {
   await gone('p', 'Last exported: never');
   assert.ok(statSync(file).size > 1000);
 
+  // A folder that is there, one that is gone, and the first one again.
+  const copies = join(folder, '自動の控え');
+  mkdirSync(copies);
+  const named = () => readdirSync(copies).filter((name) => /\.zip$/.test(name));
+  await answer(copies);
+  await app.click('[role=checkbox]');
+  await says('Last copied:');
+  await says(copies);
+  assert.equal(named().length, 1);
+  assert.match(named()[0], /^試しの書庫2 /);
+  await picture('copies');
+  await answer(join(folder, 'gone'));
+  await app.click('button', 'Choose folder…');
+  await says('The folder could not be found.');
+  await picture('copies-failed');
+  assert.deepEqual(readdirSync(copies), named());
+  await answer(copies);
+  await app.click('button', 'Choose folder…');
+  await says('Last copied:');
+  assert.equal(named().length, 2);
+
   await spaces();
   await remove('来週の予定');
   await settings('Trash');
@@ -149,6 +171,10 @@ const run = async () => {
   await visible('button', 'Home options');
   await create('あとから書いた');
   await settings('General');
+  // Still on, and the folder still open to the app.
+  await visible('[role=checkbox][data-state=checked]');
+  await app.click('[role=checkbox]');
+  await visible('[role=checkbox][data-state=unchecked]');
   await app.click('button[aria-label^="Go back to"]');
   await picture('backup');
   await app.click('[role=alertdialog] button', 'Go back');

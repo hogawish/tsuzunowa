@@ -370,6 +370,9 @@ flowchart LR
 | A deleted page is gone                           | It goes to the trash with everything in it                                                                           |
 | Workspace migrations                             | The same ones, and then those in `library-database.ts`. A copy is made before an older library is brought up to date |
 
+- A library can be copied to a folder every day. The folder is one a person chose,
+  and the Rust side remembers which those are. It removes only copies of the same
+  library.
 - `WorkspaceService.holdsEverything` is true in a library. **Check it before you
   drop anything from a device because the server has it.**
 - `useHasServer()` is false in a library. **Use it to hide what only a server can

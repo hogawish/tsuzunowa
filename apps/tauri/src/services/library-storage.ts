@@ -71,6 +71,19 @@ export class TauriLibraryStorage implements LibraryStorage {
     return this.archive('library_export', { ...archive, library: manifest });
   }
 
+  public writeCopy({
+    manifest,
+    ...copy
+  }: Parameters<LibraryStorage['writeCopy']>[0]): Promise<void> {
+    return this.archive('library_copy', { ...copy, library: manifest });
+  }
+
+  public deleteCopy(
+    copy: Parameters<LibraryStorage['deleteCopy']>[0]
+  ): Promise<void> {
+    return this.archive('library_copy_delete', copy);
+  }
+
   public async readArchive(
     source: string,
     replace: boolean
@@ -88,6 +101,11 @@ export class TauriLibraryStorage implements LibraryStorage {
       return await this.invoke<T>(command, args);
     } catch (error) {
       const code = error instanceof HostError ? error.code : null;
+      // Windows answers in its own words, and in the language of the PC.
+      if (command === 'library_copy' && code === 'not_found')
+        throw new Error('The folder could not be found.', { cause: error });
+      if (command === 'library_copy' && code === 'refused')
+        throw new Error('The folder has to be chosen again.', { cause: error });
       if (
         code === 'already_exists' ||
         code === 'damaged' ||

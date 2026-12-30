@@ -948,3 +948,87 @@ it('finds pages by name and by the text inside them', async () => {
     new Set([...first.results, ...rest.results].map(({ id }) => id)).size
   ).toBe(25);
 });
+
+it('copies the library to a folder once a day while it changes', async () => {
+  const { libraries } = device;
+  const library = await libraries.create('No: 1');
+  const id = library.workspaceId;
+  const home = await homeOf(library);
+  const folder = path.join(root, 'copies');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'mine.zip'), 'something else');
+  const files = () => fs.readdirSync(folder).filter((name) => name !== 'full');
+  const start = Date.now();
+  const later = start + 8 * DAY;
+
+  // Off until someone wants it, and not on without a folder.
+  await libraries.copyIfDue(id);
+  expect(
+    (await libraries.setCopies(id, { isOn: true, folder: null })).isOn
+  ).toBe(false);
+  expect(await libraries.needsExport(id, later)).toBe(true);
+  const first = await libraries.setCopies(id, { isOn: true, folder });
+  expect(first).toMatchObject({ isOn: true, failure: null, pending: null });
+  expect(first.names[0]).toMatch(/^No_ 1 \d{4}-\d\d-\d\d \d{6}-\d{3}\.zip$/);
+  expect(files()).toHaveLength(2);
+  // There is a copy, so nobody is asked for one.
+  expect(await libraries.needsExport(id, later)).toBe(false);
+
+  // Nothing new, then something new on the same day.
+  await libraries.copyIfDue(id, start + 2 * DAY);
+  await addPage(library, home, 'Plan');
+  await libraries.copyIfDue(id, start + DAY / 2);
+  expect(files()).toHaveLength(2);
+  for (let day = 2; day < 6; day++) {
+    await addPage(library, home, `Day ${day}`);
+    await libraries.copyIfDue(id, start + day * DAY);
+  }
+  const kept = await libraries.getCopies(id);
+  expect(kept.names).toHaveLength(3);
+  expect(files().sort()).toEqual(['mine.zip', ...kept.names].sort());
+
+  // It fails, the copies stay, and it is said only when that has lasted.
+  fs.writeFileSync(path.join(folder, 'full'), '');
+  await addPage(library, home, 'Late');
+  await libraries.copyIfDue(id, start + 7 * DAY);
+  await libraries.copyIfDue(id, start + 8 * DAY);
+  expect(files().sort()).toEqual(['mine.zip', ...kept.names].sort());
+  expect(await libraries.getCopyProblem(id, start + 9 * DAY)).toBeNull();
+  expect(await libraries.getCopyProblem(id, start + 10 * DAY)).toMatchObject({
+    message: 'The drive is full.',
+  });
+  fs.rmSync(path.join(folder, 'full'));
+  await libraries.copyIfDue(id, start + 10 * DAY);
+  const again = await libraries.getCopies(id);
+  expect(again.failure).toBeNull();
+  expect(again.names.slice(0, 2)).toEqual(kept.names.slice(1));
+  expect(fs.readdirSync(device.storage.paths(id).backups)).toEqual([]);
+
+  // The app was closed in the middle of one.
+  fs.writeFileSync(path.join(folder, 'cut.zip.partial'), '');
+  await device.app.metadata.set('library', `copies.${id}`, {
+    ...again,
+    pending: 'cut.zip',
+  });
+  // Going back is a change too, whatever the numbers say.
+  await libraries.restore(path.join(folder, again.names[2]!), true);
+  await libraries.open(id);
+  await libraries.copyIfDue(id, start + 12 * DAY);
+  const last = await libraries.getCopies(id);
+  expect(last.names.slice(0, 2)).toEqual(again.names.slice(1));
+  expect(files().sort()).toEqual(['mine.zip', ...last.names].sort());
+
+  // The same moment twice: the file that is in the way stays.
+  const reset = { ...last, names: [], copiedAt: null, revision: null };
+  await device.app.metadata.set('library', `copies.${id}`, reset);
+  await libraries.copyIfDue(id, start + 12 * DAY);
+  expect((await libraries.getCopies(id)).failure).not.toBeNull();
+  expect(files()).toHaveLength(4);
+
+  // Another folder starts anew, and the files in the old one stay.
+  const other = path.join(root, 'other');
+  const lost = await libraries.setCopies(id, { isOn: true, folder: other });
+  expect(lost).toMatchObject({ isOn: true, names: [], copiedAt: null });
+  expect(lost.failure).not.toBeNull();
+  expect(files()).toHaveLength(4);
+});

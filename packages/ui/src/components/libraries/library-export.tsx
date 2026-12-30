@@ -82,8 +82,16 @@ export const LibraryExportReminder = () => {
     let id: string | number | undefined;
     let left = false;
     window.colanode.library?.getExportState().then(
-      ({ isDue }) => {
-        if (!isDue || left) return;
+      ({ isDue, copyProblem }) => {
+        if (left) return;
+        if (copyProblem) {
+          id = toast.warning(
+            `No automatic copy of this library could be made since ${formatDate(copyProblem.since)}. ${copyProblem.message}`,
+            { duration: Infinity, closeButton: true }
+          );
+          return;
+        }
+        if (!isDue) return;
         id = toast.info(
           'This library has changes that are on this PC only. Export it to keep a copy.',
           {

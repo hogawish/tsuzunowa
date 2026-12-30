@@ -148,6 +148,25 @@ const makeStorage = (root: string): LibraryStorage => {
       );
       return fs.existsSync(files) ? fs.readdirSync(files) : [];
     },
+    writeCopy: async ({ folder, name, database, manifest }) => {
+      const target = path.join(folder, name);
+      if (fs.existsSync(target))
+        throw new LibraryError('already_exists', 'It is already there.');
+      fs.writeFileSync(`${target}.partial`, '');
+      if (fs.existsSync(path.join(folder, 'full')))
+        throw new Error('The drive is full.');
+      fs.rmSync(`${target}.partial`);
+      fs.mkdirSync(target);
+      fs.copyFileSync(database, path.join(target, 'library.db'));
+      fs.writeFileSync(
+        path.join(target, 'library.json'),
+        JSON.stringify(manifest)
+      );
+    },
+    deleteCopy: async ({ folder, name }) => {
+      for (const each of [name, `${name}.partial`])
+        fs.rmSync(path.join(folder, each), { recursive: true, force: true });
+    },
     readArchive: async (source, replace) => {
       const manifest = libraryManifestSchema.parse(
         JSON.parse(fs.readFileSync(path.join(source, 'library.json'), 'utf8'))

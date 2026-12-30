@@ -46,7 +46,17 @@ export const createLibraryControls = (
         (await libraries.list()).find((library) => library.id === id())
           ?.exportedAt ?? null,
       isDue: await libraries.needsExport(id()),
+      copyProblem: await libraries.getCopyProblem(id()),
     }),
+    getCopies: () => libraries.getCopies(id()),
+    setCopies: async (isOn) => {
+      const { folder } = await libraries.getCopies(id());
+      return libraries.setCopies(id(), { isOn, folder });
+    },
+    chooseCopyFolder: async () => {
+      const folder = await invoke<string | null>('choose_folder');
+      return folder ? libraries.setCopies(id(), { isOn: true, folder }) : null;
+    },
     export: async () => {
       const day = new Date().toLocaleDateString('sv');
       const name = `${current().workspace.name} ${day}.zip`;

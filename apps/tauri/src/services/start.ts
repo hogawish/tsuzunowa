@@ -31,6 +31,9 @@ import iconsUrl from '../../../../assets/icons/icons.db?url';
 const LAST = ['app', 'library'] as const;
 /** What went wrong just before the page was loaded anew. */
 const FAILURE = 'library.failure';
+/** Not while the library is still coming up, and then often enough. */
+const FIRST_COPY_AFTER = 60_000;
+const COPY_CHECK_EVERY = 3_600_000;
 
 export type LibraryApp = {
   libraries: LibraryService;
@@ -121,6 +124,12 @@ export const startApp = async (): Promise<LibraryApp> => {
     } catch (error) {
       failure = error;
     }
+  }
+  if (opened) {
+    const { workspaceId } = opened;
+    const check = () => void libraries.copyIfDue(workspaceId);
+    setTimeout(check, FIRST_COPY_AFTER);
+    setInterval(check, COPY_CHECK_EVERY);
   }
   return {
     libraries,

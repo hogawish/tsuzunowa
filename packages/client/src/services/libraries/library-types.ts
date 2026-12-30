@@ -21,6 +21,26 @@ export const libraryManifestSchema = z.object({
 
 export type LibraryManifest = z.infer<typeof libraryManifestSchema>;
 
+/**
+ * The automatic copies of a library, as this device makes them. It is not kept
+ * in the library, so that one restored elsewhere does not write to the folder
+ * of another PC.
+ */
+export const libraryCopiesSchema = z.object({
+  isOn: z.boolean(),
+  folder: z.string().nullable(),
+  /** The files made in that folder, the oldest first. */
+  names: z.array(z.string()),
+  /** The one being made. It is there after a start when that was cut off. */
+  pending: z.string().nullable(),
+  copiedAt: z.string().nullable(),
+  /** How far the library had come in the last copy. */
+  revision: z.string().nullable(),
+  failure: z.object({ since: z.string(), message: z.string() }).nullable(),
+});
+
+export type LibraryCopies = z.infer<typeof libraryCopiesSchema>;
+
 export type LibraryErrorCode =
   | 'already_exists'
   | 'damaged'

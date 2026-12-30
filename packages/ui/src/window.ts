@@ -3,6 +3,7 @@ import { MutationInput, MutationResult } from '@colanode/client/mutations';
 import { QueryInput, QueryMap } from '@colanode/client/queries';
 import type {
   LibraryBackup,
+  LibraryCopies,
   LibraryTrashItem,
   RestoreTrashResult,
 } from '@colanode/client/services';
@@ -24,6 +25,8 @@ export type LibraryExportState = {
   exportedAt: string | null;
   /** Something new has not been written to a file for a while. */
   isDue: boolean;
+  /** Why the automatic copies have failed for days. */
+  copyProblem: LibraryCopies['failure'];
 };
 
 /** What can be done with the open library as a whole. */
@@ -34,6 +37,11 @@ export interface LibraryControls {
   getExportState: () => Promise<LibraryExportState>;
   /** Asks where to, and answers null when the person changed their mind. */
   export: () => Promise<{ missing: number } | null>;
+  getCopies: () => Promise<LibraryCopies>;
+  /** Turns the automatic copies on or off. A due one is made right away. */
+  setCopies: (isOn: boolean) => Promise<LibraryCopies>;
+  /** Asks where to, and turns them on. Null when nothing was chosen. */
+  chooseCopyFolder: () => Promise<LibraryCopies | null>;
   listBackups: () => Promise<LibraryBackup[]>;
   /** The page is loaded anew afterwards. */
   restoreBackup: (name: string) => Promise<void>;

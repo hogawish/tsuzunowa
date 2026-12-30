@@ -36,6 +36,16 @@ export interface LibraryStorage {
     manifest: LibraryManifest;
     target: string;
   }): Promise<string[]>;
+  /** Writes the same kind of file under a new name into a folder for copies. */
+  writeCopy(copy: {
+    database: string;
+    files: string;
+    manifest: LibraryManifest;
+    folder: string;
+    name: string;
+  }): Promise<void>;
+  /** Removes such a file, or what is left of it. Never one of anything else. */
+  deleteCopy(copy: { folder: string; name: string; id: string }): Promise<void>;
   /**
    * Puts such a file back as a library. One that is already here is refused,
    * or set aside when it is to be replaced; it is never removed.

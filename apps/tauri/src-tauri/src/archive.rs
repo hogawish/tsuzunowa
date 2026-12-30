@@ -55,6 +55,50 @@ pub fn write(database: &Path, files: &Path, library: Json, target: &Path) -> Out
     result
 }
 
+/// Writes a copy into a folder the app keeps copies in. Nothing that is there
+/// already is written over.
+pub fn write_copy(
+    database: &Path,
+    files: &Path,
+    library: Json,
+    folder: &Path,
+    name: &str,
+) -> Outcome<()> {
+    let target = copy_path(folder, name)?;
+    if target.exists() {
+        return Err(Failure::new(
+            "already_exists",
+            "This file is already there.",
+        ));
+    }
+    write(database, files, library, &target)?;
+    Ok(())
+}
+
+/// Removes a copy of one library, and what an attempt that was cut off left of
+/// it. Any other file stays, whatever its name.
+pub fn delete_copy(folder: &Path, name: &str, id: &str) -> Outcome<()> {
+    let path = copy_path(folder, name)?;
+    crate::files::delete(&copy_path(folder, &format!("{name}.partial"))?)?;
+    if !path.exists() {
+        return Ok(());
+    }
+    if read_list(&mut open(&path)?)?.1 != id {
+        return Err(Failure::new(
+            "refused",
+            "This is not a copy of the library.",
+        ));
+    }
+    crate::files::delete(&path)
+}
+
+fn copy_path(folder: &Path, name: &str) -> Outcome<PathBuf> {
+    if !is_plain(name) || !(name.ends_with(".zip") || name.ends_with(".zip.partial")) {
+        return Err(Failure::new("refused", "This is not the name of a copy."));
+    }
+    Ok(folder.join(name))
+}
+
 fn write_partial(
     database: &Path,
     files: &Path,
@@ -447,6 +491,45 @@ mod tests {
         assert_eq!(folder.export().unwrap_err().code, "not_found");
         assert_eq!(fs::read(folder.0.join("out.zip")).unwrap(), before);
         assert!(!folder.0.join("out.zip.partial").exists());
+    }
+
+    #[test]
+    fn keeps_and_removes_copies_and_nothing_else() {
+        let folder = Folder::new("copies");
+        let copies = folder.0.join("copies");
+        let copy = |name: &str| {
+            write_copy(
+                &folder.0.join("from/library.db"),
+                &folder.0.join("from/files"),
+                json!({ "id": "abc1", "name": "Notes" }),
+                &copies,
+                name,
+            )
+        };
+        // A folder that is gone, such as a drive that is not plugged in.
+        assert_eq!(copy("a.zip").unwrap_err().code, "not_found");
+        fs::create_dir(&copies).unwrap();
+        copy("a.zip").unwrap();
+        assert_eq!(copy("a.zip").unwrap_err().code, "already_exists");
+        for name in ["../a.zip", "a.txt", "C:a.zip"] {
+            assert_eq!(copy(name).unwrap_err().code, "refused", "{name}");
+            assert_eq!(
+                delete_copy(&copies, name, "abc1").unwrap_err().code,
+                "refused"
+            );
+        }
+
+        fs::write(copies.join("mine.zip"), "something else").unwrap();
+        assert!(delete_copy(&copies, "mine.zip", "abc1").is_err());
+        assert!(delete_copy(&copies, "a.zip", "other").is_err());
+        fs::write(copies.join("b.zip.partial"), "cut off").unwrap();
+        delete_copy(&copies, "b.zip", "abc1").unwrap();
+        delete_copy(&copies, "a.zip", "abc1").unwrap();
+        let left: Vec<_> = fs::read_dir(&copies)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["mine.zip"]);
     }
 
     /// Slow, and needs 9 GB for a moment: `cargo test --release -- --ignored`.

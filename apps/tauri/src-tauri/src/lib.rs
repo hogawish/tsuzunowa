@@ -125,22 +125,27 @@ fn decode(path: &str) -> Outcome<String> {
         .ok_or_else(|| Failure::new("refused", "This is not a path."))
 }
 
-/// Asks a person for a place, which the page may then use.
-fn choose(window: &WebviewWindow, places: &Places, ask: Ask) -> Outcome<Option<String>> {
+fn ask(window: &WebviewWindow, places: &Places, ask: Ask) -> Outcome<Option<PathBuf>> {
     #[cfg(debug_assertions)]
     let answer = places.answer.lock().unwrap().take();
     #[cfg(not(debug_assertions))]
     let answer = None;
-    let chosen = match answer {
-        Some(path) => Some(path),
+    #[cfg(not(debug_assertions))]
+    let _ = places;
+    match answer {
+        Some(path) => Ok(Some(path)),
         None => {
             let owner = window
                 .hwnd()
                 .map_err(|error| Failure::new("io", error.to_string()))?;
-            dialog::show(owner, ask)?
+            dialog::show(owner, ask)
         }
-    };
-    Ok(chosen.map(|path| {
+    }
+}
+
+/// Asks a person for a file, which the page may then use.
+fn choose(window: &WebviewWindow, places: &Places, what: Ask) -> Outcome<Option<String>> {
+    Ok(ask(window, places, what)?.map(|path| {
         places.choose(path.clone());
         path.to_string_lossy().into_owned()
     }))
@@ -161,6 +166,16 @@ fn choose_library(window: WebviewWindow, places: State<Places>) -> Outcome<Optio
     choose(&window, &places, Ask::OpenLibrary)
 }
 
+/// The folder stays chosen, also when the app is started again.
+#[tauri::command(async)]
+fn choose_folder(window: WebviewWindow, places: State<Places>) -> Outcome<Option<String>> {
+    let Some(path) = ask(&window, &places, Ask::Folder)? else {
+        return Ok(None);
+    };
+    places.choose_folder(path.clone())?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 #[tauri::command(async)]
 fn library_export(
     places: State<Places>,
@@ -175,6 +190,34 @@ fn library_export(
         library,
         &places.chosen(&target)?,
     )
+}
+
+#[tauri::command(async)]
+fn library_copy(
+    places: State<Places>,
+    database: String,
+    files: String,
+    library: Json,
+    folder: String,
+    name: String,
+) -> Outcome<()> {
+    archive::write_copy(
+        &places.inside(&database)?,
+        &places.inside(&files)?,
+        library,
+        &places.folder(&folder)?,
+        &name,
+    )
+}
+
+#[tauri::command(async)]
+fn library_copy_delete(
+    places: State<Places>,
+    folder: String,
+    name: String,
+    id: String,
+) -> Outcome<()> {
+    archive::delete_copy(&places.folder(&folder)?, &name, &id)
 }
 
 #[tauri::command(async)]
@@ -214,6 +257,15 @@ fn find_data_folder(app: &tauri::App) -> tauri::Result<PathBuf> {
         return Ok(folder.into());
     }
     Ok(app.path().config_dir()?.join("Tsuzunowa"))
+}
+
+/// Out of reach of the page. What is lost with it can be chosen again.
+fn find_settings_folder(app: &tauri::App) -> tauri::Result<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(folder) = std::env::var_os("TSUZUNOWA_TEST_DATA") {
+        return Ok(PathBuf::from(folder).with_file_name("settings"));
+    }
+    app.path().app_local_data_dir()
 }
 
 /// Keeps the page in its window, and other pages out of it.
@@ -260,7 +312,7 @@ fn browser_args() -> String {
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let places = Places::new(find_data_folder(app)?);
+            let places = Places::new(find_data_folder(app)?, &find_settings_folder(app)?);
             // Attachments are shown straight from the disk.
             app.asset_protocol_scope()
                 .allow_directory(places.root(), true)?;
@@ -290,7 +342,10 @@ pub fn run() {
             file_write,
             choose_save,
             choose_library,
+            choose_folder,
             library_export,
+            library_copy,
+            library_copy_delete,
             library_restore,
             open_url,
             #[cfg(debug_assertions)]

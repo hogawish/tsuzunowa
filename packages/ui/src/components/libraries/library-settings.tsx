@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { collections } from '@colanode/ui/collections';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { LibraryBackups } from '@colanode/ui/components/libraries/library-backups';
+import { LibraryCopies } from '@colanode/ui/components/libraries/library-copies';
 import { LibraryExport } from '@colanode/ui/components/libraries/library-export';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Input } from '@colanode/ui/components/ui/input';
@@ -76,6 +77,7 @@ export const LibrarySettings = () => {
             <Separator className="mt-3" />
           </div>
           <LibraryExport />
+          <LibraryCopies />
           <div className="space-y-3">
             <h3 className="font-semibold">Go back to an earlier day</h3>
             <p className="text-sm text-muted-foreground">
