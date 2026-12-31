@@ -332,7 +332,9 @@ describe('delete cascade', () => {
         parentId: rootId,
         workspaceId: workspace.id,
         userId: user.id,
-      })
+      }),
+      // An upload that is still running makes it fail.
+      expect.objectContaining({ attempts: 12 })
     );
 
     addJobSpy.mockRestore();

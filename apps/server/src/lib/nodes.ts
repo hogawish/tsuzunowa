@@ -1111,13 +1111,18 @@ const tryDeleteNodeFromMutation = async (
     workspaceId: workspace.id,
   });
 
-  await jobService.addJob({
-    type: 'node.clean',
-    nodeId: mutation.nodeId,
-    parentId: node.parent_id,
-    workspaceId: workspace.id,
-    userId: workspace.user.id,
-  });
+  await jobService.addJob(
+    {
+      type: 'node.clean',
+      nodeId: mutation.nodeId,
+      parentId: node.parent_id,
+      workspaceId: workspace.id,
+      userId: workspace.user.id,
+    },
+    // It fails while a file in it is still being uploaded. Without another try
+    // the pages below would stay on the server, where nobody sees them.
+    { attempts: 12, backoff: { type: 'exponential', delay: 1000 } }
+  );
 
   return MutationStatus.OK;
 };
