@@ -2,7 +2,7 @@ import { type RefObject, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 
 import type { NodeDuplicateReport } from '@colanode/client/mutations';
-import type { LocalRecordNode } from '@colanode/client/types';
+import type { MatchingRecord } from '@colanode/client/queries';
 import { generateId, IdType } from '@colanode/core';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
@@ -33,7 +33,7 @@ let pasting = false;
  */
 export const useRowClipboard = (
   table: RefObject<HTMLElement | null>,
-  selected: LocalRecordNode[]
+  selected: Pick<MatchingRecord, 'id' | 'name'>[]
 ) => {
   const workspace = useWorkspace();
   const database = useDatabase();

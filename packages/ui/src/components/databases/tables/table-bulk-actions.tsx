@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
+import type { MatchingRecord } from '@colanode/client/queries';
 import type { LocalRecordNode } from '@colanode/client/types';
 import { extractNodeRole, hasNodeRole } from '@colanode/core';
 import { TableChosenRowsAction } from '@colanode/ui/components/databases/tables/table-chosen-rows-action';
@@ -25,12 +26,30 @@ import {
 } from '@colanode/ui/lib/record-bulk';
 import { restoreNote } from '@colanode/ui/lib/trash';
 
+/** A row that was selected without being read has no values here. */
+export type SelectedRow = LocalRecordNode | MatchingRecord;
+
+const NAMES_SHOWN = 100;
+
 export const TableBulkActions = ({
   records,
+  refresh,
+  selectAll,
   clearSelection,
   request,
 }: {
-  records: LocalRecordNode[];
+  records: SelectedRow[];
+  /** Leaves out the rows that no longer match, and returns the others. */
+  refresh?: () => Promise<SelectedRow[]>;
+  /** Set while the view matches more rows than are selected. */
+  selectAll?: {
+    count: number;
+    /** Whether a filter or the search leaves some rows out. */
+    isNarrowed: boolean;
+    /** Whether rows are still arriving on this device. */
+    isPartial: boolean;
+    onSelect: () => void;
+  };
   clearSelection: (completed?: Set<string>) => void;
   request?: { action: 'edit' | 'delete'; serial: number } | null;
 }) => {
@@ -52,23 +71,19 @@ export const TableBulkActions = ({
   }, [request]);
   const fields = database.fields.filter(bulkEditableField);
   const field = fields.find((field) => field.id === fieldId);
+  const readRole = (record: SelectedRow) =>
+    ('fields' in record
+      ? extractNodeRole(record, workspace.userId, workspace.groupRoles)
+      : null) ?? database.role;
   const canEdit = records.every(
     (record) =>
       record.createdBy === workspace.userId ||
-      hasNodeRole(
-        extractNodeRole(record, workspace.userId, workspace.groupRoles) ??
-          database.role,
-        'editor'
-      )
+      hasNodeRole(readRole(record), 'editor')
   );
   const canDelete = records.every(
     (record) =>
       record.createdBy === workspace.userId ||
-      hasNodeRole(
-        extractNodeRole(record, workspace.userId, workspace.groupRoles) ??
-          database.role,
-        'admin'
-      )
+      hasNodeRole(readRole(record), 'admin')
   );
 
   const run = async () => {
@@ -78,7 +93,7 @@ export const TableBulkActions = ({
       (dialog === 'edit' ? !canEdit : !canDelete)
     )
       return;
-    const targets = [...records];
+    let targets: SelectedRow[] = [...records];
     const completed = new Set<string>();
     const failures: string[] = [];
     setError('');
@@ -93,6 +108,13 @@ export const TableBulkActions = ({
       return;
     }
     setBusy(true);
+    try {
+      if (refresh) targets = await refresh();
+    } catch {
+      setBusy(false);
+      setError('Could not read the selected rows. Nothing was changed.');
+      return;
+    }
     for (const record of targets) {
       try {
         const result =
@@ -108,7 +130,9 @@ export const TableBulkActions = ({
                 recordId: record.id,
                 databaseId: database.id,
                 fieldId,
-                before: record.fields[fieldId] ?? null,
+                ...('fields' in record && {
+                  before: record.fields[fieldId] ?? null,
+                }),
                 value: nextValue!,
               });
         if (!result.success) throw new Error(result.error.message);
@@ -138,11 +162,13 @@ export const TableBulkActions = ({
   return (
     <>
       <div
-        className="flex items-center gap-2 border-b bg-accent/40 px-2 py-2"
+        className="flex flex-wrap items-center gap-2 border-b bg-accent/40 px-2 py-2"
         role="toolbar"
         aria-label="Selected rows"
       >
-        <span className="text-sm">{records.length} selected</span>
+        <span className="text-sm">
+          {records.length.toLocaleString('en')} selected
+        </span>
         <Button
           size="sm"
           variant="outline"
@@ -186,6 +212,18 @@ export const TableBulkActions = ({
         >
           Clear selection
         </Button>
+        {/* Last, because it arrives a moment later than the buttons before it,
+            and must not push them away from under a click. */}
+        {selectAll && (
+          <Button
+            size="sm"
+            variant="link"
+            disabled={busy}
+            onClick={selectAll.onSelect}
+          >
+            {`Select all ${selectAll.count.toLocaleString('en')} ${selectAll.isNarrowed ? 'matching rows' : 'rows'}${selectAll.isPartial ? ' so far' : ''}`}
+          </Button>
+        )}
       </div>
       <Dialog
         open={showExport}
@@ -242,9 +280,14 @@ export const TableBulkActions = ({
             className="max-h-28 overflow-auto rounded border p-2 text-sm"
             aria-label="Rows to change"
           >
-            {records.map((record) => (
+            {records.slice(0, NAMES_SHOWN).map((record) => (
               <div key={record.id}>{record.name || 'Untitled'}</div>
             ))}
+            {records.length > NAMES_SHOWN && (
+              <div className="text-muted-foreground">
+                {`and ${(records.length - NAMES_SHOWN).toLocaleString('en')} more`}
+              </div>
+            )}
           </div>
           {dialog === 'edit' && (
             <div className="flex flex-col gap-3">

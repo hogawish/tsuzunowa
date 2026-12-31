@@ -76,6 +76,7 @@ import { NodeListQueryHandler } from './nodes/node-list';
 import { NodeReactionsListQueryHandler } from './nodes/node-reaction-list';
 import { PageSearchQueryHandler } from './nodes/page-search';
 import { SharedPagesListQueryHandler } from './nodes/shared-pages-list';
+import { MatchingRecordsQueryHandler } from './records/matching-records';
 import { RankedRecordsQueryHandler } from './records/ranked-records';
 import { RecordFieldValueCountQueryHandler } from './records/record-field-value-count';
 import { RecordSearchQueryHandler } from './records/record-search';
@@ -153,6 +154,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'icon.category.list': new IconCategoryListQueryHandler(app),
     'radar.data.get': new RadarDataGetQueryHandler(app),
     'record.search': new RecordSearchQueryHandler(app),
+    'record.matching.list': new MatchingRecordsQueryHandler(app),
     'record.ranked.list': new RankedRecordsQueryHandler(app),
     'record.rollup.list': new RollupListQueryHandler(app),
     'record.rollup.pending': new RollupPendingQueryHandler(app),
