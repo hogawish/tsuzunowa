@@ -148,8 +148,49 @@ const picture = (name: string) =>
   pictures && app.picture(join(pictures, `${name}.png`));
 const pictureThere = async (name: string) => {
   if (!pictures) return;
+  if ((await there('document.visibilityState')) !== 'visible')
+    await app.evaluate(
+      `window.__TAURI__.core.invoke('server_open', { id: '${server}' })`
+    );
   const { data } = await send<{ data: string }>('Page.captureScreenshot', {});
   writeFileSync(join(pictures, `${name}.png`), Buffer.from(data, 'base64'));
+};
+
+// A menu that was closing when the page was covered goes only once it is seen.
+const IS_SEEN = `document.visibilityState === 'visible' &&
+  !document.querySelector('[data-slot=dropdown-menu-content]')`;
+
+/** There is one window, and a click or a picture needs the page to be seen. */
+const startHere = async (library: string) => {
+  const app = await startApp(folder, { port: 9337 });
+  const back = async () => {
+    // The page behind the server may say that it is seen as well.
+    const isCovered = async () =>
+      (await there('document.visibilityState').catch(() => '')) === 'visible';
+    if (!(await isCovered())) return;
+    await retry(() => there('tsuzunowaShell.openList({ x: 0, y: 0 })'));
+    // It is no longer there once it was moved as a whole.
+    const isListed = await retry(async () => {
+      const list = await app.inWindow('list.html', 'document.body.innerText');
+      assert(list.includes(library));
+      return true;
+    }, 5).catch(() => false);
+    await app.pickOpen(isListed ? library : 'Manage workspaces…');
+    await retry(async () => assert(!(await isCovered())));
+    await app.until(IS_SEEN);
+  };
+  return {
+    ...app,
+    back,
+    click: async (...args: Parameters<typeof app.click>) => {
+      await back();
+      return app.click(...args);
+    },
+    picture: async (path: string) => {
+      await back();
+      return app.picture(path);
+    },
+  };
 };
 
 const API = `
@@ -505,15 +546,17 @@ const move = async () => {
   return id;
 };
 /** Closes the page of the server at once, and not the library. */
-const closeServer = () =>
-  app.evaluate(
+const closeServer = async () => {
+  await app.evaluate(
     `window.__TAURI__.core.invoke('test_close_server', { id: '${server}' })`
   );
+  await app.until(IS_SEEN);
+};
 const count = () =>
   Number(sql(`select count(*) from nodes where type <> 'space'`));
 
 const run = async () => {
-  app = await startApp(folder, { port: 9337 });
+  app = await startHere('試しの書庫');
   await app.click('input', 'Name of the new workspace');
   await app.type('試しの書庫');
   await app.click('button', 'Create');
@@ -780,7 +823,7 @@ const enter = async (email: string) => {
 
 /** Moves the library as a whole, to a server where that is approved first. */
 const runWorkspace = async () => {
-  app = await startApp(folder, { port: 9337 });
+  app = await startHere('引っ越す書庫');
   await app.click('input', 'Name of the new workspace');
   await app.type('引っ越す書庫');
   await app.click('button', 'Create');
@@ -879,6 +922,7 @@ const runWorkspace = async () => {
   // This person has no workspace on the server, and may not create one.
   await there(`void (location.href = '/')`).catch(() => {});
   await retry(() => assert.equal(known().workspaces, true), 60);
+  await app.back();
   await app.press('Escape', 'Escape', 27);
   await sleep(500);
   // What the mark says is still open below it.

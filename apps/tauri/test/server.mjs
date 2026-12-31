@@ -170,6 +170,21 @@ const run = async () => {
   await ask('clean', `'${first.id}'`);
   assert.deepEqual(readdirSync(moves), []);
 
+  // Taken back in the library, while the server that was written to is closed.
+  // It is opened for what is left, and this page goes on behind it.
+  const left = await move();
+  await ask('writeProgress', `'${left.id}', '{}'`);
+  await closeServer(id);
+  await app.until(`document.visibilityState === 'visible'`);
+  await app.click('button', 'Cancel the move');
+  await says('was not moved');
+  await retry(() => ask('clean', `'${left.id}'`));
+  await app.until(
+    `!document.body.innerText.includes('is being moved to a server workspace')`
+  );
+  assert.deepEqual(readdirSync(moves), []);
+  await back(id, LIBRARY);
+
   // Taken back in the library, before anything was written.
   const second = await move();
   await app.click('button', 'Cancel the move');
