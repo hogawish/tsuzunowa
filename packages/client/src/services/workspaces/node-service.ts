@@ -68,6 +68,8 @@ import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
 
 const UPDATE_RETRIES_LIMIT = 20;
 const MAX_CREATE_BATCH = 16;
+// After this many, the server is out of reach and not a single node at fault.
+const MISSING_STATES_LIMIT = 3;
 // The server takes a limited number of requests a minute from one device, 100
 // unless it is set otherwise. The rest are for what the user does meanwhile.
 const STREAM_STATE_REQUESTS_PER_MINUTE = 60;
@@ -139,6 +141,14 @@ export class MissingNodeStateError extends Error {
   constructor(public readonly nodeId: string) {
     super(`The state of node ${nodeId} is not available.`);
     this.name = 'MissingNodeStateError';
+  }
+}
+
+/** The server handed these over, and they could not be stored here. */
+export class UnsavedNodesError extends Error {
+  constructor(public readonly nodeIds: string[]) {
+    super(`Could not store ${nodeIds.length} node(s).`);
+    this.name = 'UnsavedNodesError';
   }
 }
 
@@ -1089,6 +1099,8 @@ export class NodeService {
    * Brings the named nodes here to where they stand on the server, also ones
    * this device does not hold. Unlike a page that is caught up on the way,
    * the caller learns of a failure, and may take a node back at any time.
+   * A node that cannot be stored does not keep the others from it: it is
+   * named in an `UnsavedNodesError` at the end.
    *
    * `onWriting` is given each piece of writing as it starts, so that whoever
    * removes a node can wait for it and not have the node return afterwards.
@@ -1116,8 +1128,11 @@ export class NodeService {
     const held = new Set((await readHeld(ids)).map((node) => node.id));
     const missing = ids.filter((id) => !held.has(id));
     const created = new Set<string>();
+    const unsaved = new Set<string>();
     if (missing.length > 0) {
-      const nodes = await this.fetchServerNodes(missing);
+      const nodes = await this.fetchServerNodes(missing, (id) =>
+        unsaved.add(id)
+      );
       await write(async () => {
         for (const node of nodes) {
           const { nodeId } = node;
@@ -1130,41 +1145,64 @@ export class NodeService {
             );
             if (isCreated) created.add(nodeId);
           } catch (error) {
-            // The stream can have brought it first, and it is held then.
             debug(`Could not create node ${nodeId} now: ${error}`);
+            unsaved.add(nodeId);
           }
         }
       });
     }
+    // The stream can have brought some of them first.
+    if (unsaved.size > 0)
+      for (const { id } of await readHeld([...unsaved])) unsaved.delete(id);
 
     // The same updates the stream would bring, so nothing written here and
     // not sent is lost. An answer is limited in size, so ask until it is empty.
-    const rest = ids.filter((id) => !created.has(id));
-    const asked = new Map<string, string>();
-    while (rest.length > 0) {
-      const behind = (await readHeld(rest)).filter(
-        ({ id, revision }) => canContinue(id) && asked.get(id) !== revision
+    const rest = new Set(
+      ids.filter((id) => !created.has(id) && !unsaved.has(id))
+    );
+    let missingStates = 0;
+    while (rest.size > 0) {
+      const behind = (await readHeld([...rest])).filter(({ id }) =>
+        canContinue(id)
       );
-      if (behind.length === 0) return;
-      for (const { id, revision } of behind) asked.set(id, revision);
+      if (behind.length === 0) break;
 
       const updates = await this.requestNodeCatchUp(
         behind.map(({ id, revision }) => ({ id, after: revision }))
       );
-      if (updates.length === 0) return;
+      if (updates.length === 0) break;
       await write(async () => {
         await this.prepareNodeStates(
           updates.map(({ nodeId }) => nodeId).filter(canContinue)
         );
         for (const update of updates) {
-          if (!canContinue(update.nodeId)) continue;
-          await this.syncServerNodeUpdate({
-            ...update,
-            mergedUpdates: update.mergedUpdates ?? null,
-          });
+          const { nodeId } = update;
+          if (!canContinue(nodeId) || unsaved.has(nodeId)) continue;
+          try {
+            await this.syncServerNodeUpdate({
+              ...update,
+              mergedUpdates: update.mergedUpdates ?? null,
+            });
+          } catch (error) {
+            if (
+              error instanceof MissingNodeStateError &&
+              ++missingStates >= MISSING_STATES_LIMIT
+            )
+              throw error;
+            debug(`Could not update node ${nodeId} now: ${error}`);
+            unsaved.add(nodeId);
+            rest.delete(nodeId);
+          }
         }
       });
+      // What an update was no use to would only be given the same again. The
+      // ones the answer had no room for are asked for once more.
+      const answered = new Set(updates.map(({ nodeId }) => nodeId));
+      const before = new Map(behind.map((node) => [node.id, node.revision]));
+      for (const { id, revision } of await readHeld([...answered]))
+        if (before.get(id) === revision) rest.delete(id);
     }
+    if (unsaved.size > 0) throw new UnsavedNodesError([...unsaved]);
   }
 
   private async requestNodeCatchUp(
@@ -1186,13 +1224,15 @@ export class NodeService {
    * A node held here is left alone, even an older one: it may carry unsent
    * edits, and the stream brings it up to date in order. So is one deleted
    * here.
+   *
+   * Returns the nodes that could not be stored.
    */
   public async createNodesAhead(
     nodes: DatabaseAheadNode[],
     canContinue: () => boolean,
     canPublish: (id: string) => boolean
-  ): Promise<void> {
-    if (nodes.length === 0) return;
+  ): Promise<DatabaseAheadNode[]> {
+    if (nodes.length === 0) return [];
     const ids = nodes.map((node) => node.id);
     const held = await this.workspace.database
       .selectFrom('nodes')
@@ -1224,8 +1264,9 @@ export class NodeService {
         })
       );
 
+    const failed = new Set<string>();
     for (let index = 0; index < creations.length; ) {
-      if (!canContinue()) return;
+      if (!canContinue()) break;
       const created = await this.trySyncServerNodeCreateBatch(
         creations.slice(index),
         canContinue,
@@ -1240,9 +1281,19 @@ export class NodeService {
         await this.tryCreateServerNode(creation, canContinue, canPublish);
       } catch (error) {
         debug(`Could not create node ${creation.nodeId} ahead: ${error}`);
+        if (canContinue()) failed.add(creation.nodeId);
       }
       index++;
     }
+    if (failed.size === 0) return [];
+    // The stream can have brought some of them first.
+    const stored = await this.workspace.database
+      .selectFrom('nodes')
+      .select('id')
+      .where('id', 'in', [...failed])
+      .execute();
+    for (const { id } of stored) failed.delete(id);
+    return nodes.filter((node) => failed.has(node.id));
   }
 
   private hasLeftRoot(update: {
@@ -1390,9 +1441,13 @@ export class NodeService {
 
   /**
    * Asks for nodes this device does not hold, each made of all its updates.
-   * The server leaves out what is gone and what this user may not read.
+   * The server leaves out what is gone and what this user may not read. With
+   * `onUnreadable`, one that cannot be put together does not stop the others.
    */
-  private async fetchServerNodes(ids: string[]): Promise<ServerNodeCreation[]> {
+  private async fetchServerNodes(
+    ids: string[],
+    onUnreadable?: (id: string) => void
+  ): Promise<ServerNodeCreation[]> {
     const updates = new Map<string, NodeCatchUpUpdate[]>(
       ids.map((id) => [id, []])
     );
@@ -1410,7 +1465,7 @@ export class NodeService {
       isComplete = answer.length === 0;
     }
 
-    return [...updates.values()].flatMap((all): ServerNodeCreation[] => {
+    const build = (all: NodeCatchUpUpdate[]): ServerNodeCreation[] => {
       const last = all.at(-1);
       if (!last) return [];
       const data = mergeUpdates(all.map(({ data }) => decodeState(data)));
@@ -1430,6 +1485,16 @@ export class NodeService {
           mergedUpdates: null,
         },
       ];
+    };
+    return [...updates].flatMap(([id, all]) => {
+      try {
+        return build(all);
+      } catch (error) {
+        if (!onUnreadable) throw error;
+        debug(`Could not read node ${id}: ${error}`);
+        onUnreadable(id);
+        return [];
+      }
     });
   }
 

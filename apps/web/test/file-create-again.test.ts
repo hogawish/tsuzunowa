@@ -130,11 +130,10 @@ const setup = () => {
 };
 
 it('does not add an attachment a second time while it is on its way', async () => {
-  const { add, createNode, addJob, uploads } = setup();
+  const { add, createNode, uploads } = setup();
   await add();
   await add();
   expect(createNode).toHaveBeenCalledTimes(1);
-  expect(addJob).toHaveBeenCalledTimes(1);
   expect(uploads()).toHaveLength(1);
 });
 

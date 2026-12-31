@@ -1,9 +1,14 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import type { Editor } from '@tiptap/react';
+import { createRef } from 'react';
 import { expect, it, vi } from 'vitest';
 
 import type { RichTextContent } from '@colanode/core';
-import { SharedPageEditor } from '@colanode/ui/components/pages/shared-page-editor';
+import {
+  SharedPageEditor,
+  type SharedPageEditorHandle,
+} from '@colanode/ui/components/pages/shared-page-editor';
+import { NotSavedYetError } from '@colanode/ui/lib/shared-page-save';
 
 const state = vi.hoisted(() => ({ editor: null as Editor | null }));
 vi.mock('@tanstack/react-router', async (original) => ({
@@ -118,4 +123,43 @@ it('prevents saving a page with a node outside the shared editor schema', async 
   expect(await screen.findByRole('alert')).toHaveTextContent('cannot open');
   expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
   expect(save).not.toHaveBeenCalled();
+});
+
+it('keeps text that is not saved, and tries again by itself', async () => {
+  const save = vi
+    .fn()
+    .mockRejectedValueOnce(new NotSavedYetError('No answer'))
+    .mockResolvedValue(false);
+  const onSaved = vi.fn();
+  const handle = createRef<SharedPageEditorHandle>();
+  render(
+    <SharedPageEditor
+      ref={handle}
+      pageId={pageId}
+      content={{ type: 'rich_text', blocks }}
+      onSave={save}
+      onSaved={onSaved}
+      onLocked={() => {}}
+      onUnsupported={() => {}}
+    />
+  );
+  await screen.findByText('Summary');
+  expect(handle.current!.hasUnsaved()).toBe(false);
+  // The editor reads what it starts with a moment after it is drawn.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  act(() => {
+    state.editor!.commands.insertContentAt(2, 'New ');
+    // Before anything has been drawn again.
+    expect(handle.current!.hasUnsaved()).toBe(true);
+  });
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(handle.current!.hasUnsaved()).toBe(true);
+  expect(screen.queryByText('Changes saved')).toBeNull();
+  // It is solved within a moment, so nothing is said about it.
+  expect(screen.queryByRole('alert')).toBeNull();
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2), { timeout: 3000 });
+  expect(save.mock.calls[1]).toEqual(save.mock.calls[0]);
+  expect(await screen.findByText('Changes saved')).toBeVisible();
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(handle.current!.hasUnsaved()).toBe(false);
 });

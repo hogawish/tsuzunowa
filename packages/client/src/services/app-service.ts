@@ -379,6 +379,7 @@ export class AppService {
       nodeStates: config.nodeStates,
       filesOnOpen: config.filesOnOpen,
       archives: config.archives,
+      nodeCheck: config.nodeCheck,
       chatEnabled: config.chatEnabled,
       desktopApp: serverDesktopAppSchema.safeParse(config.desktopApp).data,
       appearance: serverAppearanceSchema.safeParse(config.appearance).data,

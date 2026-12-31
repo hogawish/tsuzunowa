@@ -68,6 +68,7 @@ describe('table selected-row actions', () => {
         databaseId: 'db',
         recordId: record.id,
         fieldId: 'status',
+        before: record.fields.status ?? null,
         value: { type: 'string', value: 'done' },
       }))
     );

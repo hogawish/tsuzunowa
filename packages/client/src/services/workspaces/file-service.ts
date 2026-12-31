@@ -110,6 +110,16 @@ export class FileService {
       .executeTakeFirst();
 
     if (!tempFile) {
+      // Asked for again, because the answer to the first time was lost.
+      const existing = await this.workspace.database
+        .selectFrom('local_files')
+        .select('id')
+        .where('id', '=', fileId)
+        .executeTakeFirst();
+      if (existing) {
+        this.scheduleUpload(fileId);
+        return;
+      }
       throw new MutationError(
         MutationErrorCode.FileNotFound,
         'The file you are trying to upload does not exist.'
@@ -156,13 +166,19 @@ export class FileService {
       .executeTakeFirst();
     if (existing && !(await this.lacksContent(existing, parentId))) {
       await this.dropTempFile(tempFile);
+      // The try before can have ended before it asked for the upload.
+      const upload = await this.workspace.database
+        .selectFrom('uploads')
+        .select('status')
+        .where('file_id', '=', fileId)
+        .executeTakeFirst();
+      if (upload?.status === UploadStatus.Pending) this.scheduleUpload(fileId);
       return;
     }
 
     const destinationFilePath = this.buildFilePath(fileId, tempFile.extension);
     await this.app.fs.makeDirectory(this.filesDir);
     await this.app.fs.copy(tempFile.path, destinationFilePath);
-    await this.app.fs.delete(tempFile.path);
 
     const attributes: FileAttributes = {
       type: 'file',
@@ -177,13 +193,15 @@ export class FileService {
       version: generateId(IdType.Version),
     };
 
-    const createdNode =
-      existing ??
-      (await this.workspace.nodes.createNode({
-        id: fileId,
-        attributes: attributes,
-        parentId: parentId,
-      }));
+    const createdAt =
+      existing?.created_at ??
+      (
+        await this.workspace.nodes.createNode({
+          id: fileId,
+          attributes: attributes,
+          parentId: parentId,
+        })
+      ).created_at;
 
     // Together: without the upload, this is a file that may be removed.
     const { createdLocalFile, createdUpload } = await this.workspace.database
@@ -231,7 +249,7 @@ export class FileService {
             file_id: fileId,
             status: UploadStatus.Pending,
             retries: 0,
-            created_at: createdNode.created_at,
+            created_at: createdAt,
             progress: 0,
           })
           .executeTakeFirst();
@@ -245,6 +263,8 @@ export class FileService {
         return { createdLocalFile, createdUpload };
       });
 
+    // Last, so that all of the above can be done again until then.
+    await this.app.fs.delete(tempFile.path);
     await this.app.database
       .deleteFrom('temp_files')
       .where('id', '=', tempFile.id)
@@ -271,15 +291,13 @@ export class FileService {
       upload: mapUpload(createdUpload),
     });
 
-    this.app.jobs.addJob(
-      {
-        type: 'file.upload',
-        userId: this.workspace.userId,
-        fileId: fileId,
-      },
-      {
-        delay: ms('2 seconds'),
-      }
+    this.scheduleUpload(fileId);
+  }
+
+  private scheduleUpload(fileId: string) {
+    void this.app.jobs.addJob(
+      { type: 'file.upload', userId: this.workspace.userId, fileId },
+      { delay: ms('2 seconds') }
     );
   }
 

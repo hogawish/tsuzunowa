@@ -20,7 +20,10 @@ vi.mock('@colanode/ui/collections', () => ({
   collections: { workspace: () => ({ nodes: { insert: state.insert } }) },
 }));
 vi.mock('@colanode/ui/lib/files', () => ({
-  openFileDialog: async () => ({ type: 'success', files: [{ id: 'temp' }] }),
+  openFileDialog: async () => ({
+    type: 'success',
+    files: [{ id: 'temp', name: 'a.txt' }],
+  }),
 }));
 
 const block = (name: string) =>
@@ -111,7 +114,7 @@ describe.each([
   });
 });
 
-it('says that a file was not added', async () => {
+it('says which file was not added, and why', async () => {
   vi.stubGlobal('colanode', {
     executeMutation: async () => ({
       success: false,
@@ -120,7 +123,10 @@ it('says that a file was not added', async () => {
   });
   await run(FileCommand);
   await vi.waitFor(() =>
-    expect(toast.error).toHaveBeenCalledExactlyOnceWith('No space left.')
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      '“a.txt” was not added.',
+      expect.objectContaining({ description: 'No space left.' })
+    )
   );
   expect(blocks()).not.toContain('file');
 });

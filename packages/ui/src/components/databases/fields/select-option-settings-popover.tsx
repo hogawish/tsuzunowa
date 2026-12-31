@@ -1,4 +1,4 @@
-import { debounceStrategy, usePacedMutations } from '@tanstack/react-db';
+import { usePacedMutations } from '@tanstack/react-db';
 import { Ellipsis, Trash2 } from 'lucide-react';
 import { Fragment, useState } from 'react';
 
@@ -15,8 +15,10 @@ import {
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useTextBox } from '@colanode/ui/hooks/use-text-box';
 import { selectOptionColors } from '@colanode/ui/lib/databases';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
+import { saveWhileTyping } from '@colanode/ui/lib/typing-saves';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface SelectOptionSettingsPopoverProps {
@@ -31,8 +33,8 @@ export const SelectOptionSettingsPopover = ({
   const workspace = useWorkspace();
   const database = useDatabase();
 
-  const mutateName = usePacedMutations<string, LocalNode>({
-    onMutate: (newName) => {
+  const mutateName = usePacedMutations<(current: string) => string, LocalNode>({
+    onMutate: (edit) => {
       workspace.collections.nodes.update(database.id, (draft) => {
         if (draft.type !== 'database') {
           return;
@@ -59,13 +61,13 @@ export const SelectOptionSettingsPopover = ({
           return;
         }
 
-        selectOption.name = newName;
+        selectOption.name = edit(selectOption.name);
       });
     },
     mutationFn: async ({ transaction }) => {
       await applyNodeTransaction(workspace.userId, transaction);
     },
-    strategy: debounceStrategy({ wait: 500 }),
+    strategy: saveWhileTyping(),
   });
 
   const mutateColor = usePacedMutations<string, LocalNode>({
@@ -102,8 +104,10 @@ export const SelectOptionSettingsPopover = ({
     mutationFn: async ({ transaction }) => {
       await applyNodeTransaction(workspace.userId, transaction);
     },
-    strategy: debounceStrategy({ wait: 500 }),
+    strategy: saveWhileTyping(),
   });
+
+  const nameBox = useTextBox({ value: option.name, onEdit: mutateName });
 
   const [openSetttingsPopover, setOpenSetttingsPopover] = useState(false);
   const [openDeleteDialog, setOpenDeleteDialog] = useState(false);
@@ -120,15 +124,7 @@ export const SelectOptionSettingsPopover = ({
         </PopoverTrigger>
         <PopoverContent className="ml-1 flex w-72 flex-col gap-1 p-2 text-sm">
           <div className="p-1">
-            <Input
-              value={option.name}
-              onChange={(event) => {
-                const newName = event.target.value;
-                if (newName === option.name) return;
-
-                mutateName(newName);
-              }}
-            />
+            <Input {...nameBox} />
           </div>
           <Separator className="my-1" />
           <Label>Color</Label>

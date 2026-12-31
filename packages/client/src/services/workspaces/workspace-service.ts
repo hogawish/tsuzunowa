@@ -31,6 +31,7 @@ import { NodeReactionService } from '@colanode/client/services/workspaces/node-r
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import { RadarService } from '@colanode/client/services/workspaces/radar-service';
 import { RootAheadService } from '@colanode/client/services/workspaces/root-ahead-service';
+import { SyncRepairService } from '@colanode/client/services/workspaces/sync-repair-service';
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import { UserService } from '@colanode/client/services/workspaces/user-service';
 import { Workspace } from '@colanode/client/types/workspaces';
@@ -94,6 +95,7 @@ export class WorkspaceService {
   public readonly databaseAhead: DatabaseAheadService;
   public readonly nodeAhead: NodeAheadService;
   public readonly rootAhead: RootAheadService;
+  public readonly syncRepair: SyncRepairService;
   public readonly fileAhead: FileAheadService;
   public readonly archives: ArchiveService;
   public readonly radar: RadarService;
@@ -141,6 +143,7 @@ export class WorkspaceService {
     this.databaseAhead = new DatabaseAheadService(this);
     this.nodeAhead = new NodeAheadService(this);
     this.rootAhead = new RootAheadService(this);
+    this.syncRepair = new SyncRepairService(this);
     this.fileAhead = new FileAheadService(this);
     this.archives = new ArchiveService(this);
     this.radar = new RadarService(this);

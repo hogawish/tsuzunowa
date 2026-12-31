@@ -15,11 +15,11 @@ import {
 import { database } from '@colanode/server/data/database';
 import { isArchived } from '@colanode/server/lib/archive-filter';
 import { eventBus } from '@colanode/server/lib/event-bus';
-import { renewHistory } from '@colanode/server/lib/node-history';
 import {
   allowsDownload,
   readSpaceDownloads,
 } from '@colanode/server/lib/file-downloads';
+import { renewHistory } from '@colanode/server/lib/node-history';
 import {
   persistRepairAttributes,
   readRepairNode,

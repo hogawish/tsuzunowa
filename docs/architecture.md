@@ -237,12 +237,28 @@ sequenceDiagram
 - **Receiving works by position.** Every stored change gets a `revision` number.
   The client remembers the last one it read in its `cursors` table and asks for
   what comes after it.
+- **The server never reads past a change that is still being saved.** Revisions
+  are handed out before a change is committed, so a lower one can appear after a
+  higher one. Whoever writes says from which revision on
+  (`hold_sync_position` in the database), and the streams stop there. Code that
+  takes a revision itself has to call it first: see
+  [`sync-position.ts`](../apps/server/src/lib/sync-position.ts).
+- **A device compares once what it has with the server.** This brings back what
+  it missed before the server did that. See
+  [`sync-repair-service.ts`](../packages/client/src/services/workspaces/sync-repair-service.ts).
 - **In the browser, a page's body is synchronized while the page is open.** Its
   title and properties are synchronized for the whole Space. Desktop and mobile
   synchronize every body, and so does the browser if the server setting
   `scopedDocumentSync` is off.
 - **Only one browser tab opens the local database.** Other tabs ask that tab to
-  read and write for them.
+  read and write for them. When it is closed, or the browser is about to stop
+  it in the background, another tab takes over. See
+  [`local-database-connection.ts`](../apps/web/src/lib/local-database-connection.ts).
+- **A change that this cuts off is asked for again under the same id.** Which
+  changes can be repeated is in
+  [`repeat-change.ts`](../packages/client/src/lib/repeat-change.ts). What was
+  done is noted in `finished_changes`, so that it is not done twice. A new kind
+  of change counts as one that is not repeated until it is listed there.
 
 | Step                           | Files                                                                                                                                                                                                            |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

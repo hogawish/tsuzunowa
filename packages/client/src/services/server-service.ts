@@ -133,6 +133,7 @@ export class ServerService {
         nodeStates: config.nodeStates,
         filesOnOpen: config.filesOnOpen,
         archives: config.archives,
+        nodeCheck: config.nodeCheck,
         chatEnabled: config.chatEnabled,
         desktopApp: serverDesktopAppSchema.safeParse(config.desktopApp).data,
         appearance: late
@@ -226,6 +227,7 @@ export class ServerService {
         this.attributes.nodeStates = config?.nodeStates;
         if (config) this.attributes.filesOnOpen = config.filesOnOpen;
         if (config) this.attributes.archives = config.archives;
+        if (config) this.attributes.nodeCheck = config.nodeCheck;
         return config?.nodeStates === true;
       });
     return this.startupNodeStatesCheck;
