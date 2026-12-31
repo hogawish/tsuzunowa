@@ -323,9 +323,11 @@ export class LocalDatabaseConnection {
   ): Promise<MutationResult<T>> {
     const input = nameCreated(asked);
     const id = generateId(IdType.Mutation);
+    const askedAt = new Date().toISOString();
     try {
       return await this.call(
-        (api, repeated) => api.executeMutation(input, { id, repeated }),
+        (api, repeated) =>
+          api.executeMutation(input, { id, repeated, askedAt }),
         true,
         true
       );

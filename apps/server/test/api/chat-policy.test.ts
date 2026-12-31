@@ -474,7 +474,7 @@ it('filters conversations before browse and search pagination while preserving P
     new DocumentUpdateSynchronizer(
       'chat-policy-document',
       participant,
-      { type: 'document.scoped.updates', rootId: space, documentId },
+      { type: 'document.scoped.updates.text', rootId: space, documentId },
       '0'
     ).fetchData();
   const activities = () =>

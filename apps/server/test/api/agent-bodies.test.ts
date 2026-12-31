@@ -116,9 +116,9 @@ it('adds many kinds of blocks at once and tells the apps', async () => {
       {
         text: 'this',
         marks: [
-          { type: 'link', attrs: { href: 'https://example.com' } },
           { type: 'bold' },
           { type: 'color', attrs: { color: 'red' } },
+          { type: 'link', attrs: { href: 'https://example.com' } },
         ],
       },
     ],

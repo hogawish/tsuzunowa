@@ -223,6 +223,10 @@ sequenceDiagram
   over HTTP.
 - **Unsent changes wait in the local `mutations` table.** They are sent in order
   once there is a connection.
+- **A browser can stop a page before the local database has a change.** So a
+  change to a title or a property that is under way when the page is left is also
+  noted in `localStorage`. The next open page makes it, unless it was made already
+  or somebody else has changed the item since.
 - **A change that the server keeps refusing is undone on the device.** This
   happens after ten refusals, and the person is told. If text appears and then
   disappears, suspect a missing permission or invalid data. Connection failures
@@ -283,6 +287,10 @@ Each kind of data has its own stream with its own position. The client sends
 | `document.updates`, `document.scoped.updates` | Changes to bodies: of a whole Space, or of one open page                      |
 | `record.activity`, `record.results`           | When a record's body last changed, and values the server computes for records |
 | `node.reactions`, `node.interactions`         | Emoji reactions, and what has been seen or opened                             |
+
+Apps that can read the text of a block as one shared text ask for bodies as
+`document.updates.text` and `document.scoped.updates.text`. Under the names in
+the table, older apps get only the changes that they can read.
 
 ## How data is stored
 

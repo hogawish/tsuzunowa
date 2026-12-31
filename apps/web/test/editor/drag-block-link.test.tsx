@@ -57,8 +57,15 @@ vi.mock('@colanode/ui/components/ui/link', () => ({
   ),
 }));
 
+const info = vi.hoisted(() => vi.fn());
+vi.mock(import('sonner'), async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, toast: Object.assign(info, actual.toast, { info }) };
+});
+
 import { startBlockDrag } from '@colanode/ui/editor/drag-block';
 import { BlockIndentExtension } from '@colanode/ui/editor/extensions/block-indent';
+import { BulletListNode } from '@colanode/ui/editor/extensions/bullet-list';
 import {
   ColumnListNode,
   ColumnNode,
@@ -69,6 +76,7 @@ import { FileNode } from '@colanode/ui/editor/extensions/file';
 import { FolderNode } from '@colanode/ui/editor/extensions/folder';
 import { IdExtension } from '@colanode/ui/editor/extensions/id';
 import { LinkMark } from '@colanode/ui/editor/extensions/link';
+import { ListItemNode } from '@colanode/ui/editor/extensions/list-item';
 import { PageNode } from '@colanode/ui/editor/extensions/page';
 import { ParagraphNode } from '@colanode/ui/editor/extensions/paragraph';
 
@@ -121,6 +129,8 @@ const open = async (content: JSONContent[], editable = true) => {
       DividerNode,
       ColumnListNode,
       ColumnNode,
+      BulletListNode,
+      ListItemNode,
       BlockIndentExtension,
       IdExtension,
       UndoRedo.configure({ newGroupDelay: 0 }),
@@ -185,6 +195,204 @@ const open = async (content: JSONContent[], editable = true) => {
     view.container.querySelector(`a[href$="/${id}"]`)!;
   return { editor, drag, move, link, read: () => outline(editor.state.doc) };
 };
+
+describe('dragging a block while others write', () => {
+  const item = (id: string): JSONContent => ({
+    type: 'listItem',
+    attrs: { id },
+    content: [text(`${id}-text`)],
+  });
+  const list = (...items: string[]): JSONContent => ({
+    type: 'bulletList',
+    attrs: { id: 'list' },
+    content: items.map(item),
+  });
+  const written = (id: string, words: string, attrs = {}): JSONContent => ({
+    ...text(id, attrs),
+    content: [{ type: 'text', text: words }],
+  });
+
+  /**
+   * Drag the block with this ID, point below another one, let the page change,
+   * and let go.
+   */
+  const dragTo = async (
+    page: Awaited<ReturnType<typeof open>>,
+    id: string,
+    afterId: string,
+    changed: JSONContent[],
+    pointsAgain = false
+  ) => {
+    info.mockClear();
+    const { view } = page.editor;
+    const dataTransfer = {
+      clearData: vi.fn(),
+      setData: vi.fn(),
+      setDragImage: vi.fn(),
+      files: [],
+      types: [],
+    } as unknown as DataTransfer;
+    const place = (wanted: string) => {
+      let at = -1;
+      view.state.doc.descendants((node, pos) => {
+        if (node.attrs.id === wanted) at = pos;
+      });
+      return at;
+    };
+    const fire = (type: string) =>
+      fireEvent(
+        view.dom,
+        Object.assign(
+          new MouseEvent(type, { bubbles: true, cancelable: true }),
+          { dataTransfer }
+        )
+      );
+    act(() => {
+      startBlockDrag(view, dataTransfer, place(id), { image: view.dom });
+    });
+    const coords = vi.spyOn(view, 'posAtCoords');
+    const point = () => {
+      const at = place(afterId);
+      const pos = at + view.state.doc.nodeAt(at)!.nodeSize;
+      coords.mockReturnValue({ pos, inside: -1 });
+      fire('dragover');
+    };
+    point();
+    act(() => {
+      // How the page shows what others wrote.
+      page.editor.commands.setContent(
+        { type: 'doc', content: changed },
+        { emitUpdate: false }
+      );
+    });
+    if (pointsAgain) point();
+    // The lines have shifted: another block is under the pointer now.
+    else coords.mockReturnValue({ pos: 0, inside: -1 });
+    fire('drop');
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1)));
+    expect(view.dragging).toBeNull();
+    expect(() => view.state.doc.check()).not.toThrow();
+    return page.read();
+  };
+  const start = [text('one'), text('two'), text('three'), block('page-a')];
+
+  it.each([false, true])(
+    'moves the block with what was written in it meanwhile (points again: %s)',
+    async (pointsAgain) => {
+      const page = await open(start);
+      const read = await dragTo(
+        page,
+        'one',
+        'three',
+        [written('one', 'one more'), ...start.slice(1)],
+        pointsAgain
+      );
+      expect(read).toBe('two three one more page-a');
+      expect(info).not.toHaveBeenCalled();
+      expect(page.editor.state.doc.child(2).attrs.id).toBe('one');
+      // The next key press must not replace the block.
+      expect(page.editor.state.selection.empty).toBe(true);
+    }
+  );
+
+  it('puts it where it was aimed at when lines are added above', async () => {
+    const page = await open(start);
+    const read = await dragTo(page, 'page-a', 'one', [
+      text('new'),
+      written('one', 'one!'),
+      text('other'),
+      ...start.slice(1),
+    ]);
+    expect(read).toBe('new one! page-a other two three');
+  });
+
+  it('uses the block below when the one above is deleted', async () => {
+    const page = await open(start);
+    const read = await dragTo(page, 'page-a', 'one', start.slice(1));
+    expect(read).toBe('page-a two three');
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it('takes along what is nested under the block by now', async () => {
+    const page = await open([
+      text('one'),
+      text('child', { indent: 1 }),
+      ...start.slice(1),
+    ]);
+    const read = await dragTo(page, 'one', 'three', [
+      text('one'),
+      written('child', 'child!', { indent: 1 }),
+      text('second', { indent: 1 }),
+      ...start.slice(1),
+    ]);
+    expect(read).toBe('two three one child! second page-a');
+    expect(page.editor.state.doc.child(4).attrs.indent).toBe(1);
+  });
+
+  it('moves an item within its list', async () => {
+    const page = await open([list('a', 'b', 'c'), block('page-a')]);
+    const read = await dragTo(page, 'a', 'b', [
+      text('new'),
+      list('a', 'b', 'c'),
+      block('page-a'),
+    ]);
+    expect(read).toBe('new [[b-text] [a-text] [c-text]] page-a');
+  });
+
+  it.each<[string, string, string, JSONContent[]]>([
+    ['the block was deleted', 'two', 'three', [start[0]!, ...start.slice(2)]],
+    [
+      'the block was moved',
+      'one',
+      'two',
+      [start[1]!, start[2]!, start[3]!, start[0]!],
+    ],
+    [
+      'the block went into a column',
+      'one',
+      'two',
+      [columns([start[0]!], [text('side')]), ...start.slice(1)],
+    ],
+    ['the place was deleted', 'one', 'two', [start[0]!, start[3]!]],
+    [
+      'the place went into a column',
+      'one',
+      'page-a',
+      [...start.slice(0, 3), columns([start[3]!], [text('side')])],
+    ],
+    [
+      'the place went under the block',
+      'one',
+      'two',
+      [
+        start[0]!,
+        text('two', { indent: 1 }),
+        text('three', { indent: 1 }),
+        start[3]!,
+      ],
+    ],
+  ])('leaves everything as it is when %s', async (_, id, after, changed) => {
+    const page = await open(start);
+    await dragTo(page, id, after, changed);
+    const shown = page.editor.getJSON();
+    page.editor.commands.setContent(
+      { type: 'doc', content: changed },
+      { emitUpdate: false }
+    );
+    expect(shown).toEqual(page.editor.getJSON());
+    expect(info).toHaveBeenCalledOnce();
+  });
+
+  it('says nothing when the block is put back where it was', async () => {
+    const page = await open(start);
+    const read = await dragTo(page, 'two', 'one', [
+      written('one', 'one!'),
+      ...start.slice(1),
+    ]);
+    expect(read).toBe('one! two three page-a');
+    expect(info).not.toHaveBeenCalled();
+  });
+});
 
 describe('dragging a block by its link', () => {
   it.each(['page-a', 'folder', 'database', 'file'])(
@@ -322,6 +530,7 @@ describe('dragging a block by its link', () => {
         block('page-b'),
       ]);
       const { dataTransfer } = drag(link('page-a'));
+      vi.spyOn(editor.view, 'posAtCoords').mockReturnValue(null);
       act(() => {
         const tr = editor.state.tr.insertText('X', 1);
         const pos = tr.doc.firstChild!.nodeSize + (mode === 'other' ? 1 : 0);

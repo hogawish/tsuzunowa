@@ -25,6 +25,7 @@ import {
   LocalRecordNode,
 } from '@colanode/client/types/nodes';
 import {
+  BODY_FORM,
   compareString,
   createDebugger,
   FileAttributes,
@@ -437,7 +438,8 @@ export class NodeDuplicateService {
             body.id,
             body.content,
             body.update,
-            mutationIds[copy.nodes.length + index]
+            mutationIds[copy.nodes.length + index],
+            BODY_FORM
           )
         );
       return { createdNodes, createdFiles, createdDocuments };
@@ -739,7 +741,7 @@ export class NodeDuplicateService {
     const read = (parts: Uint8Array[]): RichTextContent | null => {
       if (parts.length === 0) return null;
       const content = richTextContentSchema.safeParse(
-        new YDoc(parts).getObject<unknown>()
+        new YDoc(parts, source.id).getObject<unknown>()
       );
       if (!content.success) {
         throw new MutationError(

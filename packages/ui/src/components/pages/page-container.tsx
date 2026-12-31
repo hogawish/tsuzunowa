@@ -2,15 +2,18 @@ import { useEffect, useState } from 'react';
 
 import { LocalPageNode } from '@colanode/client/types';
 import { NodeRole, hasNodeRole } from '@colanode/core';
+import { mergeText } from '@colanode/crdt';
 import { Document } from '@colanode/ui/components/documents/document';
 import { LockBadge } from '@colanode/ui/components/nodes/lock-badge';
 import { PageExport } from '@colanode/ui/components/pages/page-export';
 import { Input } from '@colanode/ui/components/ui/input';
 import { useContainer } from '@colanode/ui/contexts/container';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useDraft } from '@colanode/ui/hooks/use-draft';
 import { useIsMobile } from '@colanode/ui/hooks/use-is-mobile';
 import { usePageLock } from '@colanode/ui/hooks/use-page-lock';
 import { isNewOwnPage } from '@colanode/ui/lib/new-page';
+import { isOwnInput } from '@colanode/ui/lib/own-input';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface PageContainerProps {
@@ -28,30 +31,27 @@ const PageTitle = ({
   locked: boolean;
 }) => {
   const { collections } = useWorkspace();
-  const [draft, setDraft] = useState<string | null>(null);
   const [composing, setComposing] = useState(false);
   // Taken away in the middle of a composition, the text would be cut short.
   const readOnly = !canEdit || (locked && !composing);
 
-  const save = () => {
-    setDraft(null);
-    if (!canEdit || draft === null) return;
-    const name = draft.trim() || 'Untitled';
-    if (name === page.name || !collections.nodes.has(page.id)) return;
+  const draft = useDraft<string>((text, before) => {
+    const name = text.trim() || 'Untitled';
+    if (!canEdit || name === before || !collections.nodes.has(page.id)) return;
     collections.nodes.update(page.id, (node) => {
-      if (node.type === 'page') node.name = name;
+      if (node.type === 'page') node.name = mergeText(node.name, before, name);
     });
-  };
+  });
 
   // Typed before the lock was known of, so it is kept.
   useEffect(() => {
-    if (locked && readOnly && draft !== null) save();
+    if (locked && readOnly) draft.save();
   });
 
   return (
     <Input
       aria-label="Page title"
-      value={draft ?? page.name}
+      value={draft.text ?? page.name}
       readOnly={readOnly}
       className={cn(
         'page-title h-auto min-w-0 border-none px-1 py-1 font-heading text-2xl leading-normal font-bold shadow-none focus-visible:ring-0 md:text-4xl',
@@ -60,15 +60,17 @@ const PageTitle = ({
       )}
       onCompositionStart={() => setComposing(true)}
       onCompositionEnd={() => setComposing(false)}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={save}
+      onChange={(event) => {
+        if (isOwnInput(event)) draft.type(event.target.value, page.name);
+      }}
+      onBlur={draft.save}
       onKeyDown={(event) => {
         if (readOnly || event.nativeEvent.isComposing) return;
         if (event.key === 'Enter') {
           event.preventDefault();
           event.currentTarget.blur();
         } else if (event.key === 'Escape') {
-          setDraft(null);
+          draft.drop();
         }
       }}
     />

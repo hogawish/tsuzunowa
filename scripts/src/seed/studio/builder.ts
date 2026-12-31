@@ -1,4 +1,5 @@
 import {
+  BODY_FORM,
   Block,
   BlockLeaf,
   databaseModel,
@@ -245,6 +246,7 @@ export class StudioBuilder {
         updateId: generateId(IdType.Update),
         createdAt,
         data: encode(documentContentSchema, { type: 'rich_text', blocks }),
+        form: BODY_FORM,
       },
     } satisfies Mutation);
   }
