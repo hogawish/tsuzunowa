@@ -38,6 +38,7 @@ import {
   SelectNode,
   SelectNodeUpdate,
 } from '@colanode/server/data/schema';
+import { AskTogether } from '@colanode/server/lib/ask-together';
 import {
   canReadChatNode,
   chatPolicyAllowsNode,
@@ -49,7 +50,6 @@ import {
 import { config } from '@colanode/server/lib/config';
 import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
-import { AskTogether } from '@colanode/server/lib/ask-together';
 import { canSyncRoot, findSyncReaders } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
