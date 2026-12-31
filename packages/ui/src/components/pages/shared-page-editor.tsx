@@ -4,7 +4,14 @@ import { useBlocker } from '@tanstack/react-router';
 import { UndoRedo } from '@tiptap/extensions';
 import { EditorContent, useEditor, type JSONContent } from '@tiptap/react';
 import { isEqual } from 'lodash-es';
-import { useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type Ref,
+} from 'react';
 import { toast } from 'sonner';
 
 import { buildEditorContent, mapContentsToBlocks } from '@colanode/client/lib';
@@ -84,22 +91,41 @@ import {
 } from '@colanode/ui/editor/extensions';
 import { sharedPageReferenceNodes } from '@colanode/ui/editor/extensions/shared-page-reference';
 import { ActionMenu, ToolbarMenu } from '@colanode/ui/editor/menus';
+import {
+  NotSavedYetError,
+  referenceTypes,
+} from '@colanode/ui/lib/shared-page-save';
+
+export type SharedPageEditorHandle = {
+  /** Whether anything on screen is not on the server for sure. */
+  hasUnsaved: () => boolean;
+  /** Tries at once what waits to be tried again. */
+  saveNow: () => void;
+};
+
+const RETRY_DELAYS = [1000, 3000, 10_000, 30_000];
+// The first one mostly works. Nobody has to hear of what took a second.
+const FAILURES_UNTIL_TOLD = 2;
 
 interface SharedPageEditorProps {
+  ref?: Ref<SharedPageEditorHandle>;
   pageId: string;
   content: RichTextContent;
   /** Resolves to whether the page is locked now. */
   onSave: (content: RichTextContent) => Promise<boolean>;
+  /** Called when everything on screen is saved. */
+  onSaved?: () => void;
   /** Called once all that was typed before the lock is saved. */
   onLocked: () => void;
   onUnsupported: () => void;
 }
 
-const referenceTypes = new Set(['page', 'database', 'file']);
 export const SharedPageEditor = ({
+  ref,
   pageId,
   content,
   onSave,
+  onSaved,
   onLocked,
   onUnsupported,
 }: SharedPageEditorProps) => {
@@ -122,6 +148,12 @@ export const SharedPageEditor = ({
   );
   const [saved, setSaved] = useState<JSONContent | null>(null);
   const lastAttempt = useRef<JSONContent | null>(null);
+  const failures = useRef(0);
+  const [isWaiting, setIsWaiting] = useState(false);
+  const saveNow = useCallback(() => {
+    lastAttempt.current = null;
+    setPending((value) => value && { ...value });
+  }, []);
 
   const editor = useEditor({
     extensions: [
@@ -227,6 +259,39 @@ export const SharedPageEditor = ({
   });
 
   const dirty = pending !== null && (saving || !isEqual(pending, saved));
+  useImperativeHandle(
+    ref,
+    () => ({
+      // Read from the editor: the last letters may not have been rendered yet.
+      hasUnsaved: () =>
+        !!editor &&
+        !editor.isDestroyed &&
+        saved !== null &&
+        (saving || editor.view.composing || !isEqual(editor.getJSON(), saved)),
+      saveNow: () => {
+        if (isWaiting) saveNow();
+      },
+    }),
+    [editor, isWaiting, saveNow, saved, saving]
+  );
+  useEffect(() => {
+    if (!isWaiting) return;
+    const delay =
+      RETRY_DELAYS[Math.min(failures.current, RETRY_DELAYS.length) - 1];
+    const timer = window.setTimeout(saveNow, delay);
+    window.addEventListener('online', saveNow);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('online', saveNow);
+    };
+  }, [isWaiting, saveNow]);
+
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+  const isSaved = pending !== null && !dirty;
+  useEffect(() => {
+    if (isSaved) onSavedRef.current?.();
+  }, [isSaved]);
   useBlocker({
     enableBeforeUnload: dirty,
     shouldBlockFn: ({ current, next }) =>
@@ -246,7 +311,7 @@ export const SharedPageEditor = ({
     const timer = window.setTimeout(async () => {
       lastAttempt.current = pending;
       setSaving(true);
-      setError('');
+      setIsWaiting(false);
       try {
         const blocks = mapContentsToBlocks(
           pageId,
@@ -281,11 +346,21 @@ export const SharedPageEditor = ({
           Object.values(blocks).map(({ id, index }) => [id, index])
         );
         setSaved(pending);
+        failures.current = 0;
+        setError('');
         if (lockedNow) setLocked(true);
       } catch (cause) {
-        setError(
-          cause instanceof Error ? cause.message : 'Could not save the page.'
-        );
+        failures.current++;
+        const willRetry = cause instanceof NotSavedYetError;
+        setIsWaiting(willRetry);
+        if (!willRetry)
+          setError(
+            cause instanceof Error ? cause.message : 'Could not save the page.'
+          );
+        else if (failures.current >= FAILURES_UNTIL_TOLD)
+          setError(
+            'Your latest changes are not saved yet. Trying again automatically. Keep this page open.'
+          );
       } finally {
         setSaving(false);
       }
@@ -362,14 +437,7 @@ export const SharedPageEditor = ({
               {error}
             </p>
             {dirty && (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  lastAttempt.current = null;
-                  setPending((value) => value && { ...value });
-                }}
-              >
+              <Button size="sm" variant="ghost" onClick={saveNow}>
                 Retry save
               </Button>
             )}

@@ -1,24 +1,18 @@
 import { mergeAttributes, Node } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { ReactNodeViewRenderer } from '@tiptap/react';
-import { toast } from 'sonner';
 
-import { EditorContext, TempFile } from '@colanode/client/types';
+import { EditorContext } from '@colanode/client/types';
 import { FileNodeView } from '@colanode/ui/editor/views';
+import {
+  addFiles,
+  addFileToPage,
+  insertAt,
+  PageClosedError,
+} from '@colanode/ui/lib/add-files';
 
 interface FileNodeOptions {
   context: EditorContext;
-}
-
-declare module '@tiptap/core' {
-  interface Commands<ReturnType> {
-    file: {
-      /**
-       * Insert a file
-       */
-      addFile: (file: TempFile) => ReturnType;
-    };
-  }
 }
 
 export const FileNode = Node.create<FileNodeOptions>({
@@ -44,43 +38,6 @@ export const FileNode = Node.create<FileNodeOptions>({
       as: 'file',
     });
   },
-  addCommands() {
-    const options = this.options;
-    return {
-      addFile: (tempFile: TempFile) => {
-        return ({ editor, tr }) => {
-          (async () => {
-            const fileCreateResult = await window.colanode.executeMutation({
-              type: 'file.create',
-              tempFileId: tempFile.id,
-              userId: options.context.userId,
-              parentId: options.context.documentId,
-            });
-
-            if (!fileCreateResult.success) {
-              toast.error(fileCreateResult.error.message);
-              return;
-            }
-
-            const fileId = fileCreateResult.output.id;
-            const pos = tr.selection.$head.pos;
-            editor
-              .chain()
-              .focus()
-              .insertContentAt(pos, {
-                type: 'file',
-                attrs: {
-                  id: fileId,
-                },
-              })
-              .run();
-          })();
-
-          return true;
-        };
-      },
-    };
-  },
   addProseMirrorPlugins() {
     const editor = this.editor;
     const options = this.options;
@@ -88,6 +45,19 @@ export const FileNode = Node.create<FileNodeOptions>({
     if (!options.context) {
       return [];
     }
+
+    const add = (files: File[]) =>
+      void addFiles(files, async (file) => {
+        if (editor.isDestroyed) throw new PageClosedError();
+        const tempFile = await window.colanode.saveTempFile(file);
+        if (editor.isDestroyed) throw new PageClosedError();
+        await addFileToPage(
+          editor,
+          options.context,
+          tempFile,
+          insertAt(editor, editor.state.selection.$head.pos)
+        );
+      });
 
     return [
       new Plugin({
@@ -99,12 +69,7 @@ export const FileNode = Node.create<FileNodeOptions>({
               return false;
             }
 
-            (async () => {
-              for (const file of files) {
-                const tempFile = await window.colanode.saveTempFile(file);
-                editor.commands.addFile(tempFile);
-              }
-            })();
+            add(files);
 
             return true;
           },
@@ -119,12 +84,7 @@ export const FileNode = Node.create<FileNodeOptions>({
               return false;
             }
 
-            (async () => {
-              for (const file of files) {
-                const tempFile = await window.colanode.saveTempFile(file);
-                editor.commands.addFile(tempFile);
-              }
-            })();
+            add(files);
 
             return true;
           },
