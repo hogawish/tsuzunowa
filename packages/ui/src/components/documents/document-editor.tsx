@@ -532,6 +532,19 @@ export const DocumentEditor = ({
       ],
       editorProps: {
         handleDOMEvents: {
+          // Chosen in a menu of the browser. Its own undo would put the text
+          // back as it was before, without what others have written since.
+          beforeinput: (view, event) => {
+            const step = {
+              historyUndo: 'undo' as const,
+              historyRedo: 'redo' as const,
+            }[event.inputType];
+            // A cell or a title in the page has an undo of its own.
+            if (!step || event.target !== view.dom) return false;
+            event.preventDefault();
+            if (view.editable) undoRedo(step);
+            return true;
+          },
           compositionend: () => {
             const composingEditor = editorRef.current;
             // ProseMirror finishes its DOM reconciliation after the event.
