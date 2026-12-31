@@ -54,7 +54,11 @@ export class YDoc {
   /** Whether what is being written is a body, whose blocks hold texts. */
   private isBody = false;
 
-  constructor(state?: Uint8Array | string | Uint8Array[] | string[]) {
+  /** Give `bodyId` for a body: the id of the page or row whose body it is. */
+  constructor(
+    state?: Uint8Array | string | Uint8Array[] | string[] | null,
+    private readonly bodyId?: string
+  ) {
     this.doc = new Y.Doc();
     // Yjs tidies up the marks in a text after it received a change, and expects
     // that to be sent on. Here it is not, and this device would differ.
@@ -207,7 +211,7 @@ export class YDoc {
     const objectMap = this.doc.getMap('object');
     return (
       objectMap.get('type') === 'rich_text'
-        ? readBody(objectMap)
+        ? readBody(objectMap, this.bodyId)
         : objectMap.toJSON()
     ) as T;
   }

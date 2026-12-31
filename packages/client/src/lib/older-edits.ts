@@ -64,8 +64,8 @@ const renewEdits = async (
     .execute();
 
   const queued = new Map(edits.map((edit) => [edit.data.updateId, edit]));
-  const written = new YDoc(stored?.state);
-  const renewed = new YDoc(stored?.state);
+  const written = new YDoc(stored?.state, documentId);
+  const renewed = new YDoc(stored?.state, documentId);
   const results: { edit: Queued; update: Uint8Array | null }[] = [];
   let unusable: UpdateDocumentMutationData | undefined;
   for (const { id, data } of updates) {

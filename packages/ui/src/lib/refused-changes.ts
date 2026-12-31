@@ -218,7 +218,7 @@ const readBody = async (userId: string, documentId: string) => {
       documentId,
     }),
   ]);
-  const ydoc = new YDoc(state?.state);
+  const ydoc = new YDoc(state?.state, documentId);
   for (const update of updates) ydoc.applyUpdate(update.data);
   return ydoc;
 };

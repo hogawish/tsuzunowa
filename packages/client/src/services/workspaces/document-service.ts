@@ -181,7 +181,7 @@ export class DocumentService {
       .orderBy('id', 'asc')
       .execute();
 
-    const ydoc = new YDoc();
+    const ydoc = new YDoc(null, id);
     for (const update of documentUpdates) {
       ydoc.applyUpdate(update.data);
     }
@@ -350,7 +350,7 @@ export class DocumentService {
       .orderBy('id', 'asc')
       .execute();
 
-    const ydoc = new YDoc(documentState?.state);
+    const ydoc = new YDoc(documentState?.state, document.id);
     for (const update of documentUpdates) {
       ydoc.applyUpdate(update.data);
     }
@@ -583,7 +583,7 @@ export class DocumentService {
     const beforeContent = JSON.parse(document.content) as DocumentContent;
     let content: DocumentContent | null = null;
     if (documentState || index > 0) {
-      const ydoc = new YDoc(documentState?.state);
+      const ydoc = new YDoc(documentState?.state, data.documentId);
       for (const update of documentUpdates.slice(0, index)) {
         ydoc.applyUpdate(update.data);
       }
@@ -778,7 +778,7 @@ export class DocumentService {
       ...(data.mergedUpdates?.map((update) => update.id) ?? []),
     ]);
 
-    const ydoc = new YDoc(documentState?.state);
+    const ydoc = new YDoc(documentState?.state, data.documentId);
     ydoc.applyUpdate(data.data);
 
     const serverState = ydoc.getState();
