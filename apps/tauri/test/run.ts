@@ -30,8 +30,14 @@ const measure = async <T>(name: string, work: () => Promise<T>): Promise<T> => {
   return result;
 };
 
+// In which order the parts of an object were written says nothing.
+const inOrder = (_: string, value: unknown) =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort())
+    : value;
 const same = (name: string, actual: unknown, expected: unknown) => {
-  const [a, b] = [JSON.stringify(actual), JSON.stringify(expected)];
+  const a = JSON.stringify(actual, inOrder);
+  const b = JSON.stringify(expected, inOrder);
   if (a !== b) throw new Error(`${name}: ${a} is not ${b}`);
 };
 
