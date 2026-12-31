@@ -22,6 +22,7 @@ it('finishes earlier removals before it starts to receive changes', async () => 
       init: step('access'),
       finishRevocations: step('removals'),
     },
+    keptValues: { init: async () => {} },
     archives: { init: step('archives') },
     synchronizer: { init: step('sync') },
     radar: { init: step('radar') },

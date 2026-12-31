@@ -7,6 +7,9 @@ import { PageContainer } from '@colanode/ui/components/pages/page-container';
 import { ContainerContext } from '@colanode/ui/contexts/container';
 
 const state = vi.hoisted(() => ({ autoFocus: undefined as unknown }));
+vi.mock('@colanode/ui/hooks/use-kept-values', () => ({
+  useKeptValues: () => [],
+}));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ userId: 'me', workspaceId: 'workspace' }),
 }));

@@ -9,8 +9,14 @@ import { useTextBox } from '@colanode/ui/hooks/use-text-box';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
 import { focusUnasked } from '@colanode/ui/lib/own-input';
 import { saveWhileTyping } from '@colanode/ui/lib/typing-saves';
+import { cn } from '@colanode/ui/lib/utils';
 
-export const RecordName = () => {
+export const RecordName = ({
+  hugsText,
+}: {
+  /** Only as wide as the name, to have what follows right behind it. */
+  hugsText?: boolean;
+}) => {
   const workspace = useWorkspace();
   const record = useRecord();
 
@@ -49,7 +55,11 @@ export const RecordName = () => {
       {...box}
       readOnly={!record.canEdit}
       ref={inputRef}
-      className="h-auto font-heading border-b border-none pl-1 md:text-4xl text-2xl leading-normal font-bold shadow-none focus-visible:ring-0"
+      className={cn(
+        'h-auto font-heading border-b border-none pl-1 md:text-4xl text-2xl leading-normal font-bold shadow-none focus-visible:ring-0',
+        hugsText &&
+          'min-w-0 supports-[field-sizing:content]:w-auto field-sizing-content'
+      )}
       placeholder="Unnamed"
     />
   );

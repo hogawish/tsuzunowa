@@ -16,6 +16,8 @@ import {
 } from '@colanode/web/lib/types';
 const readTimeout = 30_000;
 const resumeNoticeDelay = 3_000;
+// With the time each waits for an answer, about two minutes.
+const timesAskedAgain = 4;
 
 type Status = 'connecting' | 'ready' | 'failed';
 
@@ -315,8 +317,8 @@ export class LocalDatabaseConnection {
   }
 
   /**
-   * Makes a change. Cut off because the page was stopped, it is asked for again
-   * under the same id, and made once.
+   * Makes a change. Cut off because the page was stopped, or left without an
+   * answer, it is asked for again under the same id, and made once.
    */
   public async change<T extends MutationInput>(
     asked: T
@@ -329,7 +331,8 @@ export class LocalDatabaseConnection {
         (api, repeated) =>
           api.executeMutation(input, { id, repeated, askedAt }),
         true,
-        true
+        true,
+        getRepeat(input) === 'never' ? 0 : timesAskedAgain
       );
     } catch (error) {
       // Its caller knows how to say what the server refused, and this as well.
@@ -354,9 +357,12 @@ export class LocalDatabaseConnection {
   public async call<T>(
     execute: (api: ColanodeWorkerApi, repeated: boolean) => Promise<T>,
     write = false,
-    canRepeat = !write
+    canRepeat = !write,
+    /** How often to ask again when there was no answer. */
+    repeats = 0
   ): Promise<T> {
     let repeated = false;
+    let left = repeats;
     for (;;) {
       await this.connect();
       const session = this.session;
@@ -372,7 +378,13 @@ export class LocalDatabaseConnection {
         );
       } catch (error) {
         // A write may have been made, so not every one can be repeated.
-        if (!canRepeat || !session.suspended) throw error;
+        if (!canRepeat) throw error;
+        if (!session.suspended) {
+          const isUnanswered =
+            error instanceof Error && error.message === unknownChange;
+          if (!isUnanswered || left === 0) throw error;
+          left--;
+        }
         repeated = true;
       }
     }

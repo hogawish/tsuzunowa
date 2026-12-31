@@ -11,6 +11,9 @@ const stored = vi.hoisted(() => ({
   count: { type: 'number', value: 5 } as NumberFieldValue | null,
   writes: 0,
 }));
+vi.mock('@colanode/ui/hooks/use-kept-values', () => ({
+  useKeptValues: () => [],
+}));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({
     collections: {

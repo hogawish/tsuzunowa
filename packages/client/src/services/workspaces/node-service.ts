@@ -17,6 +17,10 @@ import {
 } from '@colanode/client/lib/deleted-nodes';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import {
+  takeKeptValues,
+  withKeptValues,
+} from '@colanode/client/lib/kept-values';
+import {
   mapDownload,
   mapNode,
   mapNodeReference,
@@ -2554,12 +2558,15 @@ export class NodeService {
 
     // What was written here and not sent yet goes away with the node, and
     // the server would only refuse it.
+    // The same goes for values that the person was still to choose.
+    const values = await takeKeptValues(trx, tombstone.id);
     const isKept =
-      !!deletedNode && (await dropQueuedChanges(trx, tombstone.id));
+      !!deletedNode &&
+      ((await dropQueuedChanges(trx, tombstone.id)) || values.length > 0);
     if (isKept) {
       await keepUndoneChange(trx, {
         type: 'node.gone',
-        node: mapNode(deletedNode),
+        node: withKeptValues(mapNode(deletedNode), values),
         content: await readDocumentContent(trx, tombstone.id),
       });
     }
@@ -2581,6 +2588,10 @@ export class NodeService {
     isKept,
   }: ServerNodeDeletion): Promise<void> {
     if (isKept) {
+      eventBus.publish({
+        type: 'kept.values.changed',
+        userId: this.workspace.userId,
+      });
       eventBus.publish({
         type: 'undone.changes.added',
         userId: this.workspace.userId,
