@@ -193,13 +193,15 @@ const performUndoRedo = (
     return;
   }
 
+  // The document has taken the step back already. What is saved later builds on
+  // it, so this is saved whether or not it can be drawn.
+  saveBody(userId, nodeId, update);
+
   const editorContent = buildEditorContent(nodeId, afterContent);
   // Replacing the content would leave the caret somewhere else in the text.
   const selection = getRelativeSelection(editor);
   showBody(editor, editorContent);
   if (selection) restoreRelativeSelection(editor, selection);
-
-  saveBody(userId, nodeId, update);
 };
 
 export const DocumentEditor = ({

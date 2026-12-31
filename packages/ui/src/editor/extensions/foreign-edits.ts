@@ -29,6 +29,16 @@ const REPEATS_MS = 10_000;
 const MOVES = /^(Arrow|Home|End|Page)/;
 /** Pressed alone, these do nothing yet. */
 const MODIFIERS = ['Shift', 'Control', 'Alt', 'Meta'];
+/** These write nothing, with or without others. */
+const WRITES_NOTHING =
+  /^(Arrow|Home|End|Page|Escape|F\d+$|Shift|Control|Alt|Meta|OS$|Fn|Hyper|Super|Symbol|.+Lock$|ContextMenu|Insert$|PrintScreen|Pause|Audio|Media|Browser|Launch|Brightness|Zenkaku|Hankaku|Eisu|KanjiMode|Alphanumeric|Hiragana|Katakana|Romaji|NonConvert)/;
+/**
+ * Whether a key may write, which not every keyboard and tool announces. In
+ * doubt it does. A letter with Ctrl is a command: what those write is announced.
+ */
+const mayWrite = ({ key, ctrlKey, metaKey, altKey }: KeyboardEvent) =>
+  !WRITES_NOTHING.test(key) &&
+  !([...key].length === 1 && (ctrlKey || metaKey) && !altKey);
 /** What is written for the browser, which would write it into changed text. */
 const WRITES =
   /^(insertText|insertReplacementText|insertParagraph|insertLineBreak|delete(?!By|Composition))/;
@@ -68,13 +78,18 @@ interface Span {
   to: number;
 }
 
-/** The changed part of the document as it was before. */
-const changedRange = (tr: Transaction): Span | null => {
-  const from = tr.before.content.findDiffStart(tr.doc.content);
-  if (from === null) return null;
-  const end = tr.before.content.findDiffEnd(tr.doc.content);
-  return { from, to: Math.max(from, end?.a ?? from) };
+/** The changed part of a document as it was before, and its end after that. */
+const changeOf = (before: Node, after: Node) => {
+  const from = before.content.findDiffStart(after.content);
+  const end = before.content.findDiffEnd(after.content);
+  if (from === null || !end) return null;
+  // Where the same text is there twice, both ends can be before the start.
+  const more = Math.max(0, from - Math.min(end.a, end.b));
+  return { from, to: end.a + more, end: end.b + more };
 };
+
+const changedRange = (tr: Transaction): Span | null =>
+  changeOf(tr.before, tr.doc);
 
 /**
  * From the start of the block before the selection to the end of the one
@@ -212,7 +227,7 @@ export const ForeignEditsExtension = Extension.create<
     let pressed = false;
     // The change being read from the screen, if any.
     let reading: { expected: boolean; pressed: boolean } | null = null;
-    let refusals: { block: number; at: number }[] = [];
+    let refusals: { block: number | null; at: number }[] = [];
     // A tool changes the text back each time it is drawn again.
     let insisting = false;
     // With such a tool: the selection as it was last put on the screen, and the
@@ -241,13 +256,16 @@ export const ForeignEditsExtension = Extension.create<
     const press = () => {
       lastInput = performance.now();
       pressed = true;
-      return false;
     };
     const confirm = () => {
       // Not every keyboard and tool announces it.
       if (!isRecent() || !announced || announced.defaultPrevented) press();
       announced = null;
       return false;
+    };
+    /** The editor dealt with it, so the browser writes nothing. */
+    const afterEvent = (event: Event) => {
+      if (event.defaultPrevented) expected = pressed = false;
     };
 
     // Only changes on the screen are read with this. Pasted content is not.
@@ -259,7 +277,11 @@ export const ForeignEditsExtension = Extension.create<
           expected = pressed = false;
           // The change is dispatched before this runs.
           queueMicrotask(() => {
-            if (reading === read) reading = null;
+            if (reading !== read) return;
+            reading = null;
+            // Nothing to save, and yet the editor draws it again: a tool that
+            // only wraps words would never end. Typing can do that now and then.
+            if (!editor.view.composing && !isRecent()) countRefusal(null);
           });
           return parser.parse(dom, parseOptions);
         },
@@ -276,20 +298,37 @@ export const ForeignEditsExtension = Extension.create<
         !!span && from >= span.from && to <= span.to;
       if (isRecent())
         return read.expected || (read.pressed && lies(aroundSelection(view)));
-      // Some tools correct a word without a sign of input.
-      return !view.composing && lies(caretLine(view));
+      // Some tools correct a word without a sign of input. One that was refused
+      // there before is not such a tool.
+      const block = blockAt(view, from);
+      return (
+        !view.composing &&
+        lies(caretLine(view)) &&
+        !recentRefusals().some((refusal) => refusal.block === block)
+      );
     };
 
-    const countRefusal = (view: EditorView, from: number) => {
+    const blockAt = (view: EditorView, pos: number) =>
+      view.state.doc.resolve(pos).index(0);
+
+    const recentRefusals = () =>
+      refusals.filter(({ at }) => performance.now() - at < REPEATS_MS);
+
+    /** Null for a change that was none to the document. */
+    const countRefusal = (from: number | null) => {
       const at = performance.now();
-      const block = view.state.doc.resolve(from).index(0);
-      refusals = refusals.filter((refusal) => at - refusal.at < REPEATS_MS);
-      refusals.push({ block, at });
+      const block = from === null ? null : blockAt(editor.view, from);
+      refusals = [...recentRefusals(), { block, at }];
       insisting ||=
         // Drawn again, the text being composed would be cut short.
-        (composed && from >= composed.from - 1 && from <= composed.to + 1) ||
+        (from !== null &&
+          composed !== null &&
+          from >= composed.from - 1 &&
+          from <= composed.to + 1) ||
         refusals.length >= REPEATS_IN_PAGE ||
-        refusals.filter((refusal) => refusal.block === block).length >= REPEATS;
+        (block !== null &&
+          refusals.filter((refusal) => refusal.block === block).length >=
+            REPEATS);
       if (insisting) refusals = [];
     };
 
@@ -314,7 +353,7 @@ export const ForeignEditsExtension = Extension.create<
       queueMicrotask(() => {
         allowEditing(view);
         if (view.isDestroyed) return;
-        if (changed) setLinesApart(view, view.state);
+        if (changed) setLinesApart(view);
         if (moved) showSelection(view);
         remember(view);
       });
@@ -362,19 +401,46 @@ export const ForeignEditsExtension = Extension.create<
       );
     };
 
-    const setLinesApart = (
-      view: EditorView,
-      state: Pick<EditorState, 'selection'>
-    ) => {
-      for (const $end of changedLines(state))
+    const setLinesApart = (view: EditorView) => {
+      for (const $end of changedLines(view.state))
         setApart(view, $end.start(), $end.parent);
+    };
+
+    /**
+     * The editor is about to draw a document, and then to put its selection on
+     * the screen. In a line that is in pieces it would fail halfway: nothing
+     * more would be read from the screen. So it finds its own text in all the
+     * lines it needs, which are those that change and those the selection is in.
+     */
+    const prepareLines = (
+      view: EditorView,
+      before: Node,
+      { doc, selection }: EditorState
+    ) => {
+      const change = before === doc ? null : changeOf(before, doc);
+      const setLinesIn = (from: number, to: number) =>
+        before.nodesBetween(
+          Math.max(0, from),
+          Math.min(before.content.size, to),
+          (node, pos) => {
+            if (node.isTextblock) setApart(view, pos + 1, node);
+          }
+        );
+      if (change) setLinesIn(change.from - 1, change.to + 1);
+      // The caret is in the text being composed, which is left alone.
+      if (composed) return;
+      for (const { pos } of [selection.$anchor, selection.$head]) {
+        const place =
+          change && pos >= change.end ? pos - change.end + change.to : pos;
+        setLinesIn(place - 1, place + 1);
+      }
     };
 
     /** Draws them as they are in the document. */
     const drawLines = (view: EditorView) => {
       const lines = changedLines(view.state);
       if (!lines.length) return;
-      setLinesApart(view, view.state);
+      setLinesApart(view);
       // Something new in a line has the editor go through all of it.
       const mark = (ends: number[]) =>
         view.dispatch(view.state.tr.setMeta(pluginKey, ends));
@@ -608,6 +674,9 @@ export const ForeignEditsExtension = Extension.create<
             listen<KeyboardEvent>(view.dom, 'keydown', (event) =>
               keyDown(view, event)
             ),
+            // The editor deals with them first.
+            listen(view.dom, 'keydown', afterEvent, false),
+            listen(view.dom, 'beforeinput', afterEvent, false),
             // The editor ends the composition first.
             listen<CompositionEvent>(
               view.dom,
@@ -633,7 +702,6 @@ export const ForeignEditsExtension = Extension.create<
           return {
             // A line that is entered is drawn again.
             update: (_, before) => {
-              drawn = view.state.doc;
               if (!insisting || composed || view.composing) return;
               remember(view);
               if (
@@ -652,9 +720,9 @@ export const ForeignEditsExtension = Extension.create<
         props: {
           domParser: screenParser,
           decorations: (state) => {
-            // The editor is about to draw, and to put its caret on the screen.
-            if (insisting && !composed && state.doc === drawn)
-              setLinesApart(editor.view, state);
+            // Asked for right before the editor draws.
+            if (insisting && drawn) prepareLines(editor.view, drawn, state);
+            drawn = state.doc;
             const ends = pluginKey.getState(state);
             if (!ends?.length) return null;
             return DecorationSet.create(
@@ -691,7 +759,10 @@ export const ForeignEditsExtension = Extension.create<
             compositionupdate: announce,
             compositionend: announce,
             input: confirm,
-            keydown: press,
+            keydown: (_, event) => {
+              if (mayWrite(event)) press();
+              return false;
+            },
           },
         },
         filterTransaction: (tr) => {
@@ -702,7 +773,7 @@ export const ForeignEditsExtension = Extension.create<
           const range = changedRange(tr);
           if (!range) return true;
           if (read && !isInput(view, range, read)) {
-            countRefusal(view, range.from);
+            countRefusal(range.from);
             return false;
           }
           if (composed) {
@@ -711,11 +782,6 @@ export const ForeignEditsExtension = Extension.create<
             const to = tr.mapping.map(composed.to, read ? 1 : -1);
             composed = { from, to: Math.max(from, to) };
           }
-          if (insisting && !composed) setLinesApart(view, view.state);
-          if (insisting)
-            tr.before.nodesBetween(range.from, range.to, (node, pos) => {
-              if (node.isTextblock) setApart(view, pos + 1, node);
-            });
           return true;
         },
       }),

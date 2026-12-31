@@ -5,6 +5,7 @@ import {
   render,
   waitFor,
 } from '@testing-library/react';
+import { TextSelection } from '@tiptap/pm/state';
 import type { Editor } from '@tiptap/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -58,7 +59,7 @@ const content: RichTextContent = {
 };
 
 const open = async (kind: 'page' | 'shared page' = 'page') => {
-  const saves = vi.fn(async () => ({ success: true }));
+  const saves = vi.fn(async (_: { update?: string }) => ({ success: true }));
   vi.stubGlobal('colanode', { executeMutation: saves });
   const doc = new YDoc();
   doc.update(richTextContentSchema, content);
@@ -137,6 +138,16 @@ const open = async (kind: 'page' | 'shared page' = 'page') => {
         .getJSON()
         .content!.map((block) => block.content?.[0]?.text ?? '')
         .slice(0, 4),
+    /** What others see, and this person after loading the page again. */
+    saved: () => {
+      const server = new YDoc(encodeState(doc.getState()));
+      for (const [{ update }] of saves.mock.calls)
+        if (update) server.applyUpdate(update);
+      return Object.values(server.getObject<RichTextContent>().blocks)
+        .sort((a, b) => (a.index < b.index ? -1 : 1))
+        .map((block) => block.content?.map(({ text }) => text).join('') ?? '')
+        .filter((text) => text !== '');
+    },
     shown: () =>
       [...dom.querySelectorAll('p')].slice(0, 4).map((p) => p.textContent),
   };
@@ -440,5 +451,303 @@ it.each([
     text(3).data = 'Replaced';
     await settle();
     expect(lines()).toEqual(typed);
+  }
+);
+
+const afterSaving = () =>
+  act(() => new Promise((done) => setTimeout(done, 700)));
+
+const KEYS: [string, KeyboardEventInit?][] = [
+  ['End'],
+  ['Home'],
+  ['ArrowLeft'],
+  ['PageDown'],
+  ['Escape'],
+  ['F2'],
+  ['Zenkaku'],
+  ['Shift'],
+  ['Control'],
+  ['CapsLock'],
+  ['c', { ctrlKey: true }],
+  ['a', { metaKey: true }],
+];
+it.each(KEYS)(
+  'takes over nothing beside the caret after %s, which writes nothing',
+  async (key, init) => {
+    const { dom, text, caret, lines, shown, settle } = await open();
+    await caret(1);
+    dom.dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true, ...init })
+    );
+    text(0).data = 'Replaced';
+    await settle();
+    text(2).data = 'Replaced';
+    await settle();
+    expect(lines()).toEqual(LINES);
+    expect(shown()).toEqual(LINES);
+  }
+);
+
+it('takes over nothing after a key or an input that the editor dealt with', async () => {
+  const { editor, dom, text, caret, lines, settle } = await open();
+  await caret(1);
+  const enter = new KeyboardEvent('keydown', {
+    key: 'Enter',
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => void dom.dispatchEvent(enter));
+  expect(enter.defaultPrevented).toBe(true);
+  expect(editor.state.doc.child(2).textContent).toBe('');
+  text(0).data = 'Replaced';
+  await settle();
+  expect(lines()[0]).toBe(LINES[0]);
+  const undo = new InputEvent('beforeinput', {
+    inputType: 'historyUndo',
+    bubbles: true,
+    cancelable: true,
+  });
+  await act(async () => void dom.dispatchEvent(undo));
+  expect(undo.defaultPrevented).toBe(true);
+  text(0).data = 'Replaced';
+  await settle();
+  expect(lines()[0]).toBe(LINES[0]);
+});
+
+it.each([
+  ['a letter', { key: 'a' }],
+  ['a letter with AltGr', { key: '@', ctrlKey: true, altKey: true }],
+  ['Backspace', { key: 'Backspace' }],
+  ['Delete', { key: 'Delete' }],
+  ['a key of an input method', { key: 'Process', keyCode: 229 }],
+  ['a key without a name', { key: '' }],
+])('still takes over what %s writes without announcing it', async (_, init) => {
+  const { dom, text, caret, lines, settle } = await open();
+  await caret(1);
+  dom.dispatchEvent(new KeyboardEvent('keydown', init));
+  text(0).data = 'First line, joined';
+  await settle();
+  expect(lines()[0]).toBe('First line, joined');
+});
+
+it('refuses in the line with the caret what it refused there before', async () => {
+  const { text, caret, lines, shown, settle } = await open();
+  text(1).data = 'Second LINE';
+  await settle();
+  await caret(1);
+  text(1).data = 'Second LINE';
+  await settle();
+  expect(lines()).toEqual(LINES);
+  expect(shown()).toEqual(LINES);
+});
+
+it('ends a tool that only wraps a word, over and over', async () => {
+  const { dom, caret, lines, saved, settle } = await open();
+  let rounds = 0;
+  const wrap = () => {
+    const walker = document.createTreeWalker(dom, NodeFilter.SHOW_TEXT);
+    while (rounds < 500 && walker.nextNode()) {
+      const text = walker.currentNode as Text;
+      if (!text.data.includes('Third') || text.parentElement!.closest('mark'))
+        continue;
+      rounds++;
+      const mark = document.createElement('mark');
+      text.splitText('Third'.length);
+      text.before(mark);
+      mark.append(text);
+    }
+  };
+  new MutationObserver(wrap).observe(dom, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+  wrap();
+  await settle();
+  expect(rounds).toBeLessThan(50);
+  await caret(2);
+  dom.dispatchEvent(
+    new InputEvent('beforeinput', {
+      inputType: 'insertText',
+      data: '!',
+      bubbles: true,
+      cancelable: true,
+    })
+  );
+  await afterSaving();
+  const typed = [...LINES.slice(0, 2), 'Third line!', LINES[3]];
+  expect(lines()).toEqual(typed);
+  expect(saved()).toEqual(typed);
+  expect(rounds).toBeLessThan(100);
+});
+
+/** With tools that keep the second and the last line in pieces. */
+const openInPieces = async () => {
+  const page = await open();
+  const { editor, dom, caret, settle } = page;
+  insist(dom, 'Fourth', 'Replaced');
+  insist(dom, 'Second', 'Changed');
+  await settle();
+  return {
+    ...page,
+    type: async (line: number, data: string) => {
+      await caret(line);
+      await act(async () => {
+        dom.dispatchEvent(
+          new InputEvent('beforeinput', {
+            inputType: 'insertText',
+            data,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      });
+    },
+    step: (name: 'undo' | 'redo', way: string) =>
+      act(async () => {
+        if (way === 'key')
+          fireEvent.keyDown(dom, {
+            key: name === 'undo' ? 'z' : 'y',
+            ctrlKey: true,
+          });
+        else
+          dom.dispatchEvent(
+            new InputEvent('beforeinput', {
+              inputType: name === 'undo' ? 'historyUndo' : 'historyRedo',
+              bubbles: true,
+              cancelable: true,
+            })
+          );
+      }),
+    edit: (change: (editor: Editor) => void) => act(async () => change(editor)),
+  };
+};
+
+it.each(['key', 'menu'])(
+  'saves an undo and a redo (%s) and what follows while other lines are in pieces',
+  async (way) => {
+    const { type, step, lines, saved } = await openInPieces();
+    await type(0, ' one');
+    await afterSaving();
+    await step('undo', way);
+    expect(lines()).toEqual(LINES);
+    await afterSaving();
+    expect(saved()).toEqual(LINES);
+    await type(1, ' last');
+    await afterSaving();
+    const typed = [LINES[0], 'Second line last', ...LINES.slice(2)];
+    expect(lines()).toEqual(typed);
+    expect(saved()).toEqual(typed);
+    await step('undo', way);
+    await afterSaving();
+    expect(saved()).toEqual(LINES);
+    await step('redo', way);
+    await afterSaving();
+    await type(3, '!');
+    await afterSaving();
+    const after = [...typed.slice(0, 3), 'Fourth line!'];
+    expect(lines()).toEqual(after);
+    expect(saved()).toEqual(after);
+  }
+);
+
+it('saves an undo that could not be drawn', async () => {
+  const { editor, type, step, saved } = await openInPieces();
+  await type(0, ' one');
+  await afterSaving();
+  vi.spyOn(editor.view, 'updateState').mockImplementationOnce(() => {
+    throw new Error('Not drawn');
+  });
+  const noted = vi.fn((event: Event) => event.preventDefault());
+  window.addEventListener('error', noted, { once: true });
+  await step('undo', 'key');
+  expect(noted).toHaveBeenCalled();
+  await afterSaving();
+  expect(saved()).toEqual(LINES);
+});
+
+const endOf = ({ state }: Editor, line: number) => {
+  let end = 0;
+  state.doc.forEach((node, offset, index) => {
+    if (index === line) end = offset + node.nodeSize - 1;
+  });
+  return end;
+};
+const paste = ({ view }: Editor, html: string) =>
+  view.pasteHTML(html, new Event('paste') as ClipboardEvent);
+const others: [string, (editor: Editor) => void, string[]][] = [
+  [
+    'a paste over all of it',
+    (editor) => {
+      editor.commands.selectAll();
+      paste(editor, '<p>New</p><p>Second line</p><p>Fourth line</p>');
+    },
+    ['New', 'Second line', 'Fourth line'],
+  ],
+  [
+    'a paste of lines',
+    (editor) => {
+      editor.commands.setTextSelection(endOf(editor, 0));
+      paste(editor, '<p>, more</p><p>New</p>');
+    },
+    ['First line, more', 'New', ...LINES.slice(1)],
+  ],
+  [
+    'a dragged line',
+    ({ view }) => {
+      const { tr, doc } = view.state;
+      const [first, second] = [doc.child(0), doc.child(1)];
+      tr.delete(first.nodeSize, first.nodeSize + second.nodeSize);
+      tr.insert(tr.doc.content.size, second);
+      const end = tr.doc.content.size - 1;
+      view.dispatch(
+        tr.setSelection(TextSelection.create(tr.doc, end - 3, end))
+      );
+    },
+    [LINES[0]!, LINES[2]!, LINES[3]!, LINES[1]!],
+  ],
+  [
+    'joined lines',
+    (editor) => {
+      editor.commands.setTextSelection(endOf(editor, 1) + 2);
+      editor.commands.joinBackward();
+    },
+    [LINES[0]!, 'Second lineThird line', LINES[3]!],
+  ],
+  [
+    'a split line',
+    (editor) => {
+      editor.commands.setTextSelection(endOf(editor, 1) - 4);
+      editor.commands.splitBlock();
+    },
+    [LINES[0]!, 'Second ', 'line', ...LINES.slice(2)],
+  ],
+  [
+    'an edit that puts the caret into another line',
+    ({ view }) => {
+      const tr = view.state.tr.insertText('New ', 1);
+      view.dispatch(tr.setSelection(TextSelection.atEnd(tr.doc)));
+    },
+    ['New First line', ...LINES.slice(1)],
+  ],
+];
+it.each(others)(
+  'saves %s and what follows while lines are in pieces',
+  async (_, change, after) => {
+    const { editor, type, edit, saved, settle } = await openInPieces();
+    const texts = () => {
+      const all: string[] = [];
+      editor.state.doc.forEach((node) => void all.push(node.textContent));
+      return all.filter((text) => text !== '');
+    };
+    await type(3, '');
+    await edit(change);
+    await settle();
+    expect(texts()).toEqual(after);
+    await type(0, '!');
+    await afterSaving();
+    const typed = [`${after[0]}!`, ...after.slice(1)];
+    expect(texts()).toEqual(typed);
+    expect(saved()).toEqual(typed);
   }
 );
