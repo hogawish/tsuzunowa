@@ -9,6 +9,7 @@ import {
 import { cachedNodeOutsideChat } from '@colanode/client/lib/chat-policy';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMetadata } from '@colanode/client/lib/mappers';
+import { renewOlderEdits } from '@colanode/client/lib/older-edits';
 import type {
   BodySearchPage,
   BodySearchQueryInput,
@@ -258,6 +259,8 @@ export class WorkspaceService {
     await this.migrate();
     await this.applyRole();
     await this.pruneNodeStates();
+    // Before anything newer arrives, which they were not made in.
+    await renewOlderEdits(this);
     // Account sign-in and workspace settings still use the existing client.
     // Workspace content arrives only through the page and list requests.
     if (this.readOnDemand) {

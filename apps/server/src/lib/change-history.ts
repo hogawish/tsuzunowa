@@ -323,7 +323,8 @@ const readBodyAt = async (
           BigInt(update.revision) <= BigInt(revision) ||
           update.created_at <= cutoff
       )
-      .map(({ data }) => data)
+      .map(({ data }) => data),
+    documentId
   );
   return doc.getObject<DocumentContent>();
 };
@@ -458,7 +459,10 @@ const tryRestore = async (
     .select('data')
     .where('document_id', '=', nodeId)
     .execute();
-  const doc = new YDoc(updates.map(({ data }) => data));
+  const doc = new YDoc(
+    updates.map(({ data }) => data),
+    nodeId
+  );
   const current = doc.getObject<DocumentContent>();
   const update = doc.update(schema, {
     ...current,

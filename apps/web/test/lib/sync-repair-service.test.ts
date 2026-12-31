@@ -20,10 +20,12 @@ import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer'
 import { UserService } from '@colanode/client/services/workspaces/user-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
+  BODY_FORM,
   formatNodeCheck,
   generateId,
   IdType,
   pageAttributesSchema,
+  richTextContentSchema,
   type NodeCatchUpInput,
   type NodeCheckInput,
   type NodeCheckOutput,
@@ -832,6 +834,89 @@ it('writes nothing of a space that was taken away', async () => {
   await f.service.invalidate(rootId);
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(await f.readNames()).toEqual({});
+});
+
+it('leaves the text of a page that it brings up to date as it is', async () => {
+  const page = buildPage(1);
+  f.pages.push(page);
+  await f.nodes.syncServerNodeUpdate(page.updates[0]!);
+  page.change(4, 'Second');
+  const body = new YDoc();
+  const write = (text: string) =>
+    body.update(richTextContentSchema, {
+      type: 'rich_text',
+      blocks: {
+        a: {
+          id: 'a',
+          type: 'paragraph',
+          parentId: page.id,
+          index: 'a0',
+          content: [{ type: 'text', text }],
+        },
+      },
+    })!;
+  write('hello');
+  const state = body.getState();
+  const unsent = write('hello, not sent yet');
+  await f.database
+    .insertInto('documents')
+    .values({
+      id: page.id,
+      content: JSON.stringify(body.getObject()),
+      local_revision: '1',
+      server_revision: '3',
+      created_at: createdAt,
+      created_by: 'member',
+    })
+    .execute();
+  await f.database
+    .insertInto('document_states')
+    .values({ id: page.id, state, revision: '3' })
+    .execute();
+  const id = generateId(IdType.Update);
+  await f.database
+    .insertInto('document_updates')
+    .values({ id, document_id: page.id, data: unsent, created_at: createdAt })
+    .execute();
+  await f.database
+    .insertInto('mutations')
+    .values({
+      id: generateId(IdType.Mutation),
+      type: 'document.update',
+      data: JSON.stringify({
+        documentId: page.id,
+        updateId: id,
+        data: encodeState(unsent),
+        createdAt,
+        form: BODY_FORM,
+      }),
+      created_at: createdAt,
+      retries: 0,
+    })
+    .execute();
+  const readBodies = () =>
+    Promise.all(
+      (
+        [
+          'documents',
+          'document_states',
+          'document_updates',
+          'mutations',
+        ] as const
+      ).map((table) => f.database.selectFrom(table).selectAll().execute())
+    );
+  const before = await readBodies();
+  // The cursor is the one from before bodies had another name.
+  await f.setCursor(`${rootId}.document.updates`, '3');
+  await f.setCursor(`${rootId}.node.updates`, '9');
+
+  await f.service.prepareRoot(rootId);
+  f.service.checkLater(rootId, undefined);
+  await isChecked();
+
+  expect(await f.readNames()).toEqual({ [page.id]: 'Second' });
+  expect(await readBodies()).toEqual(before);
+  expect((await f.readCursors())['document.updates']).toBe('3');
 });
 
 it('reads the small streams again once, and leaves the others', async () => {

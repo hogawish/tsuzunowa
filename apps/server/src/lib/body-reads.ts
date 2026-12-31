@@ -325,7 +325,10 @@ export const readBodySnapshot = (
         return 'unavailable';
 
       try {
-        const doc = new YDoc(rows.map((row) => row.data));
+        const doc = new YDoc(
+          rows.map((row) => row.data),
+          id
+        );
         const content = richTextContentSchema.safeParse(
           doc.getObject<unknown>()
         );

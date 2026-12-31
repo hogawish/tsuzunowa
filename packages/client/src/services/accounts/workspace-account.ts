@@ -17,6 +17,7 @@ export type WorkspaceAccount = Pick<
     | 'httpBaseUrl'
     | 'isAvailable'
     | 'server'
+    | 'takesBodies'
   >;
   readonly socket: Pick<
     AccountSocket,

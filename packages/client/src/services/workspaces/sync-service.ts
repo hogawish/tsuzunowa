@@ -609,7 +609,7 @@ export class SyncService {
     return new Synchronizer<SyncDocumentUpdatesInput>(
       this.workspace,
       {
-        type: 'document.updates',
+        type: 'document.updates.text',
         rootId,
         ...(this.workspace.archives?.leavesOutContents && {
           archives: true,
@@ -764,7 +764,11 @@ export class SyncService {
       void this.workspace.nodes.prepareNodeStates([documentId]);
       lease.stream = new Synchronizer<SyncOpenDocumentUpdatesInput>(
         this.workspace,
-        { type: 'document.scoped.updates', rootId: node.root_id, documentId },
+        {
+          type: 'document.scoped.updates.text',
+          rootId: node.root_id,
+          documentId,
+        },
         '',
         this.syncHandlers.documentUpdates
       );

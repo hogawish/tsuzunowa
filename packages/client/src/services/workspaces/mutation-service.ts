@@ -52,12 +52,17 @@ export class MutationService {
   }
 
   public async schedulePending(): Promise<void> {
+    if (await this.hasPending()) await this.scheduleSync();
+  }
+
+  private async hasPending(): Promise<boolean> {
     const pending = await this.workspace.database
       .selectFrom('mutations')
       .select('id')
+      .where('retries', '<', REFUSALS_LIMIT)
       .limit(1)
       .executeTakeFirst();
-    if (pending) await this.scheduleSync();
+    return !!pending;
   }
 
   public async sync(): Promise<boolean> {
@@ -82,17 +87,23 @@ export class MutationService {
       return 'retry';
     }
 
+    // A server from before this app could not read a body that it changed.
+    const { takesBodies } = this.workspace.account.server;
     const pendingMutations = await this.workspace.database
       .selectFrom('mutations')
       .selectAll()
       // Without this the refused ones would be sent for as long as the server
       // answers, and never be taken back.
       .where('retries', '<', REFUSALS_LIMIT)
+      .$if(!takesBodies, (query) =>
+        query.where('type', '!=', 'document.update')
+      )
       .orderBy('id', 'asc')
       .limit(READ_SIZE)
       .execute();
 
     if (pendingMutations.length === 0) {
+      if (!takesBodies && (await this.hasPending())) return 'retry';
       return 'complete';
     }
 

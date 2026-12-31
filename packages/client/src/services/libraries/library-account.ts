@@ -41,6 +41,7 @@ export const createLibraryAccount = (
       domain,
       httpBaseUrl: `https://${domain}`,
       isAvailable: false,
+      takesBodies: true,
       confirmNodeStatesAtStartup: () => Promise.resolve(false),
       server: {
         domain,
