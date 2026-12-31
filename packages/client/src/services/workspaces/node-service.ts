@@ -26,6 +26,13 @@ import {
   applyMentionUpdates,
   checkMentionChanges,
 } from '@colanode/client/lib/mentions';
+import { mergeEdit } from '@colanode/client/lib/merge-edit';
+import {
+  findNodeEdit,
+  listNodeEdits,
+  type NodeEdit,
+  queueNodeEdit,
+} from '@colanode/client/lib/node-edits';
 import { readRetryAfter } from '@colanode/client/lib/retry-after';
 import { RequestPace, SyncWaitError } from '@colanode/client/lib/sync-wait';
 import {
@@ -114,6 +121,13 @@ export type UpdateNodeResult =
   | 'failed'
   | 'invalid_attributes';
 
+/**
+ * - `none`: nothing waits for the node.
+ * - `settled`: what waited is ready to be sent, or was taken back.
+ * - `waiting`: the state of the node could not be asked for.
+ */
+type NodeEditResult = 'none' | 'settled' | 'waiting';
+
 const debug = createDebugger('desktop:service:node');
 
 /**
@@ -174,12 +188,7 @@ export class NodeService {
    * caller that cannot get a state gives up instead of guessing.
    */
   public async readNodeState(nodeId: string): Promise<NodeStateLookup> {
-    const local = await this.workspace.database
-      .selectFrom('node_states')
-      .selectAll()
-      .where('id', '=', nodeId)
-      .executeTakeFirst();
-
+    const local = await this.readHeldState(nodeId);
     if (local) {
       return { status: 'found', state: local };
     }
@@ -198,6 +207,14 @@ export class NodeService {
       debug(`Could not ask for the state of node ${nodeId}: ${error}`);
       return { status: 'unreachable' };
     }
+  }
+
+  private readHeldState(nodeId: string): Promise<SelectNodeState | undefined> {
+    return this.workspace.database
+      .selectFrom('node_states')
+      .selectAll()
+      .where('id', '=', nodeId)
+      .executeTakeFirst();
   }
 
   /**
@@ -662,12 +679,15 @@ export class NodeService {
       BigInt(node.serverRevision) === BigInt(0) && nodeUpdates.length > 0;
     let state: Uint8Array | undefined;
     if (!isUnconfirmed) {
-      const lookup = await this.readNodeState(nodeId);
-      if (lookup.status !== 'found') {
-        debug(`Cannot update node ${nodeId}: its state could not be read`);
-        return 'failed';
+      const held = await this.readHeldState(nodeId);
+      // Whether the server can be reached must not decide if this is saved.
+      if (!held) return this.tryEditNode(tree, node, updater);
+      // The state came after an edit that was made without it.
+      if (await findNodeEdit(this.workspace.database, nodeId)) {
+        await this.settleNodeEdit(nodeId);
+        return null;
       }
-      state = lookup.state.state;
+      state = held.state;
     }
 
     const ydoc = new YDoc(state);
@@ -686,30 +706,10 @@ export class NodeService {
     // undo it.
     const currentAttributes = ydoc.getObject<NodeAttributes>();
     const updatedAttributes = updater(currentAttributes as T);
-    if (
-      ('parentId' in currentAttributes ? currentAttributes.parentId : null) !==
-      ('parentId' in updatedAttributes ? updatedAttributes.parentId : null)
-    )
+    if (!this.canUpdateNode(tree, node, currentAttributes, updatedAttributes))
       return 'unauthorized';
-
-    const canUpdateAttributesContext: CanUpdateAttributesContext = {
-      user: {
-        id: this.workspace.userId,
-        role: this.workspace.role,
-        groupRoles: this.workspace.collaborations.getGroupRoles(),
-        workspaceId: this.workspace.workspaceId,
-        accountId: this.workspace.accountId,
-      },
-      tree: tree,
-      node: node,
-      attributes: updatedAttributes,
-    };
 
     const model = getNodeModel(updatedAttributes.type);
-    if (!model.canUpdateAttributes(canUpdateAttributesContext)) {
-      return 'unauthorized';
-    }
-
     const update = ydoc.update(model.attributesSchema, updatedAttributes);
 
     if (!update) {
@@ -742,8 +742,14 @@ export class NodeService {
         .where('local_revision', '=', node.localRevision)
         .executeTakeFirst();
 
+      // It was changed in the meantime, so the change is made on that.
       if (!updatedNode) {
-        throw new Error('Failed to update node');
+        return {
+          updatedNode,
+          createdMutation: undefined,
+          createdNodeReferences: [],
+          deletedNodeReferences: [],
+        };
       }
 
       const createdUpdate = await trx
@@ -850,6 +856,278 @@ export class NodeService {
     }
 
     return null;
+  }
+
+  private canUpdateNode(
+    tree: LocalNode[],
+    node: LocalNode,
+    before: NodeAttributes,
+    after: NodeAttributes
+  ): boolean {
+    if (
+      ('parentId' in before ? before.parentId : null) !==
+      ('parentId' in after ? after.parentId : null)
+    )
+      return false;
+
+    const context: CanUpdateAttributesContext = {
+      user: {
+        id: this.workspace.userId,
+        role: this.workspace.role,
+        groupRoles: this.workspace.collaborations.getGroupRoles(),
+        workspaceId: this.workspace.workspaceId,
+        accountId: this.workspace.accountId,
+      },
+      tree,
+      node,
+      attributes: after,
+    };
+    return getNodeModel(after.type).canUpdateAttributes(context);
+  }
+
+  /**
+   * Changes a node whose state is not held here. The values before and after
+   * are queued, and the change is written once there is a state for it.
+   */
+  private async tryEditNode<T extends NodeAttributes>(
+    tree: LocalNode[],
+    node: LocalNode,
+    updater: (attributes: T) => T
+  ): Promise<UpdateNodeResult | null> {
+    const row = await this.workspace.database
+      .selectFrom('nodes')
+      .select(['attributes', 'local_revision'])
+      .where('id', '=', node.id)
+      .executeTakeFirst();
+    if (!row || BigInt(row.local_revision) !== BigInt(node.localRevision))
+      return null;
+
+    const before = JSON.parse(row.attributes) as NodeAttributes;
+    const updated = updater(JSON.parse(row.attributes) as T);
+    if (!this.canUpdateNode(tree, node, before, updated)) return 'unauthorized';
+
+    // Checks the values, and gives them the form that every other row has.
+    const model = getNodeModel(updated.type);
+    const ydoc = new YDoc();
+    ydoc.update(model.attributesSchema, updated);
+    const after = ydoc.getObject<NodeAttributes>();
+    if (isEqual(before, after)) return 'success';
+
+    const createdAt = new Date().toISOString();
+    const written = await this.workspace.database
+      .transaction()
+      .execute(async (trx) => {
+        const updatedNode = await trx
+          .updateTable('nodes')
+          .returningAll()
+          .set({
+            attributes: JSON.stringify(after),
+            updated_at: createdAt,
+            updated_by: this.workspace.userId,
+            local_revision: (BigInt(row.local_revision) + 1n).toString(),
+          })
+          .where('id', '=', node.id)
+          .where('local_revision', '=', row.local_revision)
+          .executeTakeFirst();
+        if (!updatedNode) return null;
+
+        await queueNodeEdit(
+          trx,
+          { nodeId: node.id, before, after, createdAt },
+          isEqual
+        );
+        const references = await applyMentionUpdates(
+          trx,
+          node.id,
+          this.workspace.userId,
+          createdAt,
+          checkMentionChanges(
+            model.extractMentions(node.id, before),
+            model.extractMentions(node.id, after)
+          )
+        );
+        return { updatedNode, ...references };
+      });
+    if (!written) return null;
+
+    this.publishNodeUpdate(written);
+    this.workspace.mutations.scheduleSync();
+    return 'success';
+  }
+
+  /**
+   * Makes the edits that wait for a state ready to be sent. Says whether none
+   * is left that the server has to be asked for again.
+   */
+  public async settleNodeEdits(): Promise<boolean> {
+    const edits = await listNodeEdits(this.workspace.database);
+    let canAsk = this.workspace.fetchesNodeStates;
+    let isDone = true;
+    for (let at = 0; at < edits.length; at += nodeStatesPageSize) {
+      const ids = edits.slice(at, at + nodeStatesPageSize).map((e) => e.nodeId);
+      const missing = await this.workspace.database
+        .selectFrom('nodes')
+        .leftJoin('node_states', 'node_states.id', 'nodes.id')
+        .select('nodes.id')
+        .where('nodes.id', 'in', ids)
+        .where('node_states.id', 'is', null)
+        .execute();
+      let isAnswered = missing.length === 0;
+      if (!isAnswered && canAsk) {
+        try {
+          await this.fetchNodeStates(missing.map((row) => row.id));
+          isAnswered = true;
+        } catch (error) {
+          debug(`Could not ask for the states of edited nodes: ${error}`);
+          // An error of its own says nothing about the others.
+          canAsk = error instanceof HTTPError && error.response.status !== 429;
+        }
+      }
+      for (const id of ids) {
+        const result = await this.settleNodeEdit(id, async () => {
+          const state = await this.readHeldState(id);
+          if (state) return { status: 'found', state };
+          return { status: isAnswered ? 'absent' : 'unreachable' };
+        });
+        if (result === 'waiting') isDone = false;
+      }
+    }
+    return isDone;
+  }
+
+  /** Turns the edit that waits for a node into an update of its state. */
+  private async settleNodeEdit(
+    nodeId: string,
+    readState = () => this.readNodeState(nodeId)
+  ): Promise<NodeEditResult> {
+    for (let count = 0; count < UPDATE_RETRIES_LIMIT; count++) {
+      const edit = await findNodeEdit(this.workspace.database, nodeId);
+      if (!edit) return count === 0 ? 'none' : 'settled';
+      const result = await this.trySettleNodeEdit(edit, readState);
+      if (result) return result;
+    }
+    return 'waiting';
+  }
+
+  private async trySettleNodeEdit(
+    edit: NodeEdit,
+    readState: () => Promise<NodeStateLookup>
+  ): Promise<NodeEditResult | null> {
+    const { database } = this.workspace;
+    const { nodeId, before, after, createdAt } = edit.data;
+    const node = await database
+      .selectFrom('nodes')
+      .selectAll()
+      .where('id', '=', nodeId)
+      .executeTakeFirst();
+    if (!node) {
+      // Deleted here. The server can refuse that, and the edit is kept for it.
+      if (!(await queuedDeletions(database)).has(nodeId))
+        await database
+          .deleteFrom('mutations')
+          .where('id', '=', edit.id)
+          .execute();
+      return 'none';
+    }
+
+    const lookup = await readState();
+    if (lookup.status === 'unreachable') return 'waiting';
+
+    let update: Uint8Array | null = null;
+    let attributes = before;
+    let isTakenBack = lookup.status === 'absent';
+    if (lookup.status === 'found') {
+      const nodeUpdates = await database
+        .selectFrom('node_updates')
+        .selectAll()
+        .where('node_id', '=', nodeId)
+        .orderBy('id', 'asc')
+        .execute();
+      const ydoc = new YDoc(lookup.state.state);
+      for (const { data } of nodeUpdates) ydoc.applyUpdate(data);
+      const current = ydoc.getObject<NodeAttributes>();
+      try {
+        update = ydoc.update(
+          getNodeModel(current.type).attributesSchema,
+          mergeEdit(current, before, after)
+        );
+        attributes = ydoc.getObject<NodeAttributes>();
+      } catch (error) {
+        debug(`Could not write the edit of node ${nodeId}: ${error}`);
+        isTakenBack = true;
+        attributes = current;
+      }
+    }
+
+    const model = getNodeModel(attributes.type);
+    const mentionChanges = checkMentionChanges(
+      model.extractMentions(nodeId, JSON.parse(node.attributes)),
+      model.extractMentions(nodeId, attributes)
+    );
+    const written = await database.transaction().execute(async (trx) => {
+      const updatedNode = await trx
+        .updateTable('nodes')
+        .returningAll()
+        .set({
+          attributes: JSON.stringify(attributes),
+          local_revision: (BigInt(node.local_revision) + 1n).toString(),
+        })
+        .where('id', '=', nodeId)
+        .where('local_revision', '=', node.local_revision)
+        .executeTakeFirst();
+      // It was changed in the meantime, and the edit with it.
+      if (!updatedNode) return null;
+
+      if (update) {
+        const updateId = generateId(IdType.Update);
+        await trx
+          .insertInto('node_updates')
+          .values({
+            id: updateId,
+            node_id: nodeId,
+            data: update,
+            created_at: createdAt,
+          })
+          .execute();
+        const data: UpdateNodeMutationData = {
+          nodeId,
+          updateId,
+          data: encodeState(update),
+          createdAt,
+        };
+        // The same row, so that it keeps its place and is never sent twice.
+        await trx
+          .updateTable('mutations')
+          .set({ type: 'node.update', data: JSON.stringify(data) })
+          .where('id', '=', edit.id)
+          .execute();
+      } else {
+        await trx.deleteFrom('mutations').where('id', '=', edit.id).execute();
+      }
+      if (isTakenBack)
+        await keepUndoneChange(trx, {
+          type: 'node.update',
+          before: mapNode(updatedNode),
+          after: mapNode(node),
+        });
+      const references = await applyMentionUpdates(
+        trx,
+        nodeId,
+        this.workspace.userId,
+        createdAt,
+        mentionChanges
+      );
+      return { updatedNode, ...references };
+    });
+    if (!written) return null;
+
+    this.publishNodeUpdate(written);
+    if (isTakenBack)
+      eventBus.publish({
+        type: 'undone.changes.added',
+        userId: this.workspace.userId,
+      });
+    return 'settled';
   }
 
   public async deleteNode(nodeId: string) {
@@ -1297,6 +1575,11 @@ export class NodeService {
           if (BigInt(existingNode.server_revision) >= BigInt(update.revision)) {
             return;
           }
+          // An edit from here is in the row, and not in the state yet.
+          const edit = await this.settleNodeEdit(update.nodeId);
+          if (edit === 'waiting')
+            throw new MissingNodeStateError(update.nodeId);
+          if (edit === 'settled') continue;
           const result = await this.tryUpdateServerNode(existingNode, update);
           if (result) {
             return;
@@ -1899,7 +2182,7 @@ export class NodeService {
     return { updatedNode, createdNodeReferences, deletedNodeReferences };
   }
 
-  private publishServerNodeUpdate({
+  private publishNodeUpdate({
     updatedNode,
     createdNodeReferences,
     deletedNodeReferences,
@@ -1950,7 +2233,7 @@ export class NodeService {
     const written = await this.workspace.database
       .transaction()
       .execute((trx) => this.writeServerNodeUpdate(trx, prepared));
-    this.publishServerNodeUpdate(written);
+    this.publishNodeUpdate(written);
 
     if (written.updatedNode.root_id !== existingNode.root_id)
       await this.workspace.synchronizer.moveOpenDocument(
@@ -1986,6 +2269,9 @@ export class NodeService {
 
     let written;
     try {
+      const edits = await listNodeEdits(this.workspace.database, [...ids]);
+      for (const { nodeId } of edits)
+        if ((await this.settleNodeEdit(nodeId)) === 'waiting') return 0;
       const rows = await this.workspace.database
         .selectFrom('nodes')
         .selectAll()
@@ -2023,7 +2309,7 @@ export class NodeService {
 
     for (const node of written) {
       try {
-        this.publishServerNodeUpdate(node);
+        this.publishNodeUpdate(node);
       } catch (error) {
         debug(`Failed to publish node ${node.updatedNode.id}: ${error}`);
       }
@@ -2378,6 +2664,9 @@ export class NodeService {
   private async tryRevertNodeUpdate(
     mutation: UpdateNodeMutationData
   ): Promise<boolean> {
+    if ((await this.settleNodeEdit(mutation.nodeId)) === 'waiting')
+      throw new MissingNodeStateError(mutation.nodeId);
+
     const node = await this.workspace.database
       .selectFrom('nodes')
       .selectAll()
@@ -2549,7 +2838,9 @@ export class NodeService {
 
     // Without its state, it comes back as it was when it was deleted.
     let attributes = JSON.parse(deletedNode.attributes) as NodeAttributes;
-    if (lookup.status === 'found') {
+    // Nor does the state have an edit that still waits, and that is sent next.
+    const edit = await findNodeEdit(this.workspace.database, mutation.nodeId);
+    if (lookup.status === 'found' && !edit) {
       const ydoc = new YDoc(lookup.state.state);
       for (const nodeUpdate of nodeUpdates) {
         ydoc.applyUpdate(nodeUpdate.data);
