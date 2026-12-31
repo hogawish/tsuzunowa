@@ -14,6 +14,7 @@ import { IpRestrictionFinishMutationHandler } from '../../handlers/mutations/acc
 import { eventBus } from '../../lib/event-bus';
 import { mapAccount } from '../../lib/mappers';
 import { RECONNECT } from '../../lib/reconnect-delay';
+import { keepRetryTime, readRetryTime } from '../../lib/retry-times';
 import { AppService } from '../app-service';
 import { ServerService } from '../server-service';
 
@@ -358,6 +359,159 @@ describe('a server that asks to be left alone', () => {
     drop();
     await later(3 * 60 * 60_000);
     expect(asked.sockets).toBe(1);
+  });
+});
+
+describe('answers that overtake each other', () => {
+  const connected = async () => {
+    const tab = await openTab();
+    accept();
+    await later(RECONNECT.stable);
+    reset();
+    return tab;
+  };
+  const heldAnswer = (kind: keyof typeof answers) => {
+    const held = Promise.withResolvers<Response>();
+    answers[kind] = () => held.promise;
+    return held;
+  };
+  /** Nothing is asked for 35 of the 40 seconds, and then once by one tab. */
+  const expectWait = async ({ signs }: Awaited<ReturnType<typeof openTab>>) => {
+    reset();
+    answers.config = () => json(config);
+    answers.sockets = () => json({ id: 'ticket' });
+    drop();
+    await signs(35_000);
+    expect(asked).toEqual({ config: 0, sockets: 0 });
+    await later(5_000 + spread);
+    expect(asked).toEqual({ config: 1, sockets: 1 });
+    accept();
+    await later(60_000);
+    expect(asked).toEqual({ config: 1, sockets: 1 });
+    expect(openSockets()).toBe(1);
+  };
+
+  it.each([
+    [429, 'before'],
+    [429, 'after'],
+    [503, 'before'],
+    [503, 'after'],
+  ] as const)(
+    'keeps the wait of a %s when the older check succeeds %s it',
+    async (status, order) => {
+      const tab = await connected();
+      const older = heldAnswer('config');
+      const first = tab.server.sync();
+      await later(0);
+      const newer = heldAnswer('config');
+      const second = tab.server.sync();
+      await later(0);
+      expect(asked.config).toBe(2);
+
+      const succeed = async () => {
+        older.resolve(json(config));
+        return first;
+      };
+      if (order === 'before') expect(await succeed()).toBe(true);
+      newer.resolve(busy('40', status));
+      expect(await second).toBe(false);
+      if (order === 'after') expect(await succeed()).toBe(false);
+      expect(tab.server.isAvailable).toBe(false);
+      await expectWait(tab);
+    }
+  );
+
+  it('keeps the wait when the check of the connection itself is the older one', async () => {
+    const tab = await cutOff();
+    const older = heldAnswer('config');
+    drop();
+    await later(RECONNECT.first[1]);
+    expect(asked).toEqual({ config: 1, sockets: 0 });
+    answers.config = () => busy('40');
+    await tab.server.sync();
+    older.resolve(json(config));
+    await later(30_000);
+    expect(asked).toEqual({ config: 2, sockets: 0 });
+  });
+
+  it('keeps the wait that the check at the start was told', async () => {
+    const tab = await connected();
+    answers.config = () => busy('40');
+    expect(await tab.server.confirmNodeStatesAtStartup()).toBe(false);
+    expect(tab.server.isAvailable).toBe(false);
+    await expectWait(tab);
+  });
+
+  it('waits after a reload whose first check was told to, without any sign', async () => {
+    await connected();
+    closeTab();
+    answers.config = () => busy('40');
+    const { server } = await openTab();
+    expect(await server.confirmNodeStatesAtStartup()).toBe(false);
+    accept();
+    await later(6_000);
+    reset();
+    answers.config = () => json(config);
+    drop();
+    await later(33_000);
+    expect(asked).toEqual({ config: 0, sockets: 0 });
+    await later(1_000 + spread);
+    expect(asked).toEqual({ config: 1, sockets: 1 });
+    accept();
+    expect(openSockets()).toBe(1);
+  });
+
+  it('does not repeat a failed check once another one was told to wait', async () => {
+    const { server } = await connected();
+    answers.config = () => json({}, 500);
+    // It would be repeated a second later.
+    const first = server.sync();
+    await later(100);
+    expect(asked.config).toBe(1);
+    answers.config = () => busy('40');
+    await server.sync();
+    await later(30_000);
+    expect(await first).toBe(false);
+    expect(asked.config).toBe(2);
+  });
+
+  it.each(['older', 'newer'] as const)(
+    'opens no connection when the %s of two tries was told to wait',
+    async (told) => {
+      const { account } = await connected();
+      const older = heldAnswer('sockets');
+      drop();
+      await later(RECONNECT.first[1]);
+      await later(RECONNECT.gap);
+      const newer = heldAnswer('sockets');
+      account.socket.wake('online');
+      await later(RECONNECT.online);
+      expect(asked.sockets).toBe(2);
+
+      const [refused, letIn] =
+        told === 'older' ? [older, newer] : [newer, older];
+      refused.resolve(busy('40', 429));
+      await later(0);
+      letIn.resolve(json({ id: 'ticket' }));
+      await later(35_000);
+      expect(asked.sockets).toBe(2);
+      expect(sockets).toHaveLength(1);
+
+      answers.sockets = () => json({ id: 'ticket' });
+      await later(5_000 + spread);
+      expect(asked.sockets).toBe(3);
+      accept();
+      expect(openSockets()).toBe(1);
+    }
+  );
+
+  it('keeps the later wait when a tab that is gone stores its own late', async () => {
+    const until = Date.now() + 60_000;
+    await keepRetryTime(database, 'account', until);
+    await keepRetryTime(database, 'account', until - 50_000);
+    expect(await readRetryTime(database, 'account')).toBe(until);
+    await keepRetryTime(database, 'account', until + 1_000);
+    expect(await readRetryTime(database, 'account')).toBe(until + 1_000);
   });
 });
 

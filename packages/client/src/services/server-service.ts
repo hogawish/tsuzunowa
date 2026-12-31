@@ -5,9 +5,12 @@ import { SelectServer } from '@colanode/client/databases';
 import { FeatureKey, isFeatureSupported } from '@colanode/client/lib';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { AddressRefusedError, refusalOptions } from '@colanode/client/lib/ky';
-import { reconnectDelay } from '@colanode/client/lib/reconnect-delay';
 import { readRetryAfter } from '@colanode/client/lib/retry-after';
-import { keepRetryTime, readRetryTime } from '@colanode/client/lib/retry-times';
+import {
+  keepRetryTime,
+  readRetryTime,
+  RetryTime,
+} from '@colanode/client/lib/retry-times';
 import { isServerOutdated } from '@colanode/client/lib/servers';
 import { AppService } from '@colanode/client/services/app-service';
 import {
@@ -32,6 +35,12 @@ const readRequestedWait = (error: unknown): number | undefined =>
     ? readRetryAfter(error.response.headers)
     : undefined;
 
+/** Lets every request to a server keep to what one of them was told. */
+interface RequestedWait {
+  isWaiting: () => boolean;
+  onWait: (wait: number) => void;
+}
+
 export class ServerService {
   private readonly app: AppService;
 
@@ -44,7 +53,19 @@ export class ServerService {
   private state: ServerState;
   private isOutdated: boolean;
   private startupNodeStatesCheck?: Promise<boolean>;
-  private retryTime = 0;
+  private readonly retryTime = new RetryTime((until) => {
+    void keepRetryTime(this.app.database, this.waitNamespace, until).catch(
+      (error) => debug('Could not keep when to ask the server again', error)
+    );
+  });
+  private readonly requestedWait: RequestedWait = {
+    isWaiting: () => this.retryTime.isWaiting,
+    onWait: (wait) => {
+      this.retryTime.waitFor(wait);
+      // Whichever request was told, the server is not used until then.
+      if (this.state.isAvailable) this.updateState(false, null);
+    },
+  };
 
   public readonly domain: string;
   public readonly configUrl: string;
@@ -97,9 +118,9 @@ export class ServerService {
     return !!this.state.refused;
   }
 
-  /** The server asked for no new check before this time. */
+  /** The server asked for no new request before this time. */
   public get retryAt() {
-    return this.retryTime;
+    return this.retryTime.at;
   }
 
   /** Whether bodies can be sent there in the form that this app writes. */
@@ -112,9 +133,11 @@ export class ServerService {
   }
 
   public async init(): Promise<void> {
-    this.retryTime = await readRetryTime(this.app.database, this.waitNamespace);
+    this.retryTime.restore(
+      await readRetryTime(this.app.database, this.waitNamespace)
+    );
     // It could not be used when it asked for that.
-    if (this.isWaiting) this.state.isAvailable = false;
+    if (this.retryTime.isWaiting) this.state.isAvailable = false;
 
     const scheduleId = `server.sync.${this.domain}`;
     await this.app.jobs.upsertJobSchedule(
@@ -140,13 +163,13 @@ export class ServerService {
 
   /** Does not ask while the server wants to be left alone. */
   public async sync(options?: Pick<Options, 'retry'>): Promise<boolean> {
-    if (this.isWaiting) return false;
+    if (this.retryTime.isWaiting) return false;
     const request = ++this.syncRequest;
     let refused: ServerState['refused'] = null;
     const config = await ServerService.fetchServerConfig(
       this.configUrl,
       options,
-      (wait) => this.waitFor(wait)
+      this.requestedWait
     ).catch((error: unknown) => {
       if (!(error instanceof AddressRefusedError)) throw error;
       refused = { address: error.address };
@@ -212,27 +235,14 @@ export class ServerService {
         .executeTakeFirst();
     }
 
-    this.updateState(config !== null, refused);
-    return config !== null;
-  }
-
-  private get isWaiting() {
-    return Date.now() < this.retryTime;
+    // An answer from before the server asked to be left alone does not end that.
+    const isAvailable = config !== null && !this.retryTime.isWaiting;
+    this.updateState(isAvailable, refused);
+    return isAvailable;
   }
 
   private get waitNamespace() {
     return `server:${this.domain}`;
-  }
-
-  private waitFor(wait: number): void {
-    // Not exactly then, or the clients that were sent away together would
-    // come back together.
-    const until = Date.now() + wait + reconnectDelay(0);
-    if (until <= this.retryTime) return;
-    this.retryTime = until;
-    void keepRetryTime(this.app.database, this.waitNamespace, until).catch(
-      (error) => debug('Could not keep when to ask the server again', error)
-    );
   }
 
   /** Another request learned that the server is not used from here. */
@@ -270,12 +280,12 @@ export class ServerService {
     // Multiple workspaces can start on this server. Verify the live config
     // once before any of them relies on the cached flag to discard states.
     this.startupNodeStatesCheck ??= (
-      this.isWaiting
+      this.retryTime.isWaiting
         ? Promise.resolve(null)
         : ServerService.fetchServerConfig(
             this.configUrl,
             { cache: 'no-store', retry: 0, timeout: ms('2 seconds') },
-            (wait) => this.waitFor(wait)
+            this.requestedWait
           )
     )
       .catch(() => null)
@@ -292,12 +302,13 @@ export class ServerService {
 
   /**
    * Null when the server is unreachable. Throws when it refuses this address.
-   * `onWait` gets how long the server asks to be left alone.
+   * With `requested`, it neither repeats a request while the server asks to be
+   * left alone, nor keeps to itself that it does.
    */
   public static async fetchServerConfig(
     configUrl: URL | string,
     options?: Options & { cache?: 'no-store' },
-    onWait?: (wait: number) => void
+    requested?: RequestedWait
   ) {
     try {
       const response = await ky
@@ -307,9 +318,19 @@ export class ServerService {
             // The wait is for every request, and not for this one alone.
             shouldRetry: ({ error }) =>
               error instanceof AddressRefusedError ||
-              readRequestedWait(error) !== undefined
+              readRequestedWait(error) !== undefined ||
+              requested?.isWaiting()
                 ? false
                 : undefined,
+          },
+          hooks: {
+            beforeRetry: [
+              () => {
+                // Another request was told so since this one failed.
+                if (requested?.isWaiting())
+                  throw new Error('The server asked for no new request');
+              },
+            ],
           },
         })
         .get(configUrl, options)
@@ -318,7 +339,7 @@ export class ServerService {
     } catch (error) {
       if (error instanceof AddressRefusedError) throw error;
       const wait = readRequestedWait(error);
-      if (wait !== undefined) onWait?.(wait);
+      if (wait !== undefined) requested?.onWait(wait);
       debug(
         `Server with config URL ${configUrl.toString()} is unavailable. ${error}`
       );

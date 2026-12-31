@@ -585,7 +585,7 @@ it('requires fresh server capability before pruning even when the cached flag is
     expect(fetchConfig).toHaveBeenCalledWith(
       server.configUrl,
       expect.objectContaining({ cache: 'no-store' }),
-      expect.any(Function)
+      expect.objectContaining({ onWait: expect.any(Function) })
     );
     expect(server.server.attributes.nodeStates).toBeUndefined();
   } finally {

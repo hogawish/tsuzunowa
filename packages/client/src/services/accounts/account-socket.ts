@@ -8,6 +8,7 @@ import {
   reconnectDelay,
 } from '@colanode/client/lib/reconnect-delay';
 import { readRetryAfter } from '@colanode/client/lib/retry-after';
+import { RetryTime } from '@colanode/client/lib/retry-times';
 import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import {
@@ -35,8 +36,12 @@ export class AccountSocket {
   private failures = 0;
   private lastTryAt = 0;
   private openedAt = 0;
-  // The server asked for no new try before this time.
-  private notBefore = 0;
+  // What the server said about connections of this device.
+  private readonly retryTime = new RetryTime((until) => {
+    void this.account
+      .keepConnectionWait(until)
+      .catch((error) => debug('Could not keep when to try again', error));
+  });
   private nextTry: { at: number; timer: ReturnType<typeof setTimeout> } | null =
     null;
   // Changes when the connection is closed on purpose. What was still under way
@@ -60,10 +65,7 @@ export class AccountSocket {
     this.cancelNextTry();
     if (this.isPaused || !this.account.token) return;
     if (this.trying || this.isOpenOrOpening()) return;
-    if (Date.now() < this.waitUntil) {
-      this.planTry(this.waitUntil);
-      return;
-    }
+    if (this.hasToWait()) return;
 
     const generation = this.generation;
     this.trying = true;
@@ -79,7 +81,8 @@ export class AccountSocket {
           return;
         }
       }
-      await this.open(generation);
+      // Other answers may have come in meanwhile.
+      if (!this.hasToWait()) await this.open(generation);
     } finally {
       if (this.generation === generation) this.trying = false;
     }
@@ -112,6 +115,8 @@ export class AccountSocket {
       return;
     }
     if (this.generation !== generation || this.account.token !== token) return;
+    // An earlier try can be told to wait after this one was let in.
+    if (this.hasToWait()) return;
 
     const socket = new WebSocket(
       `${this.account.server.socketBaseUrl}/v1/sockets/${response.id}`
@@ -241,16 +246,24 @@ export class AccountSocket {
     return this.disposed || this.pauses > 0;
   }
 
-  /** The server asked for no new try before this time. */
+  /**
+   * The server asked for no new try before this time. Nothing else decides
+   * that, and so not whether the server seems to be available either.
+   */
   public get waitUntil(): number {
-    // What it said about its settings holds until those could be read.
-    const { isAvailable, retryAt } = this.account.server;
-    return Math.max(this.notBefore, isAvailable ? 0 : retryAt);
+    return Math.max(this.retryTime.at, this.account.server.retryAt);
+  }
+
+  /** Plans the next try for when the wait is over, if there is one. */
+  private hasToWait(): boolean {
+    if (Date.now() >= this.waitUntil) return false;
+    this.planTry(this.waitUntil);
+    return true;
   }
 
   /** Goes on with a wait from before this tab had the connection. */
   public restoreWait(until: number): void {
-    this.notBefore = Math.max(this.notBefore, until);
+    this.retryTime.restore(until);
   }
 
   private noteWait(error: unknown): void {
@@ -259,15 +272,7 @@ export class AccountSocket {
     const wait =
       readRetryAfter(headers) ??
       (status === 429 ? RECONNECT.refused : undefined);
-    if (wait === undefined) return;
-    // Not exactly then, or the clients that were sent away together would
-    // come back together.
-    const until = Date.now() + wait + reconnectDelay(0);
-    if (until <= this.notBefore) return;
-    this.notBefore = until;
-    void this.account
-      .keepConnectionWait(until)
-      .catch((error) => debug('Could not keep when to try again', error));
+    if (wait !== undefined) this.retryTime.waitFor(wait);
   }
 
   private failed(): void {
@@ -392,8 +397,7 @@ export class AccountSocket {
       debug(`Checking connection for account ${this.account.id}`);
       if (!this.account.server.isAvailable) {
         // Nothing else is planned when this tab has just taken over.
-        if (Date.now() < this.waitUntil && !this.isOpenOrOpening())
-          this.planTry(this.waitUntil);
+        if (!this.isOpenOrOpening()) this.hasToWait();
         return;
       }
 
