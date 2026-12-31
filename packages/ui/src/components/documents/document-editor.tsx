@@ -160,6 +160,26 @@ const buildYDoc = (
   return ydoc;
 };
 
+/**
+ * Remembers the selection while the body on screen is replaced. What others
+ * wrote before the caret moves it along with the text.
+ */
+const keepSelection = (editor: Editor, ydoc: YDoc) => {
+  const selection = getRelativeSelection(editor);
+  if (!selection) return () => {};
+  if (selection.type === 'node')
+    return () => restoreRelativeSelection(editor, selection);
+  const { anchor, head } = selection;
+  const anchorPlace = ydoc.trackPlace(anchor.nodeId, anchor.offset);
+  const headPlace = ydoc.trackPlace(head.nodeId, head.offset);
+  return () =>
+    restoreRelativeSelection(editor, {
+      type: 'text',
+      anchor: { ...anchor, offset: anchorPlace?.() ?? anchor.offset },
+      head: { ...head, offset: headPlace?.() ?? head.offset },
+    });
+};
+
 const hasNoContent = (ydoc: YDoc) =>
   Object.values(ydoc.getObject<RichTextContent>()?.blocks ?? {}).every(
     (block) => block.type === 'paragraph' && !block.content?.length
@@ -178,6 +198,7 @@ const performUndoRedo = (
   { editor, ydoc, nodeId, userId, showBody }: UndoRedoParams
 ) => {
   const beforeContent = ydoc.getObject<RichTextContent>();
+  const restoreSelection = keepSelection(editor, ydoc);
   const update = step === 'undo' ? ydoc.undo() : ydoc.redo();
   // What is typed next is not part of the step before the one just taken back.
   ydoc.closeUndoStep();
@@ -194,9 +215,8 @@ const performUndoRedo = (
 
   const editorContent = buildEditorContent(nodeId, afterContent);
   // Replacing the content would leave the caret somewhere else in the text.
-  const selection = getRelativeSelection(editor);
   showBody(editor, editorContent);
-  if (selection) restoreRelativeSelection(editor, selection);
+  restoreSelection();
 
   saveBody(userId, nodeId, update);
 };
@@ -743,6 +763,7 @@ export const DocumentEditor = ({
     }
 
     const beforeContent = ydocRef.current.getObject<RichTextContent>();
+    const restoreSelection = keepSelection(editor, ydocRef.current);
 
     if (state) ydocRef.current.applyUpdate(state.state);
     for (const update of updates) {
@@ -757,12 +778,8 @@ export const DocumentEditor = ({
 
     const editorContent = buildEditorContent(node.id, afterContent);
 
-    const relativeSelection = getRelativeSelection(editor);
     showBody(editor, editorContent);
-
-    if (relativeSelection != null) {
-      restoreRelativeSelection(editor, relativeSelection);
-    }
+    restoreSelection();
   }, [
     state,
     updates,

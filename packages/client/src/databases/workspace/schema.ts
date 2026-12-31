@@ -196,7 +196,7 @@ export type UpdateDocumentState = Updateable<DocumentStateTable>;
 interface DocumentUpdateTable {
   id: ColumnType<string, string, never>;
   document_id: ColumnType<string, string, never>;
-  data: ColumnType<Uint8Array, Uint8Array, never>;
+  data: ColumnType<Uint8Array, Uint8Array, Uint8Array>;
   created_at: ColumnType<string, string, never>;
 }
 
@@ -207,7 +207,7 @@ export type UpdateDocumentUpdate = Updateable<DocumentUpdateTable>;
 interface MutationTable {
   id: ColumnType<string, string, never>;
   type: ColumnType<MutationType, MutationType, never>;
-  data: ColumnType<string, string, never>;
+  data: ColumnType<string, string, string>;
   created_at: ColumnType<string, string, never>;
   retries: ColumnType<number, number, number>;
 }

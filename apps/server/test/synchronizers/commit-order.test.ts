@@ -1,7 +1,12 @@
 import { sql, type Kysely, type Transaction } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { generateId, IdType, type SynchronizerInput } from '@colanode/core';
+import {
+  generateId,
+  IdType,
+  richTextContentSchema,
+  type SynchronizerInput,
+} from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
@@ -84,7 +89,18 @@ const writeRecordBody = async (db: Db) => {
     .values({
       id: generateId(IdType.Update),
       document_id: id,
-      data: new YDoc().getState(),
+      data: new YDoc().update(richTextContentSchema, {
+        type: 'rich_text',
+        blocks: {
+          a: {
+            id: 'a',
+            type: 'paragraph',
+            parentId: id,
+            index: 'a0',
+            content: [{ type: 'text', text: 'hello' }],
+          },
+        },
+      })!,
       ...place(),
       ...made(),
     })
@@ -127,13 +143,13 @@ const streams: Record<string, Stream> = {
     read: nodeUpdates,
     received: (data: { nodeId: string }) => data.nodeId,
   },
-  'document.updates': {
+  'document.updates.text': {
     write: writeRecordBody,
     read: (cursor) =>
       new DocumentUpdateSynchronizer(
         'test',
         user,
-        { type: 'document.updates', rootId },
+        { type: 'document.updates.text', rootId },
         cursor
       ),
     received: (data: { documentId: string }) => data.documentId,
@@ -322,7 +338,7 @@ const createNodeDevice = (root: string) =>
   });
 
 it('waits for a history that is numbered again, and its copies follow', async () => {
-  const stream = streams['document.updates']!;
+  const stream = streams['document.updates.text']!;
   const id = await writeRecordBody(database);
   await sql`
     INSERT INTO document_history (document_id, revision, captured_at, content)

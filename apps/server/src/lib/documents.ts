@@ -340,7 +340,12 @@ const tryUpdateDocumentFromMutation = async (
   }
 
   const delta = decodeState(mutation.data);
-  ydoc.applyUpdate(delta);
+  const applied = ydoc.applyEdit(delta, mutation.form);
+  // The device keeps it, and a newer app there makes it anew.
+  if (applied === 'wait')
+    return { type: 'success', output: MutationStatus.INTERNAL_SERVER_ERROR };
+  if (applied === 'refused')
+    return { type: 'success', output: MutationStatus.BAD_REQUEST };
   updateBytes += delta.byteLength;
   const content = ydoc.getObject<DocumentContent>();
 
