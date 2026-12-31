@@ -14,6 +14,10 @@ import {
   folderSharedPageAccess,
   getFolderSharePageIds,
 } from '@colanode/server/lib/folder-share-reads';
+import {
+  listPartialSyncRoots,
+  readPartialSyncScopes,
+} from '@colanode/server/lib/partial-sync';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 export type BodySearchResult = {
@@ -62,6 +66,7 @@ type ReadScope = {
   rootIds: string[];
   groupPageIds: string[];
   folderPageIds?: string[];
+  partialPageIds?: string[];
   /** Leaves out what is archived, unless this is set. */
   archived?: boolean;
 };
@@ -93,13 +98,14 @@ const readableCandidate = ({
   rootIds,
   groupPageIds,
   folderPageIds = [],
+  partialPageIds = [],
   archived = false,
 }: ReadScope) => sql`
   cross join lateral (
     select n.id, n.type as kind, nullif(n.attributes->>'name', '') as name,
       access.full_access as "fullAccess",
       ${isArchived(sql.ref('n.id'))} as archived,
-      not (access.full_access or access.shared) as "folderShareOnly",
+      not (access.full_access or access.shared or n.id = any(${partialPageIds}::varchar[])) as "folderShareOnly",
       n.parent_id as "parentId",
       (select p.parent_id from public.nodes p where p.id = n.parent_id) as "grandparentId"
     from public.nodes n
@@ -134,7 +140,8 @@ const readableCandidate = ({
         where parent.id = n.parent_id and parent.workspace_id = n.workspace_id
           and parent.type = 'database' and parent.id = n.attributes->>'databaseId'
       ))
-      and (access.full_access or access.shared or ${folderSharedPageAccess(folderPageIds)})
+      and (access.full_access or access.shared or n.id = any(${partialPageIds}::varchar[])
+        or ${folderSharedPageAccess(folderPageIds)})
     limit 1
   ) a
 `;
@@ -182,7 +189,7 @@ export const nameSearchQuery = ({
     where n.workspace_id = ${scope.workspaceId}
       and n.type = any(${databases ? ['page', 'record', 'database'] : ['page', 'record']}::varchar[])
       and strpos(folded.name, ${query}) > 0
-      and (n.root_id = any(${scope.rootIds}::varchar[]) or n.id in (
+      and (n.root_id = any(${scope.rootIds}::varchar[]) or n.id = any(${scope.partialPageIds ?? []}::varchar[]) or n.id in (
         select id from beneath_shared
       ))
   ), candidates as materialized (
@@ -209,6 +216,7 @@ export const indexedBodySearchQuery = ({
   rootIds,
   groupPageIds,
   folderPageIds,
+  partialPageIds,
   archived,
   query,
   after,
@@ -228,7 +236,7 @@ export const indexedBodySearchQuery = ({
   )
   select a.*, hit.snippet
   from candidates c
-  ${readableCandidate({ workspaceId, userId, rootIds, groupPageIds, folderPageIds, archived })}
+  ${readableCandidate({ workspaceId, userId, rootIds, groupPageIds, folderPageIds, partialPageIds, archived })}
   cross join lateral (
     select substr(line, greatest(1, position - 40), 180) as snippet
     from public.documents d
@@ -295,7 +303,7 @@ const toResult = (row: SearchRow): BodySearchResult => ({
     : {}),
 });
 
-export const searchBodies = (
+export const searchBodies = async (
   workspace: WorkspaceContext,
   deviceId: string,
   input: {
@@ -305,8 +313,9 @@ export const searchBodies = (
     databases: boolean;
     archived?: boolean;
   }
-) =>
-  withBodyRead(
+) => {
+  let partialGenerations: string[] = [];
+  const result = await withBodyRead(
     async (trx): Promise<BodySearchPage | 'unavailable' | 'invalid-cursor'> => {
       const scope = await getBodyReadScope(trx, workspace);
       if (!scope) return { results: [], nextCursor: null };
@@ -348,11 +357,18 @@ export const searchBodies = (
         workspace.user.id,
         scope.groupFolderSharePageIds
       );
+      const partial = input.archived
+        ? []
+        : await readPartialSyncScopes(trx, workspace);
+      partialGenerations = partial.map(({ generation }) => generation);
       const search = {
         workspaceId: workspace.id,
         userId: workspace.user.id,
         ...scope,
         folderPageIds,
+        partialPageIds: partial.flatMap(({ nodes }) =>
+          nodes.filter(({ type }) => type === 'page').map(({ id }) => id)
+        ),
         archived: input.archived,
         query,
       };
@@ -393,3 +409,20 @@ export const searchBodies = (
       };
     }
   );
+  if (
+    typeof result !== 'string' &&
+    result.results.length &&
+    partialGenerations.length
+  ) {
+    const current = await listPartialSyncRoots(workspace);
+    if (
+      current.length !== partialGenerations.length ||
+      current.some(
+        ({ generation }, index) => generation !== partialGenerations[index]
+      )
+    ) {
+      return { results: [], nextCursor: null };
+    }
+  }
+  return result;
+};

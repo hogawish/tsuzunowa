@@ -179,10 +179,12 @@ export const searchPartialSyncTitles = async (
   return scope?.generation === matches.generation ? matches.rows : [];
 };
 
-export const listPartialSyncRoots = async (workspace: WorkspaceContext) => {
+export const readPartialSyncScopes = async (
+  db: Db,
+  workspace: WorkspaceContext
+) => {
   if (!config.partialPageSync) return [];
-  const candidates = await snapshot().execute(async (db) => {
-    const { rows } = await sql<{ root_id: string }>`
+  const { rows } = await sql<{ root_id: string }>`
       SELECT page.root_id FROM page_shares share
       JOIN nodes page ON page.id = share.page_id AND page.root_id = share.partial_sync_root_id
       WHERE share.viewer_id = ${workspace.user.id} AND page.workspace_id = ${workspace.id}
@@ -193,24 +195,28 @@ export const listPartialSyncRoots = async (workspace: WorkspaceContext) => {
       ORDER BY root_id
     `.execute(db);
 
-    const roots = [];
-    for (const { root_id } of rows) {
-      const scope = await readPartialSyncScope(db, workspace, root_id);
-      if (scope)
-        roots.push({
-          rootId: root_id,
-          anchors: scope.anchors,
-          generation: scope.generation,
-        });
-    }
-    return roots;
-  });
+  const roots = [];
+  for (const { root_id } of rows) {
+    const scope = await readPartialSyncScope(db, workspace, root_id);
+    if (scope) roots.push({ rootId: root_id, ...scope });
+  }
+  return roots;
+};
+
+export const listPartialSyncRoots = async (workspace: WorkspaceContext) => {
+  if (!config.partialPageSync) return [];
+  const candidates = await snapshot().execute((db) =>
+    readPartialSyncScopes(db, workspace)
+  );
   if (!candidates.length) return [];
   return snapshot().execute(async (db) => {
     const confirmed = [];
     for (const root of candidates) {
       const scope = await readPartialSyncScope(db, workspace, root.rootId);
-      if (scope?.generation === root.generation) confirmed.push(root);
+      if (scope?.generation === root.generation) {
+        const { rootId, anchors, generation } = root;
+        confirmed.push({ rootId, anchors, generation });
+      }
     }
     return confirmed;
   });
