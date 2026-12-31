@@ -602,6 +602,41 @@ it('gives the text back when the page went away under it', async () => {
   expect(writeText.mock.calls[0]![0]).toContain('Written by hand');
 });
 
+it('takes a page away that was deleted before its creation was answered', async () => {
+  renderHook(() => useRefusedChanges('member'));
+  const id = generateId(IdType.Page);
+  const deletion = (revision: string) =>
+    device.nodes.syncServerNodeDelete({
+      id,
+      rootId: device.spaceId,
+      workspaceId: 'workspace',
+      deletedBy: 'other',
+      deletedAt: '2026-12-02T00:00:00.000Z',
+      revision,
+    });
+  // Read before the page is here, so only the second one can take it away.
+  await deletion('98');
+  await device.nodes.insertNode(id, {
+    type: 'page',
+    name: 'Notes',
+    parentId: device.spaceId,
+  });
+  const write = await device.openBody(id);
+  await write(body(paragraph(id, 'one', 'Written by hand')));
+  device.answer(({ type }) =>
+    type === 'node.create' ? MutationStatus.OK : MutationStatus.NOT_FOUND
+  );
+  const syncing = device.sync();
+  await deletion('99');
+  await syncing;
+
+  expect(await device.name(id)).toBeUndefined();
+  expect(await device.queued()).toBe(0);
+  expect(await device.kept()).toBe(1);
+  await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
+  expect(notice().title).toContain('Your changes to the page “Notes”');
+});
+
 it.each([
   ['the server is out of reach', undefined],
   ['the server has a problem', MutationStatus.INTERNAL_SERVER_ERROR],
