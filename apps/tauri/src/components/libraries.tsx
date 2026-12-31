@@ -197,7 +197,7 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
                 />
                 Copy to a folder every day
               </label>
-              <p className="break-all text-muted-foreground">
+              <p className="wrap-anywhere text-muted-foreground">
                 {folder ??
                   'Pick a folder on another drive. Without a copy, it is lost if this device breaks.'}
               </p>
