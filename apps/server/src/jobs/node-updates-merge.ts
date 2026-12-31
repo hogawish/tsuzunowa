@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import ms from 'ms';
 
 import { UpdateMergeMetadata } from '@colanode/core';
@@ -242,7 +243,21 @@ const mergeUpdatesGroup = async (
     }
 
     await database.transaction().execute(async (trx) => {
+      // In the order in which every other writer takes them.
+      await sql`
+        SELECT 1 FROM node_paths
+        WHERE ancestor_id = ${lastUpdate.root_id}
+          AND descendant_id = ${lastUpdate.root_id}
+          AND workspace_id = ${lastUpdate.workspace_id}
+        FOR SHARE
+      `.execute(trx);
       await trx
+        .selectFrom('nodes')
+        .select('id')
+        .where('id', '=', nodeId)
+        .forNoKeyUpdate()
+        .execute();
+      const { revision } = await trx
         .updateTable('node_updates')
         .set({
           data: mergedState,
@@ -252,6 +267,18 @@ const mergeUpdatesGroup = async (
           ]),
         })
         .where('id', '=', lastUpdate.id)
+        // It can have changed since it was read, and then nothing is merged.
+        .where('revision', '=', lastUpdate.revision)
+        .returning('revision')
+        .executeTakeFirstOrThrow();
+
+      // The merged update has a new revision. An edit that took its own before
+      // that must not follow it, as devices would pass over the edit. This
+      // makes the edit begin again.
+      await trx
+        .updateTable('nodes')
+        .set({ revision })
+        .where('id', '=', nodeId)
         .execute();
 
       await trx

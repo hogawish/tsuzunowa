@@ -115,6 +115,11 @@ export const serverConfigSchema = z.object({
   filesOnOpen: z.boolean().optional(),
   /** What is archived is left out of the sync, and handed over on request. */
   archives: z.boolean().optional(),
+  /**
+   * A stream does not pass a change that is still being written, and a device
+   * can compare what it holds with what the server has.
+   */
+  nodeCheck: z.boolean().optional(),
 });
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;
