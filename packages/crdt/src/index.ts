@@ -25,6 +25,8 @@ import { applyOlderEdit, type EditResult } from './older-edits';
 
 export { holdsBlockText } from './older-edits';
 
+export { mergeText, movePosition } from './merge-text';
+
 export const encodeState = (state: Uint8Array) => {
   return fromUint8Array(state);
 };

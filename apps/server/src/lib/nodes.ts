@@ -176,6 +176,61 @@ export const waitForSpaceMoves = async (
     .execute();
 };
 
+const fetchTombstoneRoots = async (
+  nodeId: string,
+  connection: Kysely<DatabaseSchema> = database
+) =>
+  connection
+    .selectFrom('node_tombstones')
+    .select(['root_id', 'workspace_id'])
+    .where('id', '=', nodeId)
+    .orderBy('root_id')
+    .execute();
+
+/**
+ * Answers a creation of a node that was deleted since. The creation did take
+ * place, so the device is told so. It can have read past the tombstone by now
+ * and still show the node, so the tombstone is handed out once more.
+ */
+const answerDeletedNode = async (
+  workspaceId: string,
+  nodeId: string,
+  tombstones: { root_id: string; workspace_id: string }[]
+): Promise<MutationStatus> => {
+  if (tombstones.some((row) => row.workspace_id !== workspaceId))
+    return MutationStatus.NOT_FOUND;
+
+  await database.transaction().execute(async (trx) => {
+    for (const { root_id } of tombstones) await waitForSpaceMoves(trx, root_id);
+    // Nothing is waited for any more once a revision has been taken. It is
+    // taken by an insert, as that of every other tombstone.
+    await trx
+      .selectFrom('node_tombstones')
+      .select('id')
+      .where('id', '=', nodeId)
+      .where('workspace_id', '=', workspaceId)
+      .orderBy('root_id')
+      .forUpdate()
+      .execute();
+    await sql`
+      INSERT INTO node_tombstones
+        (id, root_id, workspace_id, node_revision, deleted_at, deleted_by)
+      SELECT id, root_id, workspace_id, node_revision, deleted_at, deleted_by
+      FROM node_tombstones
+      WHERE id = ${nodeId} AND workspace_id = ${workspaceId}
+      ON CONFLICT (id, root_id) DO UPDATE SET revision = excluded.revision
+    `.execute(trx);
+  });
+  for (const { root_id } of tombstones)
+    eventBus.publish({
+      type: 'node.deleted',
+      nodeId,
+      rootId: root_id,
+      workspaceId,
+    });
+  return MutationStatus.OK;
+};
+
 export const fetchNodeUpdates = async (
   nodeId: string,
   db = database
@@ -563,18 +618,37 @@ const adaptLateAttributes = async (
   };
 };
 
+class NodeDeletedError extends Error {}
+
 export const createNodeFromMutation = async (
   workspace: WorkspaceContext,
   mutation: CreateNodeMutationData
 ): Promise<MutationStatus> => {
   const lap = nodeTimingEnabled ? nodeTiming.getStore()?.laps() : undefined;
-  const existingNode = await fetchNode(mutation.nodeId);
+  // Asked for together, as an import creates many nodes one after another.
+  const known = await database
+    .selectFrom('nodes')
+    .select(['workspace_id', sql<string | null>`null`.as('left_root_id')])
+    .where('id', '=', mutation.nodeId)
+    .unionAll(
+      database
+        .selectFrom('node_tombstones')
+        .select(['workspace_id', 'root_id as left_root_id'])
+        .where('id', '=', mutation.nodeId)
+    )
+    .execute();
   lap?.('existing');
+  const existingNode = known.find((row) => row.left_root_id === null);
   if (existingNode) {
     return existingNode.workspace_id === workspace.id
       ? MutationStatus.OK
       : MutationStatus.NOT_FOUND;
   }
+  const tombstones = known.flatMap(({ workspace_id, left_root_id }) =>
+    left_root_id ? [{ workspace_id, root_id: left_root_id }] : []
+  );
+  if (tombstones.length > 0)
+    return answerDeletedNode(workspace.id, mutation.nodeId, tombstones);
 
   const ydoc = new YDoc(mutation.data);
   let attributes = ydoc.getObject<NodeAttributes>();
@@ -653,13 +727,21 @@ export const createNodeFromMutation = async (
         return null;
       }
       if (parentId) {
-        const parent = await trx
+        // Held until the node is there, so that none of what it is in can be
+        // deleted without it. Moves come first, and then the deepest node, as
+        // everywhere else that takes several of these.
+        await waitForSpaceMoves(trx, rootId);
+        const ids = tree.map((node) => node.id).reverse();
+        const held = await trx
           .selectFrom('nodes')
-          .select(['id', 'root_id'])
-          .where('id', '=', parentId)
+          .select('root_id')
+          .where('id', 'in', ids)
           .where('workspace_id', '=', workspace.id)
-          .executeTakeFirst();
-        if (!parent || parent.root_id !== rootId) return null;
+          .orderBy(sql`array_position(${ids}::varchar[], id)`)
+          .forKeyShare()
+          .execute();
+        if (held.length < ids.length) return 'gone' as const;
+        if (held.some((node) => node.root_id !== rootId)) return null;
       }
       if (
         attributes.type === 'space' &&
@@ -708,10 +790,15 @@ export const createNodeFromMutation = async (
         })
         .executeTakeFirst();
 
-      lap?.('insertNode');
       if (!createdNode) {
         throw new Error('Failed to create node');
       }
+      // The same creation, sent twice, can have been carried out and undone by
+      // a deletion since the look above. Nobody else can create the node while
+      // this row is held, so nothing comes in between any more.
+      if ((await fetchTombstoneRoots(mutation.nodeId, trx)).length > 0)
+        throw new NodeDeletedError();
+      lap?.('insertNode');
 
       let createdCollaborations: SelectCollaboration[] = [];
 
@@ -728,6 +815,7 @@ export const createNodeFromMutation = async (
 
     lap?.('transactionEnd');
     if (!result) return MutationStatus.FORBIDDEN;
+    if (result === 'gone') return MutationStatus.NOT_FOUND;
     const { createdCollaborations } = result;
 
     eventBus.publish({
@@ -749,6 +837,12 @@ export const createNodeFromMutation = async (
     lap?.('publish');
     return MutationStatus.CREATED;
   } catch (error) {
+    if (error instanceof NodeDeletedError)
+      return answerDeletedNode(
+        workspace.id,
+        mutation.nodeId,
+        await fetchTombstoneRoots(mutation.nodeId)
+      );
     logger.error(error, `Failed to create node transaction`);
     return MutationStatus.INTERNAL_SERVER_ERROR;
   }
@@ -1091,9 +1185,13 @@ const tryDeleteNodeFromMutation = async (
       .executeTakeFirst();
 
     if (upload) {
-      await deleteStoredFile(upload);
-
-      await deleteUploadRow(upload.file_id, upload.upload_id);
+      try {
+        await deleteStoredFile(upload);
+        await deleteUploadRow(upload.file_id, upload.upload_id);
+      } catch (error) {
+        // The cleanup below removes it as well, and the node is gone already.
+        logger.warn(error, 'Could not remove the file of a deleted node');
+      }
     }
   }
 
@@ -1104,13 +1202,18 @@ const tryDeleteNodeFromMutation = async (
     workspaceId: workspace.id,
   });
 
-  await jobService.addJob({
-    type: 'node.clean',
-    nodeId: mutation.nodeId,
-    parentId: node.parent_id,
-    workspaceId: workspace.id,
-    userId: workspace.user.id,
-  });
+  try {
+    await jobService.addJob({
+      type: 'node.clean',
+      nodeId: mutation.nodeId,
+      parentId: node.parent_id,
+      workspaceId: workspace.id,
+      userId: workspace.user.id,
+    });
+  } catch (error) {
+    // The deletion stands. The scan for unfinished cleanups finds this one.
+    logger.error(error, 'Could not queue the cleanup of a deleted node');
+  }
 
   return MutationStatus.OK;
 };

@@ -9,6 +9,7 @@ import { emailVerifySendHandler } from '@colanode/server/jobs/email-verify-send'
 import { emailWorkspaceInvitationSendHandler } from '@colanode/server/jobs/email-workspace-invitation-send';
 import { fieldChangeHandler } from '@colanode/server/jobs/field-change';
 import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
+import { nodeCleanScanHandler } from '@colanode/server/jobs/node-clean-scan';
 import { nodeUpdatesMergeHandler } from '@colanode/server/jobs/node-updates-merge';
 import { notionMigrationHandler } from '@colanode/server/jobs/notion-migration';
 import { notionPageScanHandler } from '@colanode/server/jobs/notion-page-transfer';
@@ -40,6 +41,7 @@ export const jobHandlerMap: JobHandlerMap = {
   'email.workspace.invitation.send': emailWorkspaceInvitationSendHandler,
   'workspace.clean': workspaceCleanHandler,
   'node.clean': nodeCleanHandler,
+  'node.clean.scan': nodeCleanScanHandler,
   // 'node.embed': nodeEmbedHandler,
   // 'document.embed': documentEmbedHandler,
   // 'assistant.respond': assistantRespondHandler,
