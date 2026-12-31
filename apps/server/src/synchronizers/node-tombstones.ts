@@ -68,6 +68,7 @@ export class NodeTombstoneSynchronizer extends BaseSynchronizer<SyncNodeTombston
   }
 
   public async readNodeTombstones() {
+    const position = await this.readPosition('node_tombstones', this.input.rootId);
     const rows = await database
       .selectFrom('node_tombstones')
       .leftJoin('nodes', 'nodes.id', 'node_tombstones.id')
@@ -75,6 +76,7 @@ export class NodeTombstoneSynchronizer extends BaseSynchronizer<SyncNodeTombston
       .select('nodes.root_id as current_root_id')
       .where('node_tombstones.root_id', '=', this.input.rootId)
       .where('node_tombstones.revision', '>', this.cursor)
+      .where('node_tombstones.revision', '<=', position)
       .orderBy('node_tombstones.revision', 'asc')
       .limit(100)
       .execute();

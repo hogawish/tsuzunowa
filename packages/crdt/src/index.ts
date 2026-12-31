@@ -14,6 +14,8 @@ import {
 
 import { isContainer, makeContainer } from './containers';
 
+export { mergeText, movePosition } from './merge-text';
+
 export const encodeState = (state: Uint8Array) => {
   return fromUint8Array(state);
 };

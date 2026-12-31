@@ -97,7 +97,16 @@ const initializeApp = async () => {
     }
   );
   window.addEventListener('pagehide', (event) => {
-    if (!event.persisted) connection.close();
+    // Kept for the back button, the page stops like a frozen one.
+    if (event.persisted) connection.suspend();
+    else connection.close();
+  });
+  document.addEventListener('freeze', () => connection.suspend());
+  document.addEventListener('resume', () => connection.resume());
+  // A page on screen runs, whatever the browser said before.
+  window.addEventListener('pageshow', () => connection.resume());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') connection.resume();
   });
 
   window.colanode = {
@@ -109,8 +118,7 @@ const initializeApp = async () => {
       await connection.call((api) => api.reset(), true);
       window.location.reload();
     },
-    executeMutation: (input) =>
-      connection.call((api) => api.executeMutation(input), true),
+    executeMutation: (input) => connection.change(input),
     executeQuery: (input) =>
       diagnostics.track(
         'read',
@@ -124,8 +132,7 @@ const initializeApp = async () => {
           : 'subscribe',
         connection.subscribe(key, input)
       ),
-    saveTempFile: (file) =>
-      connection.call((api) => api.saveTempFile(file), true),
+    saveTempFile: (file) => connection.saveTempFile(file),
     unsubscribeQuery: (key) => connection.unsubscribe(key),
     openExternalUrl: async (url) => {
       openExternalUrl(url);

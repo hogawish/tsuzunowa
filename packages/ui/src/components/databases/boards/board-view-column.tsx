@@ -39,6 +39,7 @@ export const BoardViewColumn = () => {
         recordId: item.recordId,
         databaseId: database.id,
         fieldId: field.id,
+        before: record.fields[field.id] ?? null,
         value,
       });
       if (!result.success) throw new Error(result.error.message);

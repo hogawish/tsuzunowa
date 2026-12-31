@@ -1,9 +1,9 @@
 import { eq, inArray, useLiveQuery } from '@tanstack/react-db';
 import { X } from 'lucide-react';
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useState } from 'react';
 
 import { LocalRecordNode } from '@colanode/client/types';
-import { RelationFieldAttributes, StringArrayFieldValue } from '@colanode/core';
+import { RelationFieldAttributes } from '@colanode/core';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { RecordSearch } from '@colanode/ui/components/records/record-search';
 import { Badge } from '@colanode/ui/components/ui/badge';
@@ -18,7 +18,7 @@ import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
 import { useIsArchived } from '@colanode/ui/hooks/use-is-archived';
-import { useRecordField } from '@colanode/ui/hooks/use-record-field';
+import { useRecordList } from '@colanode/ui/hooks/use-record-list';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface RecordRelationValueProps {
@@ -71,15 +71,10 @@ export const RecordRelationValue = ({
 }: RecordRelationValueProps) => {
   const workspace = useWorkspace();
   const record = useRecord();
-  const { value, setValue, clearValue } = useRecordField<StringArrayFieldValue>(
-    {
-      field,
-    }
-  );
+  const { ids: relationIds, setListed } = useRecordList(field);
 
   const [open, setOpen] = useState(false);
 
-  const relationIds = useMemo(() => value?.value ?? [], [value]);
   const relationsQuery = useLiveQuery(
     (q) => {
       if (relationIds.length === 0 || !field.databaseId) {
@@ -152,18 +147,7 @@ export const RecordRelationValue = ({
                       onClick={() => {
                         if (!record.canEdit || readOnly) return;
 
-                        const newRelations = relationIds.filter(
-                          (id) => id !== relation.id
-                        );
-
-                        if (newRelations.length === 0) {
-                          clearValue();
-                        } else {
-                          setValue({
-                            type: 'string_array',
-                            value: newRelations,
-                          });
-                        }
+                        setListed(relation.id, false);
                       }}
                     />
                   )}
@@ -182,18 +166,10 @@ export const RecordRelationValue = ({
             onSelect={(selectedRecord) => {
               if (!record.canEdit || readOnly) return;
 
-              const newRelations = relationIds.includes(selectedRecord.id)
-                ? relationIds.filter((id) => id !== selectedRecord.id)
-                : [...relationIds, selectedRecord.id];
-
-              if (newRelations.length === 0) {
-                clearValue();
-              } else {
-                setValue({
-                  type: 'string_array',
-                  value: newRelations,
-                });
-              }
+              setListed(
+                selectedRecord.id,
+                !relationIds.includes(selectedRecord.id)
+              );
 
               setOpen(false);
             }}

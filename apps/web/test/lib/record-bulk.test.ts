@@ -24,6 +24,7 @@ describe('record bulk field editing', () => {
     const next = setRecordField(record, {
       databaseId: 'db',
       fieldId: 'status',
+      before: null,
       value: { type: 'string', value: 'new' },
     });
     expect(next.fields.note).toEqual(record.fields.note);
@@ -33,6 +34,7 @@ describe('record bulk field editing', () => {
     const cleared = setRecordField(next, {
       databaseId: 'db',
       fieldId: 'status',
+      before: null,
       value: null,
     });
     expect(cleared.fields.status).toBeUndefined();
@@ -40,7 +42,7 @@ describe('record bulk field editing', () => {
     // What the cell held before the type of its column was changed goes too.
     const emptied = setRecordField(
       next,
-      { databaseId: 'db', fieldId: 'status', value: null },
+      { databaseId: 'db', fieldId: 'status', before: null, value: null },
       {
         id: 'status',
         type: 'select',
@@ -54,6 +56,49 @@ describe('record bulk field editing', () => {
     );
     expect(emptied.fields).toEqual({});
   });
+  it('keeps an option added meanwhile, if it is told what was there before', () => {
+    const list = (...value: string[]) => ({
+      type: 'string_array' as const,
+      value,
+    });
+    const move = (before?: ReturnType<typeof list>) =>
+      setRecordField(
+        {
+          type: 'record',
+          parentId: 'db',
+          databaseId: 'db',
+          name: 'Row',
+          fields: { tags: list('todo', 'theirs') },
+        },
+        { databaseId: 'db', fieldId: 'tags', before, value: list('done') }
+      ).fields.tags;
+    expect(move(list('todo'))).toEqual(list('theirs', 'done'));
+    expect(move()).toEqual(list('done'));
+  });
+  it('leaves a cell alone that somebody else emptied first', () => {
+    const row: RecordAttributes = {
+      type: 'record',
+      parentId: 'db',
+      databaseId: 'db',
+      name: 'Row',
+      // From before the type of the column was changed.
+      fields: { earlier: { type: 'text', value: 'Human note' } },
+    };
+    const clear = (before: { type: 'number'; value: number } | null) =>
+      setRecordField(
+        row,
+        { databaseId: 'db', fieldId: 'count', before, value: null },
+        {
+          id: 'count',
+          type: 'number',
+          name: 'Count',
+          index: 'a0',
+          previous: [{ id: 'earlier', type: 'text' }],
+        }
+      ).fields;
+    expect(clear({ type: 'number', value: 1 })).toEqual(row.fields);
+    expect(clear(null)).toEqual({});
+  });
   it('rejects a moved record instead of changing another database', () => {
     expect(() =>
       setRecordField(
@@ -64,7 +109,7 @@ describe('record bulk field editing', () => {
           name: '',
           fields: {},
         },
-        { databaseId: 'db', fieldId: 'x', value: null }
+        { databaseId: 'db', fieldId: 'x', before: null, value: null }
       )
     ).toThrow('no longer in this database');
   });

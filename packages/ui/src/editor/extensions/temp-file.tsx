@@ -4,6 +4,7 @@ import { ReactNodeViewRenderer } from '@tiptap/react';
 
 import { TempFile } from '@colanode/client/types';
 import { TempFileNodeView } from '@colanode/ui/editor/views';
+import { addFiles, PageClosedError } from '@colanode/ui/lib/add-files';
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -57,6 +58,13 @@ export const TempFileNode = Node.create({
   },
   addProseMirrorPlugins() {
     const editor = this.editor;
+    const add = (files: File[]) =>
+      void addFiles(files, async (file) => {
+        const tempFile = await window.colanode.saveTempFile(file);
+        if (editor.isDestroyed) throw new PageClosedError();
+        editor.commands.addTempFile(tempFile);
+      });
+
     return [
       new Plugin({
         key: new PluginKey('temp-file-paste'),
@@ -67,12 +75,7 @@ export const TempFileNode = Node.create({
               return false;
             }
 
-            (async () => {
-              for (const file of files) {
-                const tempFile = await window.colanode.saveTempFile(file);
-                editor.commands.addTempFile(tempFile);
-              }
-            })();
+            add(files);
 
             return true;
           },
@@ -87,12 +90,7 @@ export const TempFileNode = Node.create({
               return false;
             }
 
-            (async () => {
-              for (const file of files) {
-                const tempFile = await window.colanode.saveTempFile(file);
-                editor.commands.addTempFile(tempFile);
-              }
-            })();
+            add(files);
 
             return true;
           },

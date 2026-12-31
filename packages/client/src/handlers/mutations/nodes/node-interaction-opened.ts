@@ -31,6 +31,8 @@ export class NodeInteractionOpenedMutationHandler
       };
     }
 
+    workspace.syncRepair?.open(node.rootId);
+
     const existingInteraction = await workspace.database
       .selectFrom('node_interactions')
       .selectAll()
