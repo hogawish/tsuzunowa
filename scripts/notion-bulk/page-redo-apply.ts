@@ -84,6 +84,28 @@ export async function applyRedo(
     write: (archive: ReadonlyMap<string, ArchiveFile>) => Promise<void>
   ) => Promise<void>
 ): Promise<RedoResult> {
+  if (!plan.uploads.length)
+    return write(client, plan, memory, keepMemory, new Map());
+  let result: RedoResult | undefined;
+  // Opened first: without the export nothing is written at all.
+  await open(async (archive) => {
+    for (const { path, size } of plan.uploads)
+      assert(
+        archive.get(path)?.size === size,
+        'The export no longer has this attachment: ' + path
+      );
+    result = await write(client, plan, memory, keepMemory, archive);
+  });
+  return result!;
+}
+
+async function write(
+  client: RedoWriter,
+  plan: RedoPlan,
+  memory: RedoMemory,
+  keepMemory: () => Promise<void>,
+  archive: ReadonlyMap<string, ArchiveFile>
+): Promise<RedoResult> {
   const result: RedoResult = { busy: [], notMoved: [] };
   const send = async (mutations: Mutation[], title: string) => {
     for (const { status } of await client.mutate(mutations))
@@ -133,31 +155,22 @@ export async function applyRedo(
     await keepMemory();
   }
 
-  if (plan.uploads.length)
-    await open(async (archive) => {
-      for (const { id, path, size } of plan.uploads) {
-        const file = archive.get(path);
-        assert(
-          file && file.size === size,
-          'The export no longer has this attachment: ' + path
-        );
-        await client.upload(
-          {
-            id,
-            owner: '',
-            path,
-            size,
-            location: null,
-            hash: null,
-            // It may have been under way when an earlier run stopped.
-            upload_started: 1,
-          },
-          file,
-          () => {},
-          false
-        );
-      }
-    });
+  for (const { id, path, size } of plan.uploads)
+    await client.upload(
+      {
+        id,
+        owner: '',
+        path,
+        size,
+        location: null,
+        hash: null,
+        // It may have been under way when an earlier run stopped.
+        upload_started: 1,
+      },
+      archive.get(path)!,
+      () => {},
+      false
+    );
 
   for (const body of plan.bodies) {
     if (body.created) {

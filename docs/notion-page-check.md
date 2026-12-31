@@ -123,7 +123,8 @@ The ZIP of the plan has to be kept, because attachments are read from it.
 
 The text, the title, each value and the place are compared with what the import
 wrote. What somebody changed is left alone and shown next to what the export
-has. Add `--overwrite=ADDRESS` for each page where the export should win. A
+has. An attachment that only such a text would show is not added either. Add
+`--overwrite=ADDRESS` for each page where the export should win. A
 page, database or file that somebody added to the text stays, at the end.
 
 A page somebody put back by hand is not added a second time: a child with the
@@ -133,7 +134,9 @@ same name is reported instead.
 
 The command reads everything again and says whether anything is left. What was
 there before is saved in `output`, in a directory named after the page. There
-is no command that puts it back.
+is no command that puts it back. Use this command, not the check, to look at the
+page again: the check compares with the import and reports what was redone as
+people's changes.
 
 `output` also holds `redone.json`, which notes what was added and written. Keep
 it and keep using the same `output`: without it, a later run would take these

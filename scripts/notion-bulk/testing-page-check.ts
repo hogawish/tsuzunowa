@@ -30,7 +30,12 @@ export type Item = {
   notionId?: string;
   fields?: Record<string, unknown>;
   /** Text of each paragraph, or the key of an item the block shows. */
-  body?: (string | { file: string } | { database: string; inline?: boolean })[];
+  body?: (
+    | string
+    | { text: string; href: string }
+    | { file: string }
+    | { database: string; inline?: boolean }
+  )[];
   files?: string[];
 };
 
@@ -117,6 +122,21 @@ export async function writePlan(
                   ...base,
                   type: 'paragraph',
                   content: [{ type: 'text', text: line }],
+                },
+              ];
+            if ('text' in line)
+              return [
+                block,
+                {
+                  ...base,
+                  type: 'paragraph',
+                  content: [
+                    {
+                      type: 'text',
+                      text: line.text,
+                      marks: [{ type: 'link', attrs: { href: line.href } }],
+                    },
+                  ],
                 },
               ];
             return [

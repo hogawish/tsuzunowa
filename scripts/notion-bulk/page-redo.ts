@@ -307,7 +307,17 @@ export class PageRedo {
       node: (id) => this.at(id),
       notion: (id) => {
         const found = this.inOld(id).filter(({ created }) => created === 1);
-        return found.length === 1 ? found[0]!.id : undefined;
+        if (found.length) return found.length === 1 ? found[0]!.id : undefined;
+        // Added by this run or an earlier one.
+        const added = new Set(
+          [
+            ...['page', 'database', 'record'].map(
+              (type) => this.memory.ids[type + ':' + id]
+            ),
+            ...this.inSource(id).map((node) => this.at(node.id)),
+          ].filter((node) => node !== undefined)
+        );
+        return added.size === 1 ? [...added][0] : undefined;
       },
       notionUrl,
       name: (id) => this.source.fileName(id),
@@ -404,6 +414,18 @@ export class PageRedo {
       await this.body(plan, page);
       if (!page.created) await this.attributes(plan, page);
     }
+    // Text that is left alone does not show an attachment added now.
+    const kept = new Set(
+      plan.edited.flatMap(({ id, what }) => (what === 'body' ? [id] : []))
+    );
+    const shown = JSON.stringify([plan.bodies, plan.values]);
+    const unseen = new Set(
+      plan.creates.flatMap(({ id, kind, parentId }) =>
+        kind === 'file' && kept.has(parentId) && !shown.includes(id) ? [id] : []
+      )
+    );
+    plan.creates = plan.creates.filter(({ id }) => !unseen.has(id));
+    plan.uploads = plan.uploads.filter(({ id }) => !unseen.has(id));
     return plan;
   }
 

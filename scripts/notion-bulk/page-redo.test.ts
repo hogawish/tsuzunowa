@@ -362,6 +362,12 @@ test('leaves alone what people changed until told otherwise', () =>
     const [edit] = found.edited;
     assert.equal(edit?.what, 'body');
     assert.deepEqual(edit.now, ['Welcome, all', '[page] Mine']);
+    assert.deepEqual(
+      found.creates.map(({ title }) => title),
+      ['Lost'],
+      'An attachment the text would not show is not added'
+    );
+    assert.deepEqual(found.uploads, []);
     await apply(found);
     assert.deepEqual(server.lines(at), ['Welcome, all', '[page] Mine']);
 
@@ -587,7 +593,14 @@ test('takes one page exported again, by its Notion ID', () =>
       'one',
       [
         {
-          ...team(['Welcome', 'Written later'], []),
+          ...team(
+            [
+              'Welcome',
+              'Written later',
+              { text: 'Lost', href: 'https://www.notion.so/Lost-' + notion(3) },
+            ],
+            []
+          ),
           path: 'Export/Team ' + notion(1) + '.html',
         },
         {
@@ -601,7 +614,12 @@ test('takes one page exported again, by its Notion ID', () =>
     const found = await plan(at);
     assert.deepEqual(found.moves, []);
     await apply(found);
-    assert.deepEqual(server.lines(at), ['Welcome', 'Written later']);
+    assert.deepEqual(server.lines(at), ['Welcome', 'Written later', 'Lost']);
+    // A link to a page added just now leads there, not to Notion.
+    assert.match(
+      JSON.stringify(server.content(at)),
+      new RegExp('/' + idOf('one', 'page', 'Lost') + '"')
+    );
     assert.deepEqual(server.inside(at), ['Deep', 'Lost', 'Notes']);
     assert.equal(changesAnything(await plan(at)), false);
   }));

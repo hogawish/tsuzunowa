@@ -23,8 +23,9 @@ const en = {
   title: (now: string, next: string) =>
     `Change the title "${now}" to "${next}"`,
   values: (title: string) => `Change the values of "${title}"`,
-  now: 'now',
-  next: 'after',
+  now: 'goes away',
+  next: 'is added',
+  here: 'only in Tsuzunowa',
   same: 'The words are the same. The formatting or the order differs.',
   empty: '(empty)',
   more: (n: number) => `… and ${n} more`,
@@ -36,7 +37,7 @@ const en = {
     place: 'place',
   } as Record<string, string>,
   overwrite: 'To replace them with what the export has, add',
-  source: 'export',
+  source: 'only in the export',
   left: 'What this does not bring over',
   why: {
     column: 'No column of that name and type',
@@ -84,15 +85,16 @@ const ja: typeof en = {
   body: (title) => `「${title}」の本文を入れ替える`,
   title: (now, next) => `題名「${now}」を「${next}」に変える`,
   values: (title) => `「${title}」の値を変える`,
-  now: 'いま',
-  next: '入れたあと',
+  now: 'なくなる',
+  next: '増える',
+  here: 'Tsuzunowaだけにある',
   same: '文字は同じです。書式か順番が違います。',
   empty: '(空)',
   more: (n) => `… ほか${n}件`,
   edited: '取り込みのあとに、人が直した所です。上書きしません。',
   what: { body: '本文', title: '題名', values: '値', place: '場所' },
   overwrite: '書き出しの内容で上書きするなら、次を付けてください:',
-  source: '書き出し',
+  source: '書き出しだけにある',
   left: '入れられないもの',
   why: {
     column: '同じ名前と種類の列がありません',
@@ -170,14 +172,21 @@ export function redoReport(
     '  ' + link(plan.target.id),
   ];
   if (plan.copiedFrom) out.push(`${t.from}:`, '  ' + link(plan.copiedFrom.id));
-  const compare = (now: string[], next: string[], after: string) => {
+  const compare = (
+    now: string[],
+    next: string[],
+    before: string,
+    after: string
+  ) => {
     const differs = difference(now, next);
     if (!differs.now.length && !differs.next.length) {
       out.push('    ' + t.same);
       return;
     }
-    out.push(`    ${t.now}:`, ...lines(language, differs.now, '      - '));
-    out.push(`    ${after}:`, ...lines(language, differs.next, '      + '));
+    if (differs.now.length)
+      out.push(`    ${before}:`, ...lines(language, differs.now, '      - '));
+    if (differs.next.length)
+      out.push(`    ${after}:`, ...lines(language, differs.next, '      + '));
   };
   out.push('');
   if (approval) out.push(t.heading);
@@ -192,7 +201,7 @@ export function redoReport(
   for (const { title, now, next, created } of plan.bodies)
     if (!created) {
       out.push('  ' + t.body(plain(title)));
-      compare(now, next, t.next);
+      compare(now, next, t.now, t.next);
     }
   for (const change of plan.values) {
     if (change.name !== undefined)
@@ -209,7 +218,7 @@ export function redoReport(
     out.push('', t.edited);
     for (const { title, what, now, source } of plan.edited) {
       out.push(`  ${plain(title)}: ${t.what[what]}`);
-      compare(now, source, t.source);
+      compare(now, source, t.here, t.source);
     }
     out.push('  ' + t.overwrite);
     for (const id of new Set(plan.edited.map(({ id }) => id)))
