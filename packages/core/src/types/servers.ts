@@ -119,6 +119,8 @@ export const serverConfigSchema = z.object({
   filesOnOpen: z.boolean().optional(),
   /** What is archived is left out of the sync, and handed over on request. */
   archives: z.boolean().optional(),
+  /** For how long what is deleted can be restored. Not at all if left out. */
+  trashDays: z.number().optional(),
   /** Which form of bodies the server can work with. See `BODY_FORM`. */
   bodyForm: z.number().optional(),
   /**

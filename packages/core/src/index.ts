@@ -68,6 +68,7 @@ export * from './types/database-ahead';
 export * from './types/node-ahead';
 export * from './types/file-ahead';
 export * from './types/field-change';
+export * from './types/deleted-node';
 export * from './types/node-archive';
 export * from './lib/agent-input';
 export * from './lib/cell-text';

@@ -135,7 +135,7 @@ export const ViewSettings = ({ children, className }: ViewSettingsProps) => {
       {openDelete && (
         <NodeDeleteDialog
           title="Delete this view?"
-          description="This permanently deletes this view and its settings. The database records are kept."
+          description="This deletes this view and its settings. The database records are kept."
           id={view.id}
           open={openDelete}
           onOpenChange={setOpenDelete}

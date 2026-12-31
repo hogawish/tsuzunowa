@@ -29,6 +29,7 @@ vi.mock('@colanode/server/lib/config', () => ({
     chat: { enabled: true },
     account: { google: { enabled: false } },
     scopedDocumentSync: false,
+    trash: { days: 0 },
   },
 }));
 vi.mock('@colanode/server/lib/agent-keys', () => ({}));

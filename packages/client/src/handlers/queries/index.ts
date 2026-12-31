@@ -42,6 +42,7 @@ import { BrowserStorageUsageQueryHandler } from './apps/browser-storage-usage';
 import { MetadataListQueryHandler } from './apps/metadata-list';
 import { TabsListQueryHandler } from './apps/tabs-list';
 import { AvatarGetQueryHandler } from './avatars/avatar-get';
+import { KeptValuesListQueryHandler } from './changes/kept-values-list';
 import { UndoneChangesListQueryHandler } from './changes/undone-changes-list';
 import { BodySearchQueryHandler } from './documents/body-search';
 import {
@@ -177,6 +178,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'change.history.body': new ChangeHistoryBodyQueryHandler(app),
     'document.state.get': new DocumentStateGetQueryHandler(app),
     'document.outbox.get': new DocumentOutboxGetQueryHandler(app),
+    'kept.values.list': new KeptValuesListQueryHandler(app),
     'undone.changes.list': new UndoneChangesListQueryHandler(app),
     'document.updates.list': new DocumentUpdatesListQueryHandler(app),
     'upload.list': new UploadListQueryHandler(app),

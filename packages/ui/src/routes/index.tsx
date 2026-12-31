@@ -75,6 +75,10 @@ import {
   browserStorageRoute,
 } from '@colanode/ui/routes/workspace/storage';
 import {
+  workspaceTrashMaskRoute,
+  workspaceTrashRoute,
+} from '@colanode/ui/routes/workspace/trash';
+import {
   workspaceUploadsMaskRoute,
   workspaceUploadsRoute,
 } from '@colanode/ui/routes/workspace/uploads';
@@ -98,6 +102,7 @@ export const routeTree = rootRoute.addChildren([
     sharedPageRoute,
     sharedDatabaseRoute,
     workspaceDownloadsRoute,
+    workspaceTrashRoute,
     workspaceUploadsRoute,
     workspaceUsersRoute,
     workspaceGroupsRoute,
@@ -122,6 +127,7 @@ export const routeTree = rootRoute.addChildren([
     workspaceGroupsMaskRoute,
     workspaceUploadsMaskRoute,
     workspaceDownloadsMaskRoute,
+    workspaceTrashMaskRoute,
     accountSettingsMaskRoute,
     serverAdministrationMaskRoute,
     serverAdministrationSectionMaskRoute,

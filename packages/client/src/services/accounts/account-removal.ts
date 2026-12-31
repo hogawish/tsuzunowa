@@ -20,7 +20,9 @@ export const removeAccountFromDevice = async (
   accountId: string,
   requireSignedOut = false
 ): Promise<boolean> => {
-  return app.accountSessions.run(accountId, async () => {
+  // From here on, as the account goes last. It is only undone if it stays.
+  const resume = app.getAccount(accountId)?.socket.pause();
+  const removal = app.accountSessions.run(accountId, async () => {
     const account = app.getAccount(accountId);
     if (requireSignedOut) {
       const current = await app.database
@@ -78,6 +80,7 @@ export const removeAccountFromDevice = async (
 
     return !!(account || row || workspaces.length > 0);
   });
+  return removal.finally(resume);
 };
 
 /**

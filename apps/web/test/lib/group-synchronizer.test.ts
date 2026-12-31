@@ -122,7 +122,11 @@ it('drains an in-flight processor when revoked and never resumes a destroyed roo
   const workspace = {
     userId: 'member',
     workspaceId: 'workspace',
-    account: { id: 'account', app: {}, socket: { isConnected: () => true, send } },
+    account: {
+      id: 'account',
+      app: {},
+      socket: { isConnected: () => true, send },
+    },
     database: {
       selectFrom: () => chain,
       insertInto: vi.fn(() => chain),
@@ -212,7 +216,11 @@ it('retries from a durable cursor and pauses on a repeatedly failing item', asyn
     userId: 'member',
     workspaceId: 'workspace',
     workspace: { name: 'Synthetic workspace' },
-    account: { id: 'account', app: {}, socket: { isConnected: () => true, send } },
+    account: {
+      id: 'account',
+      app: {},
+      socket: { isConnected: () => true, send },
+    },
     database: { selectFrom: () => readChain, insertInto: () => writeChain },
   };
   const synchronizer = new Synchronizer(
@@ -285,8 +293,13 @@ it('retries from a durable cursor and pauses on a repeatedly failing item', asyn
       false
     );
     const sends = send.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(60000);
+    await vi.advanceTimersByTimeAsync(59_999);
     expect(send).toHaveBeenCalledTimes(sends);
+    // It goes on by itself, and says again that it is behind.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).toHaveBeenCalledTimes(sends + 1);
+    await receive(['5', '6']);
+    expect(onSyncState).toHaveBeenCalledTimes(2);
 
     processingFails = false;
     eventBus.publish({

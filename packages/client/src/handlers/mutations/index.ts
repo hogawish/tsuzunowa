@@ -4,12 +4,13 @@ import { MutationMap } from '@colanode/client/mutations';
 import { AppService } from '@colanode/client/services';
 
 import { AccountApprovalMutationHandler } from './accounts/account-approval';
-import { AccountSuspensionMutationHandler } from './accounts/account-suspension';
 import { AccountLogoutMutationHandler } from './accounts/account-logout';
 import { AccountPasswordChangeMutationHandler } from './accounts/account-password-change';
+import { AccountSuspensionMutationHandler } from './accounts/account-suspension';
 import { AccountUpdateMutationHandler } from './accounts/account-update';
 import { AccountVerificationMutationHandler } from './accounts/account-verification';
 import { AgentKeyMutationHandler } from './accounts/agent-key';
+import { ConnectionWakeMutationHandler } from './accounts/connection-wake';
 import {
   IpRestrictionChangeMutationHandler,
   IpRestrictionFinishMutationHandler,
@@ -48,6 +49,7 @@ import {
   ProviderLoginMutationHandler,
 } from './auth/provider-login';
 import { AvatarUploadMutationHandler } from './avatars/avatar-upload';
+import { KeptValueForgetMutationHandler } from './changes/kept-value-forget';
 import { UndoneChangesClearMutationHandler } from './changes/undone-changes-clear';
 import { ChatCreateMutationHandler } from './chats/chat-create';
 import { DocumentRestoreMutationHandler } from './documents/document-restore';
@@ -77,6 +79,7 @@ import { NodeInteractionSeenMutationHandler } from './nodes/node-interaction-see
 import { NodeMoveMutationHandler } from './nodes/node-move';
 import { NodeReactionCreateMutationHandler } from './nodes/node-reaction-create';
 import { NodeReactionDeleteMutationHandler } from './nodes/node-reaction-delete';
+import { NodeTrashMutationHandler } from './nodes/node-trash';
 import { NodeUpdateMutationHandler } from './nodes/node-update';
 import { PageShareMutationHandler } from './nodes/page-share';
 import { RecordFieldSetMutationHandler } from './nodes/record-field-set';
@@ -119,6 +122,7 @@ export const buildMutationHandlerMap = (
     'sign-in-provider.change': new SignInProviderChangeMutationHandler(app),
     'sign-in-provider.confirm': new SignInProviderConfirmMutationHandler(app),
     'node.delete': new NodeDeleteMutationHandler(app),
+    'kept.value.forget': new KeptValueForgetMutationHandler(app),
     'undone.changes.clear': new UndoneChangesClearMutationHandler(app),
     'node.create': new NodeCreateMutationHandler(app),
     'node.duplicate': new NodeDuplicateMutationHandler(app),
@@ -126,6 +130,7 @@ export const buildMutationHandlerMap = (
     'node.move': new NodeMoveMutationHandler(app),
     'field.change': new FieldChangeMutationHandler(app),
     'node.archive': new NodeArchiveMutationHandler(app),
+    'node.trash': new NodeTrashMutationHandler(app),
     'content.review': new ContentReviewMutationHandler(app),
     'notion.migration': new NotionMigrationHandler(app),
     'notion.page-transfer': new NotionPageTransferHandler(app),
@@ -173,6 +178,7 @@ export const buildMutationHandlerMap = (
     'account.suspension': new AccountSuspensionMutationHandler(app),
     'account.verification-settings.change':
       new AccountVerificationMutationHandler(app),
+    'connection.wake': new ConnectionWakeMutationHandler(app),
     'ip-restriction.change': new IpRestrictionChangeMutationHandler(app),
     'ip-restriction.finish': new IpRestrictionFinishMutationHandler(app),
     'server.appearance.change': new ServerAppearanceMutationHandler(app),

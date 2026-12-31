@@ -250,10 +250,7 @@ const finish = (save: Save) => {
   save.failures = 0;
   if (save.updates.length > 0) void send(save);
   else forget(save);
-  if (wasTold) {
-    settle();
-    toast.success('Your changes are saved.');
-  }
+  if (wasTold) settle();
   changed();
 };
 
