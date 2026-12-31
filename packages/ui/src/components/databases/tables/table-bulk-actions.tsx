@@ -105,6 +105,7 @@ export const TableBulkActions = ({
                 recordId: record.id,
                 databaseId: database.id,
                 fieldId,
+                before: record.fields[fieldId] ?? null,
                 value: nextValue!,
               });
         if (!result.success) throw new Error(result.error.message);

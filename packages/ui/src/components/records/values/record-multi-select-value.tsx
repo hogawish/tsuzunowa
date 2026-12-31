@@ -1,9 +1,6 @@
 import { useState } from 'react';
 
-import {
-  MultiSelectFieldAttributes,
-  StringArrayFieldValue,
-} from '@colanode/core';
+import { MultiSelectFieldAttributes } from '@colanode/core';
 import { SelectFieldOptions } from '@colanode/ui/components/databases/fields/select-field-options';
 import { SelectOptionBadge } from '@colanode/ui/components/databases/fields/select-option-badge';
 import {
@@ -12,7 +9,8 @@ import {
   PopoverTrigger,
 } from '@colanode/ui/components/ui/popover';
 import { useRecord } from '@colanode/ui/contexts/record';
-import { useRecordField } from '@colanode/ui/hooks/use-record-field';
+import { useRecordList } from '@colanode/ui/hooks/use-record-list';
+import { getOrderedSelectOptions } from '@colanode/ui/lib/databases';
 
 interface RecordMultiSelectValueProps {
   field: MultiSelectFieldAttributes;
@@ -28,15 +26,8 @@ export const RecordMultiSelectValue = ({
   const record = useRecord();
 
   const [open, setOpen] = useState(false);
-  const { value, setValue, clearValue } = useRecordField<StringArrayFieldValue>(
-    {
-      field,
-    }
-  );
-
-  const selectOptions = Object.values(field.options ?? {});
-  const selectedOptionIds = value?.value ?? [];
-  const selectedOptions = selectOptions.filter((option) =>
+  const { ids: selectedOptionIds, setListed } = useRecordList(field);
+  const selectedOptions = getOrderedSelectOptions(field).filter((option) =>
     selectedOptionIds.includes(option.id)
   );
 
@@ -78,18 +69,7 @@ export const RecordMultiSelectValue = ({
           onSelect={(id) => {
             if (!record.canEdit || readOnly) return;
 
-            const newValues = selectedOptionIds.includes(id)
-              ? selectedOptionIds.filter((v) => v !== id)
-              : [...selectedOptionIds, id];
-
-            if (newValues.length === 0) {
-              clearValue();
-            } else {
-              setValue({
-                type: 'string_array',
-                value: newValues,
-              });
-            }
+            setListed(id, !selectedOptionIds.includes(id));
           }}
           allowAdd={true}
         />

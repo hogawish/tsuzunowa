@@ -1,4 +1,4 @@
-import { debounceStrategy, usePacedMutations } from '@tanstack/react-db';
+import { usePacedMutations } from '@tanstack/react-db';
 import {
   ArrowDownAz,
   ArrowDownZa,
@@ -30,6 +30,7 @@ import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMoveViewField } from '@colanode/ui/hooks/use-move-view-field';
 import { isFilterableField, isSortableField } from '@colanode/ui/lib/databases';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
+import { saveWhileTyping } from '@colanode/ui/lib/typing-saves';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface TableViewFieldHeaderProps {
@@ -78,7 +79,7 @@ export const TableViewFieldHeader = ({
     mutationFn: async ({ transaction }) => {
       await applyNodeTransaction(workspace.userId, transaction);
     },
-    strategy: debounceStrategy({ wait: 500 }),
+    strategy: saveWhileTyping(),
   });
 
   const hide = useCallback(() => {
