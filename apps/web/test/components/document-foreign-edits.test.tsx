@@ -1,4 +1,10 @@
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from '@testing-library/react';
 import type { Editor } from '@tiptap/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -386,3 +392,53 @@ it('takes what a tool writes for the person right after a letter', async () => {
   await settle();
   expect(lines()[3]).toBe(LINES[3]);
 });
+
+it.each([
+  ['page', 'key'],
+  ['page', 'menu'],
+  ['shared page', 'key'],
+] as const)(
+  'undoes and redoes in a %s with the %s while its text keeps being changed back',
+  async (kind, way) => {
+    const { dom, caret, text, lines, shown, settle } = await open(kind);
+    insist(dom, 'Third', 'Replaced');
+    await settle();
+    await caret(2);
+    const input = (inputType: string, data: string | null = null) =>
+      act(async () => {
+        dom.dispatchEvent(
+          new InputEvent('beforeinput', {
+            inputType,
+            data,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      });
+    const step = async (name: 'Undo' | 'Redo') => {
+      if (way === 'menu') await input(`history${name}`);
+      else
+        await act(async () => {
+          fireEvent.keyDown(dom, {
+            key: name === 'Undo' ? 'z' : 'y',
+            ctrlKey: true,
+          });
+        });
+      await settle();
+    };
+    await input('insertText', '!');
+    await settle();
+    const typed = [...LINES.slice(0, 2), 'Third line!', LINES[3]];
+    expect(lines()).toEqual(typed);
+    await step('Undo');
+    expect(lines()).toEqual(LINES);
+    expect(shown()[2]).toBe('Replaced line');
+    await step('Redo');
+    expect(lines()).toEqual(typed);
+    expect(shown()[2]).toBe('Replaced line!');
+    // An undo is no reason to take over what something else writes next.
+    text(3).data = 'Replaced';
+    await settle();
+    expect(lines()).toEqual(typed);
+  }
+);
