@@ -387,6 +387,32 @@ describe('restoring', () => {
     ]);
   });
 
+  it.each([true, false])(
+    'keeps how far shares reach (deleted before it was stored: %s)',
+    async (isOlder) => {
+      const f = await createFixture();
+      const top = await f.page('Top');
+      await share(top, f.outsider.id, 'editor');
+      await grant(f, await createGroup(f, [f.outsider.id]), top, 'editor');
+      for (const table of ['page_shares', 'workspace_group_grants'])
+        await sql`UPDATE ${sql.table(table)} SET include_everything = true
+          WHERE ${sql.ref(table === 'page_shares' ? 'page_id' : 'target_id')} = ${top}`.execute(
+          database
+        );
+      await f.remove(top);
+      await f.collect(top);
+      if (isOlder)
+        await sql`UPDATE deleted_nodes SET
+          page_shares = page_shares #- '{0,include_everything}',
+          group_grants = group_grants #- '{0,include_everything}'
+          WHERE id = ${top}`.execute(database);
+      expect((await f.restore(top)).status).toBe(200);
+      const { shares, grants } = await snapshot([top]);
+      for (const rows of [shares, grants])
+        expect(rows).toMatchObject([{ include_everything: !isOlder }]);
+    }
+  );
+
   it('sends it to a device that had read the whole Space', async () => {
     const f = await createFixture();
     const top = await f.page('Top');

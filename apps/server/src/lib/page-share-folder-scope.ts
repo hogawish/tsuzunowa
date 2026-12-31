@@ -130,7 +130,7 @@ export const getFolderSharedPageGrants = async (
   if (!pages.length) return [];
   const individual = await db
     .selectFrom('page_shares')
-    .select('page_id')
+    .select(['page_id', 'include_everything'])
     .where('viewer_id', '=', viewerId)
     .where('page_id', 'in', pages)
     .where('include_folder_descendants', '=', true)
@@ -148,11 +148,13 @@ export const getFolderSharedPageGrants = async (
       page_id: grant.page_id,
       role: 'viewer' as const,
       include_folder_descendants: true,
+      include_everything: grant.include_everything,
     })),
     ...groups.map((grant) => ({
       page_id: grant.target_id,
       role: 'viewer' as const,
       include_folder_descendants: true,
+      include_everything: grant.include_everything,
       groupId: grant.group_id,
       name: grant.name,
     })),

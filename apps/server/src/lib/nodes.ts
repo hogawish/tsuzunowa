@@ -11,9 +11,11 @@ import {
   CreateNodeMutationData,
   DeleteNodeMutationData,
   extractNodeCollaborators,
+  extractNodeRole,
   FieldValue,
   generateId,
   getNodeModel,
+  hasNodeRole,
   IdType,
   Node,
   NodeAttributes,
@@ -134,6 +136,26 @@ const canClientWriteAttributes = (
     keeps('publicationId') &&
     (nodeTypeHasCollaborators(next.type) || keeps('collaborators'))
   );
+};
+
+/**
+ * A row is listed under the database it names. When that is not the one it is
+ * in, writing it takes the same role there: people can hold a role on one part
+ * of a space alone.
+ */
+const canNameDatabase = async (
+  { id: workspaceId, user }: WorkspaceContext,
+  previous: NodeAttributes | null,
+  next: NodeAttributes
+): Promise<boolean> => {
+  if (next.type !== 'record' || next.databaseId === next.parentId) return true;
+  const tree = await fetchNodeTree(next.databaseId);
+  // A row can outlive the database it names. It is listed nowhere then.
+  if (!tree.length && previous?.type === 'record')
+    return previous.databaseId === next.databaseId;
+  if (tree.some((node) => node.workspace_id !== workspaceId)) return false;
+  const role = extractNodeRole(tree.map(mapNode), user.id, user.groupRoles);
+  return role !== null && hasNodeRole(role, 'collaborator');
 };
 
 export const mapNode = (node: SelectNode): Node => {
@@ -694,7 +716,10 @@ export const createNodeFromMutation = async (
     attributes,
   };
 
-  if (!model.canCreate(canCreateNodeContext)) {
+  if (
+    !model.canCreate(canCreateNodeContext) ||
+    !(await canNameDatabase(workspace, null, attributes))
+  ) {
     return MutationStatus.FORBIDDEN;
   }
 
@@ -977,7 +1002,10 @@ const tryUpdateNodeFromMutation = async (
   };
 
   const model = getNodeModel(node.type);
-  if (!model.canUpdateAttributes(canUpdateNodeContext)) {
+  if (
+    !model.canUpdateAttributes(canUpdateNodeContext) ||
+    !(await canNameDatabase(workspace, previousAttributes, attributes))
+  ) {
     return { type: 'success', output: MutationStatus.FORBIDDEN };
   }
 

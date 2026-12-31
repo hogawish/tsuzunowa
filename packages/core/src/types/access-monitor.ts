@@ -90,6 +90,8 @@ export type AccessReason =
       page: AccessItem;
       /** Reaches pages inside the shared page's folders too. */
       includesFolders: boolean;
+      /** Reaches everything below it, for people who can see its space. */
+      includesEverything?: boolean;
       groupId?: string;
       groupName?: string;
     }
@@ -175,6 +177,7 @@ export type AccessAttention = {
     subject: { type: 'user' | 'group'; id: string; name: string };
     role: 'viewer' | 'editor';
     includesFolders: boolean;
+    includesEverything?: boolean;
   }[];
   recentStrong: AccessHistoryEntry[];
   /** Spaces that one person or nobody can manage now. Those without come first. */

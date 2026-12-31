@@ -329,6 +329,8 @@ const setup = async () => {
     candidate,
     moveAndCompare,
     editor,
+    reader,
+    outsider,
     manager,
     ownPage,
     ids: {
@@ -362,6 +364,27 @@ describe('moving a folder', () => {
 
     const back = await s.moveAndCompare(s.ids.files, s.ids.shared);
     expect(back.names(back.said.gains)).toEqual(sharedReaders);
+  });
+
+  it('counts a share that reaches everything below its page', async () => {
+    const s = await setup();
+    // Both see Old. One can edit whatever is below Shared, whichever it is.
+    await s.share(s.ids.shared, s.reader.id);
+    await database
+      .updateTable('page_shares')
+      .set({ include_everything: true })
+      .where('viewer_id', 'in', [s.reader.id, s.outsider.id])
+      .execute();
+    const out = await s.preview(s.ids.files, s.from);
+    expect((out as Ready).audience.keep.changes).toMatchObject([
+      { name: 'Reader', from: 'editor', to: 'viewer' },
+    ]);
+    const moved = await s.moveAndCompare(s.ids.files, s.from);
+    expect(moved.said.changes).toHaveLength(1);
+    const back = await s.preview(s.ids.files, s.ids.shared);
+    expect((back as Ready).audience.keep.changes).toMatchObject([
+      { name: 'Reader', from: 'viewer', to: 'editor' },
+    ]);
   });
 
   it('counts a folder that lies in another folder', async () => {

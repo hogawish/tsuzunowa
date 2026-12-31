@@ -48,7 +48,7 @@ import { database } from '@colanode/server/data/database';
 import { redis } from '@colanode/server/data/redis';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { eventBus } from '@colanode/server/lib/event-bus';
-import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
+import { getUserGrantRoles } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
   fetchNodeUpdates,
@@ -167,7 +167,7 @@ const readUser = async (
     role: member.role as WorkspaceRole,
     accountId: member.account_id,
     workspaceId,
-    groupRoles: await getUserSpaceGroupRoles(workspaceId, member.id, db, lock),
+    groupRoles: await getUserGrantRoles(workspaceId, member.id, db, lock),
   };
 };
 
