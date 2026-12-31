@@ -66,7 +66,8 @@ type ReadScope = {
   rootIds: string[];
   groupPageIds: string[];
   folderPageIds?: string[];
-  partialPageIds?: string[];
+  /** What a page share reaches for somebody who does not see the space. */
+  partialIds?: string[];
   /** Leaves out what is archived, unless this is set. */
   archived?: boolean;
 };
@@ -98,14 +99,14 @@ const readableCandidate = ({
   rootIds,
   groupPageIds,
   folderPageIds = [],
-  partialPageIds = [],
+  partialIds = [],
   archived = false,
 }: ReadScope) => sql`
   cross join lateral (
     select n.id, n.type as kind, nullif(n.attributes->>'name', '') as name,
       access.full_access as "fullAccess",
       ${isArchived(sql.ref('n.id'))} as archived,
-      not (access.full_access or access.shared or n.id = any(${partialPageIds}::varchar[])) as "folderShareOnly",
+      not (access.full_access or access.shared or n.id = any(${partialIds}::varchar[])) as "folderShareOnly",
       n.parent_id as "parentId",
       (select p.parent_id from public.nodes p where p.id = n.parent_id) as "grandparentId"
     from public.nodes n
@@ -140,7 +141,7 @@ const readableCandidate = ({
         where parent.id = n.parent_id and parent.workspace_id = n.workspace_id
           and parent.type = 'database' and parent.id = n.attributes->>'databaseId'
       ))
-      and (access.full_access or access.shared or n.id = any(${partialPageIds}::varchar[])
+      and (access.full_access or access.shared or n.id = any(${partialIds}::varchar[])
         or ${folderSharedPageAccess(folderPageIds)})
     limit 1
   ) a
@@ -189,7 +190,7 @@ export const nameSearchQuery = ({
     where n.workspace_id = ${scope.workspaceId}
       and n.type = any(${databases ? ['page', 'record', 'database'] : ['page', 'record']}::varchar[])
       and strpos(folded.name, ${query}) > 0
-      and (n.root_id = any(${scope.rootIds}::varchar[]) or n.id = any(${scope.partialPageIds ?? []}::varchar[]) or n.id in (
+      and (n.root_id = any(${scope.rootIds}::varchar[]) or n.id = any(${scope.partialIds ?? []}::varchar[]) or n.id in (
         select id from beneath_shared
       ))
   ), candidates as materialized (
@@ -216,7 +217,7 @@ export const indexedBodySearchQuery = ({
   rootIds,
   groupPageIds,
   folderPageIds,
-  partialPageIds,
+  partialIds,
   archived,
   query,
   after,
@@ -236,7 +237,7 @@ export const indexedBodySearchQuery = ({
   )
   select a.*, hit.snippet
   from candidates c
-  ${readableCandidate({ workspaceId, userId, rootIds, groupPageIds, folderPageIds, partialPageIds, archived })}
+  ${readableCandidate({ workspaceId, userId, rootIds, groupPageIds, folderPageIds, partialIds, archived })}
   cross join lateral (
     select substr(line, greatest(1, position - 40), 180) as snippet
     from public.documents d
@@ -282,7 +283,31 @@ const readNamePosition = (position: string): NamePosition | null => {
   return rank && edited && id ? { rank: Number(rank), edited, id } : null;
 };
 
-const toResult = (row: SearchRow): BodySearchResult => ({
+/** What can be opened of a shared branch, and the page that it opens from. */
+const partialSharePages = (
+  nodes: { id: string; parent_id: string | null; type: string }[]
+) => {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const pages = new Map<string, string>();
+  for (const { id, parent_id, type } of nodes) {
+    if (type === 'page') pages.set(id, id);
+    if (type !== 'database' && type !== 'record') continue;
+    let node = parent_id ? byId.get(parent_id) : undefined;
+    if (type === 'record') {
+      if (node?.type !== 'database') continue;
+      node = node.parent_id ? byId.get(node.parent_id) : undefined;
+    }
+    while (node?.type === 'folder')
+      node = node.parent_id ? byId.get(node.parent_id) : undefined;
+    if (node?.type === 'page') pages.set(id, node.id);
+  }
+  return pages;
+};
+
+const toResult = (
+  row: SearchRow,
+  partialPages: Map<string, string>
+): BodySearchResult => ({
   id: row.id,
   kind: row.kind,
   name: row.name,
@@ -290,13 +315,23 @@ const toResult = (row: SearchRow): BodySearchResult => ({
   ...(row.folderShareOnly ? { folderShareOnly: true } : {}),
   ...(row.archived ? { archived: true } : {}),
   ...(!row.fullAccess && row.kind === 'database' && row.parentId
-    ? { shared: { pageId: row.parentId, databaseId: row.id } }
+    ? {
+        shared: {
+          pageId: partialPages.get(row.id) ?? row.parentId,
+          databaseId: row.id,
+        },
+      }
     : {}),
   ...(!row.fullAccess &&
   row.kind === 'record' &&
   row.parentId &&
   row.grandparentId
-    ? { shared: { pageId: row.grandparentId, databaseId: row.parentId } }
+    ? {
+        shared: {
+          pageId: partialPages.get(row.id) ?? row.grandparentId,
+          databaseId: row.parentId,
+        },
+      }
     : {}),
   ...(!row.fullAccess && row.kind === 'page' && !row.folderShareOnly
     ? { shared: { pageId: row.id, databaseId: null } }
@@ -361,14 +396,15 @@ export const searchBodies = async (
         ? []
         : await readPartialSyncScopes(trx, workspace);
       partialGenerations = partial.map(({ generation }) => generation);
+      const partialPages = partialSharePages(
+        partial.flatMap(({ nodes }) => nodes)
+      );
       const search = {
         workspaceId: workspace.id,
         userId: workspace.user.id,
         ...scope,
         folderPageIds,
-        partialPageIds: partial.flatMap(({ nodes }) =>
-          nodes.filter(({ type }) => type === 'page').map(({ id }) => id)
-        ),
+        partialIds: [...partialPages.keys()],
         archived: input.archived,
         query,
       };
@@ -385,7 +421,7 @@ export const searchBodies = async (
         for (const row of names.rows)
           hits.push({
             position: `${row.rank}~${row.edited}~${row.id}`,
-            result: toResult(row),
+            result: toResult(row, partialPages),
           });
       }
       // The body index holds pairs of characters at the least.
@@ -396,7 +432,7 @@ export const searchBodies = async (
           limit: wanted - hits.length,
         }).execute(trx);
         for (const row of bodies.rows)
-          hits.push({ position: row.id, result: toResult(row) });
+          hits.push({ position: row.id, result: toResult(row, partialPages) });
       }
       const page = hits.slice(0, input.limit);
       const last = page.at(-1);

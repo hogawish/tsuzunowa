@@ -23,6 +23,7 @@ import {
 import { database } from '@colanode/server/data/database';
 import type { SelectNode } from '@colanode/server/data/schema';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
+import { config } from '@colanode/server/lib/config';
 import {
   allowsWorkspaceInvitations,
   directGuestUnavailable,
@@ -36,8 +37,6 @@ import {
 } from '@colanode/server/lib/file-downloads';
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
-import { config } from '@colanode/server/lib/config';
-import { getPartialSyncScope } from '@colanode/server/lib/partial-sync';
 import { transferToNotion } from '@colanode/server/lib/notion-transfer';
 import { getPageTree, readPageAccess } from '@colanode/server/lib/page-access';
 import {
@@ -67,6 +66,7 @@ import {
   mergeSharedPageBody,
   sharedPageBody,
 } from '@colanode/server/lib/page-shares';
+import { getPartialSyncScope } from '@colanode/server/lib/partial-sync';
 import { readResults } from '@colanode/server/lib/record-results';
 import { readAsPerson } from '@colanode/server/lib/static-site/access';
 import {
@@ -316,7 +316,11 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       ) {
         continue;
       }
-      pages.push({ id, name: attributes.name });
+      pages.push({
+        id,
+        name: attributes.name,
+        ...(config.partialPageSync && { partialSync: true as const }),
+      });
     }
     pages.sort(
       (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)

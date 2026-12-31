@@ -25,6 +25,7 @@ import {
 import { jobService } from '@colanode/server/services/job-service';
 
 import { buildTestApp } from '../helpers/app';
+import { refreshBodySearch } from '../helpers/body-search';
 import {
   buildAuthHeader,
   buildCreateNodeMutation,
@@ -449,7 +450,7 @@ describe('a page share that reaches everything below', () => {
         parentId: f.space,
       });
       expect(await f.change(f.manager, f.given, { name: 'Current name' })).toBe(
-        MutationStatus.CREATED
+        MutationStatus.OK
       );
       const changed = await read({
         generation: first.generation,
@@ -467,7 +468,7 @@ describe('a page share that reaches everything below', () => {
       });
       expect(
         await f.change(f.manager, f.beside, { name: 'Unshared update' })
-      ).toBe(MutationStatus.CREATED);
+      ).toBe(MutationStatus.OK);
       const gap = await read({
         generation: changed.generation,
         after: changed.cursor,
@@ -475,8 +476,8 @@ describe('a page share that reaches everything below', () => {
       expect(gap.items).toEqual([]);
       expect(BigInt(gap.cursor) > BigInt(changed.cursor)).toBe(true);
 
-      expect(await f.write(f.manager, f.rowPage)).toBe(MutationStatus.CREATED);
-      expect(await f.write(f.manager, f.beside)).toBe(MutationStatus.CREATED);
+      expect(await f.write(f.manager, f.rowPage)).toBe(MutationStatus.OK);
+      expect(await f.write(f.manager, f.beside)).toBe(MutationStatus.OK);
       const documents = await read({ stream: 'documents' });
       expect(documents.items.map(({ id }) => id)).toEqual([f.rowPage]);
       expect(documents.items[0]?.state).toEqual(expect.any(String));
@@ -642,6 +643,97 @@ describe('a page share that reaches everything below', () => {
         ).statusCode
       ).toBe(200);
       expect(await roots()).toEqual([]);
+    } finally {
+      config.partialPageSync = original;
+    }
+  });
+
+  it('finds rows in folders of a shared page, and ends with a restore from the trash', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      const created = await f.manage({
+        action: 'create',
+        name: 'Readers',
+        description: '',
+      });
+      const { groupId } = created.json<{ groupId: string }>();
+      await f.manage({
+        action: 'member.add',
+        groupId,
+        targetUserId: f.outside.id,
+      });
+      await f.manage({
+        action: 'grant.set',
+        groupId,
+        targetId: f.given,
+        role: 'viewer',
+      });
+      const group = await f.manage({
+        action: 'grant.set',
+        groupId,
+        targetId: f.given,
+        includeEverything: true,
+        confirmPartialSync: 'viewer',
+      });
+      expect(group.statusCode, group.body).toBe(200);
+      const everything = {
+        includeEverything: true,
+        confirmPartialSync: 'viewer',
+      };
+      await f.share(f.given, f.outside.id);
+      expect(
+        (await f.share(f.given, f.outside.id, everything)).statusCode
+      ).toBe(200);
+      const base = `/client/v1/workspaces/${f.workspaceId}`;
+      const get = async (path: string, who: typeof f.outside) =>
+        (
+          await app.inject({ url: `${base}/${path}`, headers: who.headers })
+        ).json();
+      const roots = async () =>
+        (await get('partial-sync/v1/roots', f.outside)).roots.length;
+
+      await refreshBodySearch();
+      const search = async (q: string) => {
+        const response = await app.inject({
+          method: 'POST',
+          url: `${base}/bodies/search`,
+          headers: f.outside.headers,
+          payload: { q, databases: true },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        return response.json<{ results: object[] }>().results;
+      };
+      const shared = { pageId: f.given, databaseId: f.table };
+      expect(await search('Table')).toMatchObject([{ id: f.table, shared }]);
+      expect(await search('Row')).toMatchObject([
+        { id: f.record, shared },
+        { id: f.rowPage, shared: { pageId: f.rowPage } },
+      ]);
+      expect(await search('Beside')).toEqual([]);
+      expect((await get('page-shares/mine', f.outside)).pages).toEqual([
+        { id: f.given, name: 'Given', partialSync: true },
+      ]);
+
+      expect(await roots()).toBe(1);
+      expect(await f.remove(f.manager, f.given)).toBe(MutationStatus.OK);
+      expect(await roots()).toBe(0);
+      const restored = await app.inject({
+        method: 'POST',
+        url: `${base}/deleted-nodes/restore`,
+        headers: f.manager.headers,
+        payload: { nodeId: f.given },
+      });
+      expect(restored.statusCode, restored.body).toBe(200);
+      expect(await roots()).toBe(0);
+      // What was shared before is shared as it was, and no further.
+      expect((await get(`page-shares/${f.given}`, f.outside)).name).toBe(
+        'Given'
+      );
+      expect((await get(`page-shares/${f.rowPage}`, f.outside)).code).toBe(
+        'not_found'
+      );
     } finally {
       config.partialPageSync = original;
     }
