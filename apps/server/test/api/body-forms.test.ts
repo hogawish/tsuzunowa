@@ -206,6 +206,60 @@ it('refuses an edit made on a page that did not show its text', async () => {
   expect(await send(edit(wiped))).toEqual([BAD_REQUEST]);
 });
 
+it('waits for a body that is still being saved, under either name', async () => {
+  const { older } = await writeInBoth();
+  const streams = ['document.updates', 'document.updates.text'] as const;
+  const cursors = await Promise.all(
+    streams.map(async (type) => (await read(type)).at(-1)!.cursor)
+  );
+  const other = await createPageNode({ ...member, parentId: rootId, rootId });
+  const trx = await database.startTransaction().execute();
+  try {
+    await trx
+      .insertInto('document_updates')
+      .values({
+        id: generateId(IdType.Update),
+        document_id: other,
+        root_id: rootId,
+        workspace_id: member.workspaceId,
+        data: older,
+        created_at: new Date(),
+        created_by: member.userId,
+      })
+      .execute();
+    const quick = new YDoc(older).update(
+      schema,
+      body({ a: 'hello', b: 'second, later' })
+    )!;
+    expect(await send(edit(quick, BODY_FORM))).toEqual([OK]);
+    const readOn = (index: number) =>
+      new DocumentUpdateSynchronizer(
+        'test',
+        { ...member, deviceId: generateId(IdType.Device) },
+        { type: streams[index]!, rootId },
+        cursors[index]!
+      );
+    for (const index of [0, 1]) {
+      const stream = readOn(index);
+      expect(await stream.fetchData()).toBeNull();
+      expect(stream.isHeld).toBe(true);
+    }
+    // One page is read on its own, and nobody else writes in it.
+    expect(await read('document.scoped.updates.text')).toHaveLength(1);
+
+    await trx.commit().execute();
+    const received = async (index: number) =>
+      (await readOn(index).fetchData())?.items.map(
+        ({ data }) => data.documentId
+      );
+    expect(await received(1)).toEqual([other, page]);
+    // This one stops at the first change it cannot read, which is before both.
+    expect(await received(0)).toBeUndefined();
+  } finally {
+    if (!trx.isCommitted) await trx.rollback().execute();
+  }
+});
+
 it.each(['document.updates', 'document.scoped.updates'] as const)(
   'hands %s what came before the first change it cannot read',
   async (type) => {
