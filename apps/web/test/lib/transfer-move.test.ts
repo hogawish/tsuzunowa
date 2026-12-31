@@ -289,6 +289,37 @@ describe('a move', () => {
     ).toHaveLength(0);
   });
 
+  it('asks nothing again about what was finished before a cut-off', async () => {
+    const execute = target.connect();
+    const query = window.colanode.executeQuery;
+    window.colanode.executeQuery = (async (input: { type: string }) => {
+      if (input.type === 'account.unsent.changes')
+        throw new Error('The window closed.');
+      return query(input as never);
+    }) as typeof query;
+    await expect(run()).rejects.toThrow('The window closed.');
+    // As after many more pages, all written, and all but the last checked.
+    const progress = (await readMoveProgress(moves, moves.move.id))!;
+    await moves.writeProgress(
+      moves.move.id,
+      JSON.stringify({ ...progress, begun: 1_000, checked: 5 })
+    );
+    execute.mockClear();
+    const asked: string[] = [];
+    window.colanode.executeQuery = (async (input: { type: string }) => {
+      asked.push(input.type);
+      return input.type === 'document.get' ? null : query(input as never);
+    }) as typeof query;
+    expect(await run()).toBe('received');
+    expect(asked).not.toContain('document.presence');
+    expect(
+      execute.mock.calls.filter(
+        ([input]) =>
+          input.type === 'page.share' || input.type.endsWith('.update')
+      )
+    ).toHaveLength(1);
+  });
+
   it('waits when the server cannot say whether the text is there', async () => {
     const isCancelled = moves.isCancelled;
     let asked = 0;

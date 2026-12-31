@@ -154,8 +154,11 @@ export const beginMove = (
 };
 
 // The note is written as a whole, so this is done now and then. After a cut-off,
-// the server is asked about at most this many texts that were never begun.
+// all but the last of what is noted was finished, and only that many texts have
+// to be asked about. The server takes 100 requests a minute from a device.
 const NOTED_AHEAD = 50;
+/** Texts the server said it has, so that each new try gets further. */
+const knownBodies = new Set<string>();
 
 type Context<T> = {
   moves: LibraryMoves;
@@ -172,7 +175,7 @@ type StartedWorkspace = WorkspaceMoveProgress & {
 };
 type WholeMove = Context<StartedWorkspace>;
 type AnyMove = Context<
-  Pick<MoveProgress, 'userId' | 'workspaceId' | 'icons' | 'begun'>
+  Pick<MoveProgress, 'userId' | 'workspaceId' | 'icons' | 'begun' | 'checked'>
 >;
 
 const run = async <T>(
@@ -256,6 +259,7 @@ const uploadIcons = async (
 
 /** Whether the server or this device has the text of a page already. */
 const hasBody = async (userId: string, documentId: string) => {
+  if (knownBodies.has(documentId)) return true;
   if (
     await window.colanode.executeQuery({
       type: 'document.get',
@@ -271,7 +275,9 @@ const hasBody = async (userId: string, documentId: string) => {
   });
   // Writing it without knowing could leave the text there twice.
   if (presence === 'unavailable') throw new ServerAwayError();
-  return presence !== 'denied' && presence.revision !== null;
+  if (presence === 'denied' || presence.revision === null) return false;
+  knownBodies.add(documentId);
+  return true;
 };
 
 /**
@@ -328,6 +334,7 @@ const writeItems = async (
       userId,
       root: { id: first.id, name: first.source.name },
     });
+  const wasHere = new Set(here.keys());
   const lost = begun
     .flatMap((item) => plannedIds(item, plan))
     .filter((id) => !here.has(id));
@@ -397,8 +404,11 @@ const writeItems = async (
           })
         );
       }
+      const isFinished =
+        position < begunBefore - NOTED_AHEAD && wasHere.has(item.id);
       if (
         blocks &&
+        !isFinished &&
         (position >= begunBefore || !(await hasBody(userId, item.id)))
       ) {
         const update = encodeBody(blocks);
@@ -615,8 +625,19 @@ const checkItems = async (
   }
 
   const missing = new Set<string>();
+  // Thousands take an hour, so it goes on where it was cut off.
+  const checkedBefore = progress.checked ?? 0;
   for (const [position, item] of plan.items.entries()) {
+    if (position < checkedBefore) continue;
     done = position;
+    if (
+      position >= (progress.checked ?? 0) + NOTED_AHEAD &&
+      problems.length === 0 &&
+      missing.size === 0
+    ) {
+      progress.checked = position;
+      await moves.writeProgress(move.id, JSON.stringify(progress));
+    }
     onStatus?.({ step: 'checking', done, total });
     if (await moves.isCancelled(move.id)) return false;
     const title = titleOf(item.source.name);

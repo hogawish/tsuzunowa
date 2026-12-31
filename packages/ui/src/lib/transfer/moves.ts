@@ -94,6 +94,8 @@ const progressSchema = z.object({
   ids: z.array(z.string()),
   /** Of the pages and rows after this many, none was begun. */
   begun: z.number().int().nonnegative(),
+  /** This many were found on the server as they are in the file. */
+  checked: z.number().int().nonnegative().optional(),
 });
 export type MoveProgress = z.infer<typeof progressSchema>;
 
@@ -111,6 +113,7 @@ const workspaceProgressSchema = z.object({
   people: z.record(z.string(), z.string().nullable()).nullable(),
   icons: z.record(z.string(), z.string()),
   begun: z.number().int().nonnegative(),
+  checked: z.number().int().nonnegative().optional(),
 });
 export type WorkspaceMoveProgress = z.infer<typeof workspaceProgressSchema>;
 
