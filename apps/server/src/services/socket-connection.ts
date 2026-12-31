@@ -901,7 +901,8 @@ export class SocketConnection {
           message.id,
           user.user,
           message.input,
-          cursor
+          cursor,
+          message.withStates === true
         )
       );
     } else if (message.input.type === 'node.reactions') {
