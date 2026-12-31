@@ -129,7 +129,7 @@ export const FolderSettings = ({ folder, role }: FolderSettingsProps) => {
       <NodeDeleteDialog
         id={folder.id}
         title="Are you sure you want delete this folder?"
-        description="This action cannot be undone. The pages, databases, folders and files in it are deleted as well, for everyone."
+        description="The pages, databases, folders and files in it are deleted as well, for everyone."
         open={showDeleteDialog}
         onOpenChange={setShowDeleteModal}
       />

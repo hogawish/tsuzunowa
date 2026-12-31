@@ -5,12 +5,17 @@ import {
   ApiErrorCode,
   apiErrorOutputSchema,
   deletedNodeInputSchema,
+  deletedNodeListInputSchema,
+  deletedNodeListSchema,
   deletedNodeRestoreResultSchema,
   deletedNodeSchema,
 } from '@colanode/core';
 import {
-  deleteForever,
+  listDeletedNodes,
   readDeletedNode,
+} from '@colanode/server/lib/deleted-node-list';
+import {
+  deleteForever,
   restoreDeletedNode,
 } from '@colanode/server/lib/deleted-node-restore';
 import { NotionRepairError } from '@colanode/server/lib/notion-repair-context';
@@ -43,7 +48,20 @@ export const deletedNodeRoutes: FastifyPluginCallbackZod = (
           : error.message,
     });
   });
-  // A POST, as ids do not belong in the logs of what is in between.
+  // A POST, as ids and names do not belong in the logs of what is in between.
+  instance.post(
+    '/list',
+    {
+      config,
+      schema: {
+        params,
+        body: deletedNodeListInputSchema,
+        response: { 200: deletedNodeListSchema, ...errors },
+      },
+    },
+    ({ workspace, account, body }) =>
+      listDeletedNodes(workspace.id, account, body)
+  );
   instance.post(
     '/read',
     {

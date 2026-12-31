@@ -363,6 +363,7 @@ export class AppService {
       nodeStates: config.nodeStates,
       filesOnOpen: config.filesOnOpen,
       archives: config.archives,
+      trashDays: config.trashDays,
       bodyForm: config.bodyForm,
       nodeCheck: config.nodeCheck,
       chatEnabled: config.chatEnabled,

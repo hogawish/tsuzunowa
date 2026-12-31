@@ -1,8 +1,6 @@
 import { sql } from 'kysely';
-import ms from 'ms';
 
 import {
-  type DeletedNode,
   type DeletedNodeRestoreResult,
   extractNodeCollaborators,
   getIdType,
@@ -12,13 +10,13 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { SelectNode } from '@colanode/server/data/schema';
-import { config } from '@colanode/server/lib/config';
 import {
   findPlace,
   getTrashName,
   readTrashedNode,
   type TrashedNode,
 } from '@colanode/server/lib/deleted-node-access';
+import { readDeletedNode } from '@colanode/server/lib/deleted-node-list';
 import {
   anyOf,
   collectDeletion,
@@ -61,46 +59,6 @@ const fetchDeletion = ({ trx }: Pick<RepairContext, 'trx'>, nodeId: string) =>
     .selectAll()
     .where('node_id', '=', nodeId)
     .executeTakeFirst();
-
-export const readDeletedNode = async (
-  workspaceId: string,
-  account: AccountContext,
-  nodeId: string
-): Promise<DeletedNode> =>
-  database
-    .transaction()
-    .setIsolationLevel('repeatable read')
-    .execute(async (trx) => {
-      const user = await readRepairUser(trx, workspaceId, account, false);
-      if (!user) throw repairUnavailable();
-      const ctx = { trx, user, lock: false };
-      const trashed = await readTrashedNode(
-        ctx,
-        await fetchDeletion(ctx, nodeId)
-      );
-      await findPlace(ctx, trashed);
-      const { deletion, held, canDeleteForever } = trashed;
-      const { count } = await trx
-        .selectFrom('deleted_nodes')
-        .select((eb) => eb.fn.countAll<string>().as('count'))
-        .where('deletion_id', '=', nodeId)
-        .where('id', '!=', nodeId)
-        // A view is part of its database to whoever reads the number.
-        .where(sql<string>`attributes->>'type'`, '!=', 'database_view')
-        .executeTakeFirstOrThrow();
-      return {
-        id: nodeId,
-        type: held.attributes.type,
-        name: getTrashName(held),
-        deletedAt: deletion.deleted_at.toISOString(),
-        deletedBy: deletion.deleted_by,
-        expiresAt: new Date(
-          deletion.deleted_at.getTime() + ms('1 day') * config.trash.days
-        ).toISOString(),
-        itemCount: Number(count),
-        canDeleteForever,
-      };
-    });
 
 /** Somebody else restored it, for a person who can open it. */
 const isRestored = (
@@ -146,6 +104,11 @@ const writeRestore = async (
   account: AccountContext,
   nodeId: string
 ) => {
+  // After a large deletion the database can take the tables for almost empty.
+  // It would then read all of a table for each row, while that table grows. The
+  // triggers and the checks of foreign keys keep the plans they once made.
+  await sql`SET LOCAL enable_seqscan = off`.execute(trx);
+  await sql`DISCARD PLANS`.execute(trx);
   const isSpace = getIdType(nodeId) === IdType.Space;
   // What the groups give is worked out below. Nobody may change it meanwhile.
   if (isSpace)
@@ -266,33 +229,29 @@ const insertNodes = async (
   nodeId: string,
   rootId: string
 ) => {
-  const { rows } = await sql<{ id: string; level: number }>`
-    WITH RECURSIVE inside (id, level) AS (
-      SELECT ${nodeId}::varchar, 0
-      UNION ALL
-      SELECT held.id, inside.level + 1 FROM deleted_nodes held
-      JOIN inside ON held.parent_id = inside.id
-      WHERE held.deletion_id = ${nodeId}
-    )
-    SELECT id, level FROM inside ORDER BY level, id
-  `.execute(trx);
-  const levels: string[][] = [];
-  for (const { id, level } of rows) (levels[level] ??= []).push(id);
-  for (const ids of levels)
+  const rows = await trx
+    .selectFrom('deleted_nodes')
+    .select(['id', 'parent_id'])
+    .where('deletion_id', '=', nodeId)
+    .execute();
+  // Not in the database: right after a large deletion it knows nothing about
+  // these rows yet, and reads all of them again for each one.
+  const inside = Map.groupBy(rows, (row) => row.parent_id);
+  const all: string[] = [];
+  let level = [nodeId];
+  while (level.length > 0) {
+    all.push(...level);
     await sql`
       INSERT INTO nodes (${nodeColumns})
       SELECT id, ${rootId}, workspace_id, revision, attributes, created_at,
         created_by, updated_at, updated_by
-      FROM deleted_nodes WHERE id = ${anyOf(ids)} ORDER BY id
+      FROM deleted_nodes WHERE id = ${anyOf(level)} ORDER BY id
     `.execute(trx);
-  const { count } = await trx
-    .selectFrom('deleted_nodes')
-    .select((eb) => eb.fn.countAll<string>().as('count'))
-    .where('deletion_id', '=', nodeId)
-    .executeTakeFirstOrThrow();
-  if (Number(count) !== rows.length)
+    level = level.flatMap((id) => (inside.get(id) ?? []).map((row) => row.id));
+  }
+  if (all.length !== rows.length)
     throw new Error(`Some of what was in ${nodeId} has lost its place.`);
-  return rows.map((row) => row.id);
+  return all;
 };
 
 /** The rows that ended with their node, and those that name its Space. */

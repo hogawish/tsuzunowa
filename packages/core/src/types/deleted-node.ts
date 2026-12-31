@@ -20,8 +20,27 @@ export const deletedNodeSchema = z.object({
   /** How much is inside it. The item itself is not counted. */
   itemCount: z.number(),
   canDeleteForever: z.boolean(),
+  /** Where it was, for people who can see that. */
+  parent: z.object({ id: z.string(), name: z.string() }).nullable(),
+  spaceName: z.string().nullable(),
 });
 export type DeletedNode = z.infer<typeof deletedNodeSchema>;
+
+/** What was deleted last comes first. */
+export const deletedNodeListInputSchema = z.strictObject({
+  /** Part of the name. */
+  search: z.string().trim().max(200).optional(),
+  cursor: z
+    .strictObject({ deletedAt: z.iso.datetime(), id: nodeIdSchema })
+    .optional(),
+});
+export type DeletedNodeListInput = z.infer<typeof deletedNodeListInputSchema>;
+
+export const deletedNodeListSchema = z.object({
+  items: z.array(deletedNodeSchema),
+  nextCursor: deletedNodeListInputSchema.shape.cursor.unwrap().nullable(),
+});
+export type DeletedNodeList = z.infer<typeof deletedNodeListSchema>;
 
 export const deletedNodeRestoreResultSchema = z.object({
   /** Unchanged if somebody else has restored it already. */

@@ -4,9 +4,9 @@ import { MutationMap } from '@colanode/client/mutations';
 import { AppService } from '@colanode/client/services';
 
 import { AccountApprovalMutationHandler } from './accounts/account-approval';
-import { AccountSuspensionMutationHandler } from './accounts/account-suspension';
 import { AccountLogoutMutationHandler } from './accounts/account-logout';
 import { AccountPasswordChangeMutationHandler } from './accounts/account-password-change';
+import { AccountSuspensionMutationHandler } from './accounts/account-suspension';
 import { AccountUpdateMutationHandler } from './accounts/account-update';
 import { AccountVerificationMutationHandler } from './accounts/account-verification';
 import { AgentKeyMutationHandler } from './accounts/agent-key';
@@ -69,6 +69,7 @@ import { NodeInteractionSeenMutationHandler } from './nodes/node-interaction-see
 import { NodeMoveMutationHandler } from './nodes/node-move';
 import { NodeReactionCreateMutationHandler } from './nodes/node-reaction-create';
 import { NodeReactionDeleteMutationHandler } from './nodes/node-reaction-delete';
+import { NodeTrashMutationHandler } from './nodes/node-trash';
 import { NodeUpdateMutationHandler } from './nodes/node-update';
 import { PageShareMutationHandler } from './nodes/page-share';
 import { RecordFieldSetMutationHandler } from './nodes/record-field-set';
@@ -114,6 +115,7 @@ export const buildMutationHandlerMap = (
     'node.move': new NodeMoveMutationHandler(app),
     'field.change': new FieldChangeMutationHandler(app),
     'node.archive': new NodeArchiveMutationHandler(app),
+    'node.trash': new NodeTrashMutationHandler(app),
     'content.review': new ContentReviewMutationHandler(app),
     'notion.migration': new NotionMigrationHandler(app),
     'notion.page-transfer': new NotionPageTransferHandler(app),

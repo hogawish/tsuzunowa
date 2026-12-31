@@ -60,7 +60,7 @@ export const FileSettings = ({ file, role }: FileSettingsProps) => {
         <NodeDeleteDialog
           id={file.id}
           title="Are you sure you want delete this file?"
-          description="This action cannot be undone. This file will no longer be accessible and all data in the file will be lost."
+          description="This file will no longer be accessible."
           open={showDeleteModal}
           onOpenChange={setShowDeleteModal}
         />

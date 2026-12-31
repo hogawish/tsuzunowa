@@ -60,6 +60,7 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
         nodeStates: true,
         filesOnOpen: true,
         archives: true,
+        trashDays: config.trash.days || undefined,
         bodyForm: BODY_FORM,
         nodeCheck: true,
         integrations: config.integrations?.bridge

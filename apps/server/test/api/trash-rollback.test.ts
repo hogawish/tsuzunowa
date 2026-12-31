@@ -1,11 +1,10 @@
 import { Migrator, sql } from 'kysely';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 
 import { generateId, IdType, type NodeAttributes } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { databaseMigrations } from '@colanode/server/data/migrations';
 import { nodeCleanScanHandler } from '@colanode/server/jobs/node-clean-scan';
-import { config } from '@colanode/server/lib/config';
 import { restoreDeletedNode } from '@colanode/server/lib/deleted-node-restore';
 import {
   createNode,
@@ -42,13 +41,9 @@ const names = Object.keys(databaseMigrations).sort();
 const previous = names[names.indexOf('00100_create_deleted_nodes') - 1]!;
 
 beforeAll(async () => {
-  config.trash.days = 30;
   vi.spyOn(jobService, 'addJob').mockResolvedValue(undefined);
   expect((await migrator.migrateToLatest()).error).toBeUndefined();
 }, 60_000);
-afterAll(() => {
-  config.trash.days = 0;
-});
 
 it('goes back only once nothing is left in the trash', async () => {
   const account = await createAccount();
