@@ -81,7 +81,9 @@ const TableReadingBar = ({
             ? `${loaded} rows so far · Syncing workspace…`
             : 'Syncing workspace…'
           : !hasNextPage
-            ? `End of table · ${loaded} rows`
+            ? edge === 'bottom'
+              ? `End of table · ${loaded} rows`
+              : `${loaded} rows`
             : savedOrder
               ? // A saved row order carries one entry per record, and an entry
                 // the filters rule out still takes a turn. Say so, or reading on
@@ -301,6 +303,9 @@ const SelectableTableBody = ({
   // Unknown legacy checkpoints keep their previous offline export behavior.
   const awaitingFirst =
     !database.shared && initialComplete === false && rootCaughtUp !== true;
+  // Every change made in the space clears the first flag for a moment. Only the
+  // first read says that rows this table never had are still on the way.
+  const firstSync = syncing && initialComplete !== true;
   const visibleTable = useRecordsAhead(awaitingFirst, rowsPerPage);
   const table = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -312,6 +317,19 @@ const SelectableTableBody = ({
   const [readingAll, setReadingAll] = useState(false);
   const [paused, setPaused] = useState(false);
   const [pass, setPass] = useState(0);
+  // Whatever comes or goes above the rows moves all of them, and a click that
+  // was on its way lands in the row next to the one it was meant for. So the
+  // bar above is there from the start or not at all, and does not leave again.
+  const [topBar, setTopBar] = useState({ shown: false, settled: false });
+  const topSettled = topBar.settled || (isReady && !firstSync);
+  const topShown =
+    readingAll ||
+    firstSync ||
+    (hasNextPage && !topBar.settled) ||
+    // Without rows there is nothing to hold in place.
+    (topBar.shown && (records.length > 0 || hasNextPage));
+  if (topShown !== topBar.shown || topSettled !== topBar.settled)
+    setTopBar({ shown: topShown, settled: topSettled });
   const fetchRef = useRef(fetchNextPage);
   fetchRef.current = fetchNextPage;
 
@@ -405,14 +423,14 @@ const SelectableTableBody = ({
           )
         }
       />
-      {!isError && (hasNextPage || readingAll || syncing) && (
+      {!isError && topShown && (
         <TableReadingBar
           edge="top"
           loaded={data.length}
           savedOrder={savedOrder}
           lookedThrough={lookedThrough}
           hasNextPage={hasNextPage}
-          syncing={syncing}
+          syncing={firstSync}
           readingAll={readingAll}
           paused={paused}
           busy={!isReady || isFetchingNextPage}
@@ -463,9 +481,12 @@ const SelectableTableBody = ({
               >
                 Could not load records.
               </p>
-            ) : !isReady ||
-              isFetchingNextPage ||
-              (awaitingFirst && records.length === 0) ? (
+            ) : records.length > 0 ? (
+              // The bars say it: a line here would push the rows down.
+              (!isReady || isFetchingNextPage) && (
+                <span hidden data-export-file-loading />
+              )
+            ) : !isReady || isFetchingNextPage || awaitingFirst ? (
               <p
                 role="status"
                 data-export-file-loading
@@ -478,13 +499,13 @@ const SelectableTableBody = ({
               >
                 Loading records…
               </p>
-            ) : records.length === 0 && hasNextPage ? (
+            ) : hasNextPage ? (
               <p role="status" className="p-4 text-sm text-muted-foreground">
                 No matching records in this part. Load more to continue.
               </p>
-            ) : records.length === 0 ? (
+            ) : (
               <TableViewEmptyPlaceholder />
-            ) : null}
+            )}
             {records.map((record, index) => (
               <TableViewRow
                 key={record.id}
@@ -517,7 +538,7 @@ const SelectableTableBody = ({
         (records.length > 0 ||
           (hasNextPage && !!savedOrder) ||
           readingAll ||
-          syncing) && (
+          firstSync) && (
           <TableReadingBar
             edge="bottom"
             loaded={data.length}

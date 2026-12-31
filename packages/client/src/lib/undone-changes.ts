@@ -60,6 +60,7 @@ export const dropQueuedChanges = async (
     ({ type }) =>
       type === 'node.create' ||
       type === 'node.update' ||
+      type === 'node.edit' ||
       type === 'document.update'
   );
 };

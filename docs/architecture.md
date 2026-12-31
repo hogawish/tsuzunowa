@@ -223,10 +223,18 @@ sequenceDiagram
   over HTTP.
 - **Unsent changes wait in the local `mutations` table.** They are sent in order
   once there is a connection.
+- **A browser can stop a page before the local database has a change.** So a
+  change to a title or a property that is under way when the page is left is also
+  noted in `localStorage`. The next open page makes it, unless it was made already
+  or somebody else has changed the item since.
 - **A change that the server keeps refusing is undone on the device.** This
   happens after ten refusals, and the person is told. If text appears and then
   disappears, suspect a missing permission or invalid data. Connection failures
   and internal server errors do not count: the change stays in the queue.
+- **An edit never waits for the server.** The state that an update is written on
+  is not on the device for most nodes. Without it, the values before and after the
+  edit are queued as a `node.edit`, which stays on the device. Once the state can
+  be fetched, the edit becomes a `node.update` in the same place of the queue.
 - **Receiving works by position.** Every stored change gets a `revision` number.
   The client remembers the last one it read in its `cursors` table and asks for
   what comes after it.
