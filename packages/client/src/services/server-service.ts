@@ -132,6 +132,7 @@ export class ServerService {
         nodeStates: config.nodeStates,
         filesOnOpen: config.filesOnOpen,
         archives: config.archives,
+        trashDays: config.trashDays,
         nodeCheck: config.nodeCheck,
         chatEnabled: config.chatEnabled,
         appearance: late
@@ -225,6 +226,7 @@ export class ServerService {
         this.attributes.nodeStates = config?.nodeStates;
         if (config) this.attributes.filesOnOpen = config.filesOnOpen;
         if (config) this.attributes.archives = config.archives;
+        if (config) this.attributes.trashDays = config.trashDays;
         if (config) this.attributes.nodeCheck = config.nodeCheck;
         return config?.nodeStates === true;
       });

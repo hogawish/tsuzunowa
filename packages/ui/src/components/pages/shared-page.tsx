@@ -15,6 +15,7 @@ import {
   SharedPageEditor,
   type SharedPageEditorHandle,
 } from '@colanode/ui/components/pages/shared-page-editor';
+import { DeletedNotice } from '@colanode/ui/components/trash/deleted-notice';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useFollowBlockLink } from '@colanode/ui/hooks/use-follow-block-link';
@@ -113,19 +114,27 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
   if (busy) return <p className="m-6 text-sm">Loading shared page…</p>;
   if (!page)
     return (
-      <div className="m-6 flex items-center gap-2 text-sm">
-        <p role="alert">This page is unavailable.</p>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setBusy(true);
-            void refresh();
-          }}
-        >
-          Try again
-        </Button>
-      </div>
+      <DeletedNotice
+        nodeId={pageId}
+        onRestore={() => {
+          setBusy(true);
+          void refresh();
+        }}
+      >
+        <div className="m-6 flex items-center gap-2 text-sm">
+          <p role="alert">This page is unavailable.</p>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setBusy(true);
+              void refresh();
+            }}
+          >
+            Try again
+          </Button>
+        </div>
+      </DeletedNotice>
     );
 
   const folderPages = page.pages.filter(

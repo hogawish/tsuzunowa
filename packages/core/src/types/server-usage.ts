@@ -48,6 +48,8 @@ export const usageOverviewSchema = z.object({
     uploading: z.object({ files: z.number(), bytes: bytes.nullable() }),
     /** Copies of moved files that have not been deleted here yet. */
     copyBytes: bytes,
+    /** Attachments of what is in the trash. They are part of the others. */
+    trash: z.object({ files: z.number(), bytes }).optional(),
     external: z.object({ files: z.number(), bytes }).nullable(),
     database: z.object({
       bytes,

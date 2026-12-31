@@ -11,6 +11,7 @@ import {
 
 import {
   type DeletedNode,
+  type DeletedNodeList,
   generateId,
   IdType,
   MutationStatus,
@@ -26,6 +27,7 @@ import { createDocument, updateDocument } from '@colanode/server/lib/documents';
 import { clearMemberAccess } from '@colanode/server/lib/member-access';
 import { createNode, fetchNode } from '@colanode/server/lib/nodes';
 import { storage } from '@colanode/server/lib/storage';
+import { readStorageUse } from '@colanode/server/lib/usage/storage-use';
 import { jobService } from '@colanode/server/services/job-service';
 import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
 
@@ -53,7 +55,7 @@ afterEach(() => {
   config.trash.days = 30;
 });
 afterAll(async () => {
-  config.trash.days = 0;
+  config.trash.days = 30;
   vi.restoreAllMocks();
   await app.close();
 });
@@ -635,7 +637,7 @@ describe('who may restore', () => {
       expect((await f.restore(page, person)).status).toBe(403);
     }
     // What is inside belongs to the page that was deleted.
-    expect(await f.read(child)).toBe(403);
+    expect(await f.read(child)).toMatchObject({ id: page });
     expect(await f.read(page, f.editor)).toMatchObject({
       canDeleteForever: false,
     });
@@ -717,6 +719,118 @@ describe('who may restore', () => {
     await f.restore(databaseId);
     expect((await f.restore(row, f.viewer)).body.status).toBe('restored');
   });
+});
+
+describe('the list', () => {
+  const list = async (
+    f: Awaited<ReturnType<typeof createFixture>>,
+    person: Person = f.admin,
+    input: object = {}
+  ) => {
+    const response = await f.post(person, 'deleted-nodes/list', input);
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json() as DeletedNodeList;
+  };
+  const names = async (...input: Parameters<typeof list>) =>
+    (await list(...input)).items.map((item) => item.name);
+
+  it('shows each person what they can restore, the latest first', async () => {
+    const f = await createFixture();
+    const guest = await createPerson(f.workspaceId, 'guest');
+    const other = await f.space('Other', { [f.outsider.id]: 'admin' });
+    const parent = await f.page('Parent');
+    const shared = await f.page('Shared', parent);
+    const read = await f.page('Only to read', parent);
+    const plan = await f.page('100%_plan', parent);
+    const foreign = await f.page('Foreign', other, other);
+    await share(shared, guest.id, 'editor');
+    await share(read, guest.id, 'viewer');
+    for (const id of [shared, read, plan]) await f.remove(id);
+    await f.remove(foreign, f.outsider);
+
+    expect(await names(f)).toEqual(['100%_plan', 'Only to read', 'Shared']);
+    expect(await names(f, f.editor)).toHaveLength(3);
+    expect(await names(f, f.viewer)).toEqual([]);
+    expect(await names(f, f.outsider)).toEqual(['Foreign']);
+    // Nothing about the Space for somebody who only had the page.
+    expect((await list(f, guest)).items).toMatchObject([
+      { name: 'Shared', spaceName: null, parent: null },
+    ]);
+    expect((await list(f)).items[0]).toMatchObject({
+      spaceName: 'Studio',
+      parent: { id: parent, name: 'Parent' },
+      deletedBy: f.admin.id,
+    });
+    expect(await names(f, f.admin, { search: 'SHARED' })).toEqual(['Shared']);
+    expect(await names(f, f.admin, { search: '0%_' })).toEqual(['100%_plan']);
+    expect(await names(f, f.admin, { search: '%' })).toHaveLength(1);
+
+    // What was in a Space is there again once the Space is.
+    await f.remove(f.spaceId);
+    expect(await names(f)).toEqual(['Studio']);
+    expect(await names(f, f.editor)).toEqual([]);
+    expect(await names(f, guest)).toEqual([]);
+    await f.restore(f.spaceId);
+    expect(await names(f)).toHaveLength(3);
+
+    await f.post(f.admin, 'deleted-nodes/delete-forever', { nodeId: read });
+    await f.restore(shared);
+    expect(await names(f)).toEqual(['100%_plan']);
+  });
+
+  it('finds what something was deleted with', async () => {
+    const f = await createFixture();
+    const top = await f.page('Top');
+    const inner = await f.page('Inner', top);
+    await f.remove(top);
+    await f.collect(top);
+    expect(await f.read(inner)).toMatchObject({ id: top, name: 'Top' });
+    expect(await f.read(inner, f.viewer)).toBe(403);
+    expect((await f.restore(inner)).status).toBe(403);
+    await f.restore(top);
+    expect(await f.read(inner)).toBe(403);
+  });
+
+  it('goes on page by page, and says nothing of what is left out', async () => {
+    const f = await createFixture();
+    const ids: string[] = [];
+    for (let index = 0; index < 120; index++)
+      ids.push(await f.page(`Page ${index}`));
+    // The editor may restore these, as they are in the Space. The guest had
+    // two of them, with many others before, between and after.
+    const guest = await createPerson(f.workspaceId, 'guest');
+    for (const index of [20, 90]) await share(ids[index]!, guest.id, 'editor');
+    for (const index of [3, 40, 60, 100])
+      await share(ids[index]!, guest.id, 'viewer');
+    for (const id of ids) await f.remove(id);
+
+    const seen: string[] = [];
+    let cursor: unknown;
+    for (let page = 0; page < 3; page++) {
+      const result = await list(f, f.admin, { cursor });
+      expect(result.items).toHaveLength([50, 50, 20][page]!);
+      seen.push(...result.items.map((item) => item.id));
+      cursor = result.nextCursor ?? undefined;
+      expect(!!cursor).toBe(page < 2);
+    }
+    expect(seen).toEqual(ids.toReversed());
+    const result = await list(f, guest);
+    expect(result.items.map((item) => item.id)).toEqual([ids[90], ids[20]]);
+    expect(result.nextCursor).toBeNull();
+  }, 60_000);
+
+  it('goes on past a whole page that somebody cannot restore', async () => {
+    const f = await createFixture();
+    const guest = await createPerson(f.workspaceId, 'guest');
+    const ids: string[] = [];
+    for (let index = 0; index < 110; index++) {
+      const id = await f.page(`Page ${index}`);
+      await share(id, guest.id, index === 0 ? 'editor' : 'viewer');
+      ids.push(id);
+    }
+    for (const id of ids) await f.remove(id);
+    expect(await names(f, guest)).toEqual(['Page 0']);
+  }, 60_000);
 });
 
 describe('deleting forever', () => {
@@ -887,6 +1001,9 @@ describe('files', () => {
     const inside = await upload(f, page, 'inside');
     expect((await download(f, alone)).body).toBe('alone');
 
+    const measure = async () =>
+      (await readStorageUse(database, {} as never)).trash!;
+    const used = await measure();
     await f.remove(alone);
     await f.remove(page);
     await f.collect(page);
@@ -894,6 +1011,10 @@ describe('files', () => {
       expect((await download(f, id)).statusCode).toBeGreaterThanOrEqual(400);
     await cleanupHandler({ type: 'cleanup' });
 
+    expect(await measure()).toEqual({
+      files: used.files + 2,
+      bytes: used.bytes + 'aloneinside'.length,
+    });
     expect(await f.read(alone)).toBe(403);
     await f.restore(page);
     expect((await download(f, inside)).body).toBe('inside');
@@ -1044,6 +1165,14 @@ it.each([5, 3333, 253413])(
   },
   120_000
 );
+
+it('tells the apps for how long it keeps things', async () => {
+  const read = async () =>
+    (await app.inject({ url: '/config' })).json().trashDays;
+  expect(await read()).toBe(30);
+  config.trash.days = 0;
+  expect(await read()).toBeUndefined();
+});
 
 it('keeps every column of a node', async () => {
   const columns = async (table: string) =>

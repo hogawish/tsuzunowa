@@ -1,5 +1,6 @@
 import {
   extractNodeName,
+  extractNodeRole,
   getIdType,
   getNodeModel,
   IdType,
@@ -67,6 +68,8 @@ export type TrashedNode = {
   deletion: SelectNodeDeletion;
   held: SelectDeletedNode;
   canDeleteForever: boolean;
+  /** The Space it was in, for its members. */
+  spaceName: string | null;
 };
 
 /**
@@ -139,7 +142,17 @@ export const readTrashedNode = async (
     canRestore = await isSharedToEdit(ctx, path.slice(start + 1));
   }
   if (!canRestore) throw repairUnavailable();
-  return { deletion, held, canDeleteForever: model.canDelete(context) };
+  const [root] = tree;
+  const isMember = !!extractNodeRole(tree, user.id, groupRoles);
+  return {
+    deletion,
+    held,
+    canDeleteForever: model.canDelete(context),
+    spaceName:
+      isMember && root && root.id !== node.id
+        ? (extractNodeName(root) ?? '')
+        : null,
+  };
 };
 
 /** These cannot be shown anywhere but in what they belong to. */
