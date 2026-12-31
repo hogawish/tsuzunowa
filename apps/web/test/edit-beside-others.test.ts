@@ -303,16 +303,34 @@ it('keeps the ids both added to a list, and leaves out what one removed', async 
   await here.close();
 });
 
-it('keeps what both typed into the same column', async () => {
+it('keeps what both typed into different places of a cell', async () => {
   const here = await browser();
   const note =
     (value: string): Edit =>
     (row: { fields: Record<string, object> }) =>
       (row.fields.note = { type: 'text', value });
-  await here.other(recordId, note('theirs')).deliver();
-  await here.edit(recordId, note('mine'));
+  await here.edit(recordId, note('note'));
+  await here.settled(recordId);
+  await here.other(recordId, note('theirs note')).deliver();
+  await here.edit(recordId, note('note mine'));
   expect(await here.settled(recordId)).toMatchObject({
-    fields: { note: { value: 'theirsmine' } },
+    fields: { note: { value: 'theirs note mine' } },
+  });
+  await here.close();
+});
+
+it('never makes a text that nobody wrote of a cell somebody else replaces', async () => {
+  const here = await browser();
+  const note =
+    (value: string): Edit =>
+    (row: { fields: Record<string, object> }) =>
+      (row.fields.note = { type: 'text', value });
+  await here.edit(recordId, note('自分が'));
+  await here.settled(recordId);
+  await here.other(recordId, note('相手が書いた')).deliver();
+  await here.edit(recordId, note('自分が書いた'));
+  expect(await here.settled(recordId)).toMatchObject({
+    fields: { note: { value: '自分が書いた' } },
   });
   await here.close();
 });

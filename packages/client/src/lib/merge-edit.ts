@@ -23,7 +23,8 @@ const mergeList = (current: string[], before: string[], after: string[]) => [
 ];
 
 /**
- * The text or list of a cell that two people changed, with what both did. Null
+ * The text or list of a cell that two people changed, with what both did, or
+ * for a text that they changed in one place, with what was done here. Null
  * when it is not one, or when somebody made it a value of another type. A cell
  * with nothing left in it has no value, also when neither of them emptied it
  * alone. One that somebody stored as empty stays in the form they gave it.
@@ -81,8 +82,8 @@ const merge = (current: unknown, before: unknown, after: unknown): unknown => {
  * from and `after` what they left. Only what differs between the two is theirs
  * to write: the rest may have been changed by someone else in the meantime. A
  * value that both changed becomes the one written here. In a record, the name
- * and the cells that hold a text or a list keep what both did. Any other list
- * is one value.
+ * and the cells that hold a text or a list keep what both did, as far as they
+ * did not change one place of a text. Any other list is one value.
  */
 export const mergeEdit = <T extends object>(
   current: T,

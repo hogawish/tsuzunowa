@@ -1,5 +1,4 @@
 import { diffChars } from 'diff';
-import * as Y from 'yjs';
 
 // Texts that have less in common than this are replaced where they differ.
 // Looking for the shortest way between them would take too long.
@@ -82,40 +81,73 @@ const compare = (before: string, after: string): Part[] => {
   return parts;
 };
 
-const write = (text: Y.Text, after: string) => {
-  let index = 0;
-  for (const part of compare(text.toString(), after)) {
-    if (isSame(part)) {
-      index += part.same.length;
-      continue;
-    }
-    if (part.removed) text.delete(index, part.removed.length);
-    if (part.added) text.insert(index, part.added);
-    index += part.added.length;
+/** One place in a text where letters go, others come, or both. */
+type Change = { from: number; to: number; added: string };
+
+const findChanges = (before: string, after: string): Change[] => {
+  const changes: Change[] = [];
+  let from = 0;
+  for (const part of compare(before, after)) {
+    const { length } = isSame(part) ? part.same : part.removed;
+    if (!isSame(part) && (length || part.added))
+      changes.push({ from, to: from + length, added: part.added });
+    from += length;
   }
+  return changes;
+};
+
+/** Letters put in right beside a change are part of the same place. */
+const isSamePlace = (one: Change, other: Change) =>
+  one.from === one.to || other.from === other.to
+    ? one.from <= other.to && other.from <= one.to
+    : one.from < other.to && other.from < one.to;
+
+/** Whether two texts made from the same one differ from it in one place. */
+export const changeSamePlace = (before: string, one: string, other: string) => {
+  const others = findChanges(before, other);
+  return findChanges(before, one).some((change) =>
+    others.some((beside) => isSamePlace(change, beside))
+  );
 };
 
 /**
  * Makes one person's edit of a text on the text there is by now. `before` is
- * what they started from and `after` what they left. What both typed stays.
+ * what they started from and `after` what they left. What the two did in
+ * different places stays. Where they changed the same place, it would become a
+ * text that neither of them wrote, so this edit is kept as it is, and not the
+ * other one. Letters that both only took out are gone.
  */
 export const mergeText = (current: string, before: string, after: string) => {
   if (current === before || current === after) return after;
   if (before === after) return current;
 
-  const start = new Y.Doc();
-  start.getText().insert(0, before);
-  const state = Y.encodeStateAsUpdate(start);
-  // Fixed ids, so that the box and the database put the two in one order.
-  const [theirs, mine] = [current, after].map((value, index) => {
-    const doc = new Y.Doc();
-    doc.clientID = index + 1;
-    Y.applyUpdate(doc, state);
-    write(doc.getText(), value);
-    return doc;
-  }) as [Y.Doc, Y.Doc];
-  Y.applyUpdate(theirs, Y.encodeStateAsUpdate(mine));
-  return theirs.getText().toString();
+  const theirs = findChanges(before, current);
+  // What both did alike is done once.
+  const mine = findChanges(before, after).filter(
+    (change) =>
+      !theirs.some(
+        ({ from, to, added }) =>
+          from === change.from && to === change.to && added === change.added
+      )
+  );
+  if (
+    mine.some((change) =>
+      theirs.some(
+        (other) => (change.added || other.added) && isSamePlace(change, other)
+      )
+    )
+  )
+    return after;
+
+  let merged = '';
+  let place = 0;
+  for (const { from, to, added } of [...theirs, ...mine].sort(
+    (one, other) => one.from - other.from || one.to - other.to
+  )) {
+    merged += before.slice(place, from) + added;
+    place = Math.max(place, to);
+  }
+  return merged + before.slice(place);
 };
 
 /** Where a place in a text is after the text around it has changed. */

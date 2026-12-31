@@ -118,9 +118,10 @@ describe('one edit on top of what someone else changed meanwhile', () => {
   it.each([
     ['each takes out the other half', 'a', 'ab', 'b', null],
     ['one takes out a part, one empties', null, 'ab', 'b', null],
+    ['both write into an empty one', 'theirs', null, 'mine', 'mine'],
     ['one empties, one takes out a part', 'a', 'ab', null, null],
-    ['one empties, one adds', 'a note', 'note', null, 'a '],
-    ['one empties, one adds after it', null, 'note', 'note b', ' b'],
+    ['one adds, one empties', 'a note', 'note', null, null],
+    ['one empties, one adds', null, 'note', 'note b', 'note b'],
   ])('merges a cell with a text: %s', (_name, now, from, to, result) => {
     const cell = (value: string | null) =>
       value === null ? null : { type: 'text' as const, value };
