@@ -157,6 +157,7 @@ export const mapWorkspace = (row: SelectWorkspace): Workspace => {
     maxFileSize: row.max_file_size?.toString() ?? undefined,
     status: row.status,
     kind: row.kind,
+    pageRoles: row.page_roles ? JSON.parse(row.page_roles) : undefined,
   };
 };
 

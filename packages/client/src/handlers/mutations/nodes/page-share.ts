@@ -191,6 +191,7 @@ export class PageShareMutationHandler
               enabled: input.enabled,
               role: input.role,
               includeFolderDescendants: input.includeFolderDescendants,
+              includeEverything: input.includeEverything,
               previewToken: input.previewToken,
             },
           });
@@ -202,6 +203,7 @@ export class PageShareMutationHandler
                 email: input.email,
                 role: input.role,
                 direct: input.direct,
+                includeEverything: input.includeEverything,
               },
             })
             .json<{ token?: string }>();

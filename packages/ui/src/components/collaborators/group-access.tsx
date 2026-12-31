@@ -6,6 +6,7 @@ import {
   type GroupRole,
   shareRoleNames,
 } from '@colanode/core';
+import { EverythingBelowAccess } from '@colanode/ui/components/pages/everything-below-access';
 import { FolderPageAccess } from '@colanode/ui/components/pages/folder-page-access';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -109,7 +110,23 @@ export const GroupAccess = ({
                     Remove
                   </Button>
                 </div>
-                {page && (
+                {page && grant.seesSpace && (
+                  <EverythingBelowAccess
+                    name={grant.name}
+                    role={grant.role}
+                    enabled={grant.includeEverything === true}
+                    disabled={busy || query.isError || query.isFetching}
+                    save={(includeEverything) =>
+                      void apply({
+                        action: 'grant.set',
+                        targetId,
+                        groupId: grant.groupId,
+                        includeEverything,
+                      })
+                    }
+                  />
+                )}
+                {page && !grant.seesSpace && (
                   <FolderPageAccess
                     key={JSON.stringify([
                       workspace.userId,
@@ -141,7 +158,14 @@ export const GroupAccess = ({
             onSubmit={(event) => {
               event.preventDefault();
               if (canAdd)
-                void apply({ action: 'grant.set', targetId, groupId, role });
+                void apply({
+                  action: 'grant.set',
+                  targetId,
+                  groupId,
+                  role,
+                  ...(page &&
+                    query.data.offersEverything && { includeEverything: true }),
+                });
             }}
           >
             <select

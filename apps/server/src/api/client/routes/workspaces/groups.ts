@@ -22,6 +22,11 @@ import {
   setPageFolderScope,
   PageShareScopeError,
 } from '@colanode/server/lib/page-share-folder-scope';
+import {
+  canReachEverything,
+  reachRefusals,
+  setPageReach,
+} from '@colanode/server/lib/page-share-reach';
 import { includesSuspendedMember } from '@colanode/server/lib/suspended-members';
 
 export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
@@ -117,13 +122,24 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             'group.name',
             'grant.role',
             'grant.include_folder_descendants as includeFolderDescendants',
+            'grant.include_everything as includeEverything',
           ])
           .where('grant.workspace_id', '=', workspaceId)
           .where('group.workspace_id', '=', workspaceId)
           .where('grant.target_id', '=', request.params.targetId)
           .execute(),
       ]);
-      return { groups, grants };
+      const { targetId } = request.params;
+      const listed = [];
+      for (const grant of grants)
+        listed.push({
+          ...grant,
+          seesSpace: await canReachEverything(workspaceId, targetId, {
+            kind: 'group',
+            groupId: grant.groupId,
+          }),
+        });
+      return { groups, grants: listed, offersEverything: true };
     }
   );
   instance.post(
@@ -165,6 +181,28 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
         return reply
           .code(404)
           .send({ message: 'Access management is unavailable.' });
+      if (action.action === 'grant.set' && !action.role) {
+        const { targetId, groupId, includeEverything } = action;
+        if (includeEverything === undefined)
+          return reply.code(400).send({ message: 'Nothing to change.' });
+        const reach = await database
+          .transaction()
+          .execute((trx) =>
+            setPageReach(
+              trx,
+              workspaceId,
+              targetId,
+              { kind: 'group', groupId },
+              includeEverything
+            )
+          );
+        if (reach !== 'done')
+          return reply
+            .code(reach === 'not-shared' ? 404 : 409)
+            .send({ message: reachRefusals[reach] });
+        publishGroupChanges(workspaceId, []);
+        return { groupId };
+      }
       const outcome = await database.transaction().execute(async (trx) => {
         await trx
           .selectFrom('workspaces')
@@ -259,6 +297,14 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
                   target_id: action.targetId,
                   role: action.role,
                   created_by: user.id,
+                  include_everything:
+                    action.includeEverything === true &&
+                    (await canReachEverything(
+                      workspaceId,
+                      action.targetId,
+                      { kind: 'group', groupId },
+                      trx
+                    )),
                 })
                 .onConflict((oc) =>
                   oc

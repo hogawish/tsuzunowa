@@ -32,7 +32,12 @@ import { SyncRepairService } from '@colanode/client/services/workspaces/sync-rep
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import { UserService } from '@colanode/client/services/workspaces/user-service';
 import { Workspace } from '@colanode/client/types/workspaces';
-import { createDebugger, WorkspaceRole, WorkspaceStatus } from '@colanode/core';
+import {
+  createDebugger,
+  type GroupRoles,
+  WorkspaceRole,
+  WorkspaceStatus,
+} from '@colanode/core';
 
 const debug = createDebugger('desktop:service:workspace');
 
@@ -139,6 +144,10 @@ export class WorkspaceService {
     return this.workspace.role;
   }
 
+  public get pageRoles(): GroupRoles {
+    return this.workspace.pageRoles ?? {};
+  }
+
   public get maxFileSize(): string | null | undefined {
     return this.workspace.maxFileSize;
   }
@@ -175,6 +184,7 @@ export class WorkspaceService {
     this.workspace.description = workspace.description;
     this.workspace.avatar = workspace.avatar;
     this.workspace.role = workspace.role;
+    this.workspace.pageRoles = workspace.pageRoles;
     return this.applyRole();
   }
 

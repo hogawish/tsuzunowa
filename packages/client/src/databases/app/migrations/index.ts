@@ -11,6 +11,7 @@ import { createAvatarsTable } from './00008-create-avatars-table';
 import { createTabsTable } from './00009-create-tabs-table';
 import { addWorkspaceKind } from './00010-add-workspace-kind';
 import { createFinishedChangesTable } from './00011-create-finished-changes-table';
+import { addWorkspacePageRoles } from './00012-add-workspace-page-roles';
 
 export const appDatabaseMigrations: Record<string, Migration> = {
   '00001-create-servers-table': createServersTable,
@@ -24,4 +25,5 @@ export const appDatabaseMigrations: Record<string, Migration> = {
   '00009-create-tabs-table': createTabsTable,
   '00010-add-workspace-kind': addWorkspaceKind,
   '00011-create-finished-changes-table': createFinishedChangesTable,
+  '00012-add-workspace-page-roles': addWorkspacePageRoles,
 };

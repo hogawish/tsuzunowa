@@ -439,6 +439,9 @@ export class AccountService {
                 avatar: workspace.avatar,
                 role: workspace.user.role,
                 kind: workspace.kind,
+                page_roles: workspace.user.pageRoles
+                  ? JSON.stringify(workspace.user.pageRoles)
+                  : null,
               })
               .where('user_id', '=', workspace.user.id)
               .where('account_id', '=', this.account.id)
@@ -464,6 +467,9 @@ export class AccountService {
                 created_at: new Date().toISOString(),
                 status: workspace.status,
                 kind: workspace.kind,
+                page_roles: workspace.user.pageRoles
+                  ? JSON.stringify(workspace.user.pageRoles)
+                  : null,
               })
               .executeTakeFirst();
 
