@@ -21,15 +21,7 @@ export const App = ({ type }: AppProps) => {
 
   useEffect(() => {
     const subscription = window.eventBus.subscribe((event) => {
-      if (event.type === 'sync.blocked') {
-        toast.error(`Synchronization paused in ${event.workspaceName}`, {
-          id: event.streamId,
-          description: 'Reconnect or reopen the app to retry.',
-          duration: Infinity,
-        });
-      } else if (event.type === 'sync.blocked.cleared') {
-        toast.dismiss(event.streamId);
-      } else if (event.type === 'workspace.created' && event.invitedBy) {
+      if (event.type === 'workspace.created' && event.invitedBy) {
         // Stays until closed, as the person may not be looking right now.
         toast.info(`You joined ${event.workspace.name}`, {
           id: `joined-${event.workspace.userId}`,
