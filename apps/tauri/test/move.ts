@@ -1,6 +1,6 @@
 /// <reference types="node" />
 // Moves pages from a library to a real server, with both programs and the web
-// app of that server: `npx tsx test/move.ts [folder for pictures]`, after what
+// app of that server: `node test/aside.mjs test/move.ts [folder for pictures]`, after what
 // server.mjs needs. TSUZUNOWA_STACK is the `docker compose` command, with its
 // files, of a server made for this test, and TSUZUNOWA_STACK_ORIGIN its
 // address. It is cut off, closed, cancelled, and moved a second time. With
@@ -510,11 +510,15 @@ const move = async () => {
 };
 /** Ends the app that opens servers at once, and not the library. */
 const killServerApp = () =>
-  execFileSync('powershell.exe', [
-    '-NoProfile',
-    '-Command',
-    `Get-CimInstance Win32_Process -Filter "Name='tsuzunowa-server.exe' AND ParentProcessId=${app.child.pid}" | ForEach-Object { Stop-Process -Force -Id $_.ProcessId }`,
-  ]);
+  execFileSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-Command',
+      `Get-CimInstance Win32_Process -Filter "Name='tsuzunowa-server.exe' AND ParentProcessId=${app.child.pid}" | ForEach-Object { Stop-Process -Force -Id $_.ProcessId }`,
+    ],
+    { windowsHide: true }
+  );
 const count = () =>
   Number(sql(`select count(*) from nodes where type <> 'space'`));
 

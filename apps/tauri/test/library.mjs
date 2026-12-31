@@ -1,5 +1,5 @@
 // Uses what is done with a library as a whole: moving, saving, exporting,
-// the trash, and the ways back. `node test/library.mjs`, as for pages.mjs.
+// the trash, and the ways back. `node test/aside.mjs test/library.mjs`, as for pages.mjs.
 import assert from 'node:assert/strict';
 import {
   existsSync,

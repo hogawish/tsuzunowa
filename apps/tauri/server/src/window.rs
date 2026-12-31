@@ -86,6 +86,17 @@ pub fn is_aside() -> bool {
     cfg!(debug_assertions) && std::env::var_os("TSUZUNOWA_TEST_DATA").is_some()
 }
 
+/// The web view takes the keyboard when a test clicks in it, but Windows gives
+/// it to nothing inside a disabled window. A test does not need it.
+pub fn build_aside(
+    window: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>,
+) -> tauri::Result<WebviewWindow> {
+    let window = window.position(-9000.0, 0.0);
+    let window = window.focused(false).focusable(false).build()?;
+    window.set_enabled(false)?;
+    Ok(window)
+}
+
 pub fn to_front(window: &WebviewWindow) -> tauri::Result<()> {
     if is_aside() {
         return Ok(());
@@ -138,7 +149,7 @@ fn open(app: &AppHandle, server: &Server, label: String, at: Option<Url>) -> tau
     let (stays, own) = (origin.clone(), origin.clone());
     let (opener, opened) = (app.clone(), server.clone());
     let data: PathBuf = app.state::<App>().servers.data.join(&server.id);
-    let mut window = WebviewWindowBuilder::new(app, label, WebviewUrl::default())
+    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::default())
         .title("Tsuzunowa")
         .inner_size(1200.0, 800.0)
         .data_directory(data)
@@ -170,10 +181,11 @@ fn open(app: &AppHandle, server: &Server, label: String, at: Option<Url>) -> tau
             }
             NewWindowResponse::Deny
         });
-    if is_aside() {
-        window = window.position(-9000.0, 0.0).focused(false);
-    }
-    let window = window.build()?;
+    let window = if is_aside() {
+        build_aside(window)?
+    } else {
+        window.build()?
+    };
     let app = app.clone();
     let server = server.clone();
     // Others can show a single attachment, which asks for nothing.

@@ -1,5 +1,5 @@
 // Moves a whole workspace, and plays the part of the app that opens a server.
-// `node test/workspace.mjs`, as for pages.mjs.
+// `node test/aside.mjs test/workspace.mjs`, as for pages.mjs.
 import assert from 'node:assert/strict';
 import {
   existsSync,

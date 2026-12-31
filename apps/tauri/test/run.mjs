@@ -1,5 +1,5 @@
 // Builds the test page, puts it into a debug build of the app, and runs that
-// on a data folder of its own: `node test/run.mjs`.
+// on a data folder of its own: `node test/aside.mjs test/run.mjs`.
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,8 @@ const config = {
   identifier: 'io.github.hogawish.tsuzunowa.test',
   build: { frontendDist: '../dist-test' },
 };
+if (!process.env.CI && !process.env.TSUZUNOWA_ASIDE)
+  throw new Error('Start it with: node test/aside.mjs test/run.mjs');
 const result = spawnSync(
   'cargo',
   ['run', '--locked', '--manifest-path', join(home, 'src-tauri/Cargo.toml')],
@@ -23,6 +25,7 @@ const result = spawnSync(
     },
     stdio: ['ignore', 'pipe', 'inherit'],
     encoding: 'utf8',
+    windowsHide: true,
     timeout: 10 * 60_000,
   }
 );

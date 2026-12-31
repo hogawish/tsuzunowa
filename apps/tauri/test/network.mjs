@@ -1,5 +1,5 @@
 // Leaves the app open and records every request of the web view, its own ones
-// included: `node test/network.mjs [seconds]`. Nothing may leave this device.
+// included: `node test/aside.mjs test/network.mjs [seconds]`. Nothing may leave this device.
 // Its sign-in does not appear in that record, so the connections of its
 // processes are looked at as well. It only happens on a PC with a work account,
 // and there for some of the new data folders: run this a few times.
@@ -26,7 +26,7 @@ const started = execFileSync(
     '-Command',
     `(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' AND ParentProcessId=${app.child.pid}").CommandLine`,
   ],
-  { encoding: 'utf8' }
+  { encoding: 'utf8', windowsHide: true }
 );
 const isolated =
   started.includes('--host-resolver-rules') &&
@@ -49,6 +49,7 @@ while (Date.now() < end) {
     ['-NoProfile', '-Command', look],
     {
       encoding: 'utf8',
+      windowsHide: true,
     }
   );
   for (const address of found.split(/\s+/).filter(Boolean))

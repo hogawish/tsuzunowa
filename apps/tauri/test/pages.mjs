@@ -1,4 +1,4 @@
-// Uses the app as a person would: `node test/pages.mjs`, after `vite build`
+// Uses the app as a person would: `node test/aside.mjs test/pages.mjs`, after `vite build`
 // and `cargo build`. Pictures go to the folder given as the first argument.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';

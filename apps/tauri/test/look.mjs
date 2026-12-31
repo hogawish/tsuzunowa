@@ -1,5 +1,5 @@
 // What tells a workspace on this device apart, how one is created with daily
-// copies, and what a tsuzunowa: link leads to: `node test/look.mjs`, as for
+// copies, and what a tsuzunowa: link leads to: `node test/aside.mjs test/look.mjs`, as for
 // pages.mjs.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -27,11 +27,15 @@ const create = async (name) => {
   await app.type(name);
 };
 const windowTitle = () =>
-  execFileSync('powershell.exe', [
-    '-NoProfile',
-    '-Command',
-    `(Get-Process -Id ${app.child.pid}).MainWindowTitle`,
-  ])
+  execFileSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-Command',
+      `(Get-Process -Id ${app.child.pid}).MainWindowTitle`,
+    ],
+    { windowsHide: true }
+  )
     .toString()
     .trim();
 const line = `[...document.querySelectorAll('[aria-hidden]')].some((e) =>

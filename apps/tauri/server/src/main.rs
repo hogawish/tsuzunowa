@@ -107,16 +107,18 @@ fn show_list(app: &AppHandle) -> Result<(), String> {
         return window::to_front(&window).map_err(text);
     }
     let data = app.state::<App>().servers.data.join("list");
-    let mut window = WebviewWindowBuilder::new(app, LIST, WebviewUrl::default())
+    let window = WebviewWindowBuilder::new(app, LIST, WebviewUrl::default())
         .title("Tsuzunowa")
         .inner_size(560.0, 520.0)
         .data_directory(data)
         .additional_browser_args(&window::browser_args(None))
         .on_navigation(|url| url.host_str() == Some("tauri.localhost"));
-    if window::is_aside() {
-        window = window.position(-9000.0, 0.0).focused(false);
-    }
-    window.build().map(|_| ()).map_err(text)
+    let window = if window::is_aside() {
+        window::build_aside(window)
+    } else {
+        window.build()
+    };
+    window.map(|_| ()).map_err(text)
 }
 
 fn send(app: &AppHandle, id: &str, server: &Server) -> Result<(), String> {

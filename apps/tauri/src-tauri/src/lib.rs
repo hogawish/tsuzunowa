@@ -345,10 +345,19 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
         });
     // A test that somebody works next to must neither take the keyboard from
     // them nor get their clicks.
-    if cfg!(debug_assertions) && std::env::var_os("TSUZUNOWA_TEST_DATA").is_some() {
-        window = window.position(-9000.0, 0.0).focused(false);
+    let is_aside = cfg!(debug_assertions) && std::env::var_os("TSUZUNOWA_TEST_DATA").is_some();
+    if is_aside {
+        window = window
+            .position(-9000.0, 0.0)
+            .focused(false)
+            .focusable(false);
     }
-    window.build()?;
+    let window = window.build()?;
+    if is_aside {
+        // The web view takes the keyboard when a test clicks in it, but Windows
+        // gives it to nothing inside a disabled window. A test does not need it.
+        window.set_enabled(false)?;
+    }
     Ok(())
 }
 

@@ -11,6 +11,11 @@ import { fileURLToPath } from 'node:url';
 const home = dirname(dirname(fileURLToPath(import.meta.url)));
 
 const program = process.env.TSUZUNOWA_PROGRAM;
+// Its windows open in front of the person, like those of any program.
+if (program && !process.env.CI) throw new Error('Not a build machine.');
+// Even beside the screen, they were in the way of somebody typing.
+if (!process.env.CI && !process.env.TSUZUNOWA_ASIDE)
+  throw new Error('Start it with: node test/aside.mjs <test>');
 
 /** A debug build puts its windows beside the screen, where they would rest. */
 export const awake =
@@ -28,7 +33,7 @@ export const startApp = async (
     const key =
       'HKLM\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
     const value = ['/v', basename(program), '/t', 'REG_SZ', '/d', more];
-    execFileSync('reg', ['add', key, ...value, '/f']);
+    execFileSync('reg', ['add', key, ...value, '/f'], { windowsHide: true });
   }
   // One that is still closing, or left over from another test, would answer in
   // place of this one.
@@ -53,6 +58,8 @@ export const startApp = async (
         : { TSUZUNOWA_TEST_ARGS: more }),
     },
     stdio: 'ignore',
+    // A debug build has a console, which what it starts then shares.
+    windowsHide: true,
   });
   const exited = new Promise((done) => child.once('exit', done));
 

@@ -1,5 +1,5 @@
 // Moves a page to a shared workspace, up to where the app that opens a server
-// takes over, and answers in its place. `node test/handoff.mjs`, as for
+// takes over, and answers in its place. `node test/aside.mjs test/handoff.mjs`, as for
 // pages.mjs.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

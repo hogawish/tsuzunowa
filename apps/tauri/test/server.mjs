@@ -1,5 +1,5 @@
 // Opens a server from the list of libraries and moves a page to it, with both
-// programs: `node test/server.mjs [folder for pictures]`, as for pages.mjs, and
+// programs: `node test/aside.mjs test/server.mjs [folder for pictures]`, as for pages.mjs, and
 // after `cargo build --manifest-path server/Cargo.toml`. The server here is a
 // small page that takes whatever it is given.
 /* global WebSocket */
@@ -84,11 +84,15 @@ const known = () =>
 
 /** It goes on without the app that started it. */
 const killServerApp = () =>
-  execFileSync('powershell.exe', [
-    '-NoProfile',
-    '-Command',
-    `Get-CimInstance Win32_Process -Filter "Name='tsuzunowa-server.exe' AND ParentProcessId=${app?.child.pid ?? 0}" | ForEach-Object { Stop-Process -Id $_.ProcessId }`,
-  ]);
+  execFileSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-Command',
+      `Get-CimInstance Win32_Process -Filter "Name='tsuzunowa-server.exe' AND ParentProcessId=${app?.child.pid ?? 0}" | ForEach-Object { Stop-Process -Id $_.ProcessId }`,
+    ],
+    { windowsHide: true }
+  );
 
 let app;
 const visible = (selector, text) =>
