@@ -54,5 +54,6 @@
     finish: (id, received) => ask('finish', id, { received }),
     cancel: (id) => ask('cancel', id),
     clean: (id) => ask('clean', id),
+    setReceiving: (receiving) => ask('setReceiving', '', { receiving }),
   });
 })();

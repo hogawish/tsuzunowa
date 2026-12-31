@@ -8,6 +8,7 @@ mod single;
 mod window;
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use serde_json::{Value, json};
 use tauri::webview::WebviewWindowBuilder;
@@ -17,7 +18,7 @@ use windows::core::w;
 
 use files::text;
 use moves::Moves;
-use servers::{Server, Servers};
+use servers::{Receives, Server, Servers};
 
 /// The window with the list of servers.
 const LIST: &str = "servers";
@@ -25,24 +26,66 @@ const LIST: &str = "servers";
 pub struct App {
     pub servers: Servers,
     pub moves: Moves,
+    /// What the list has to say the next time it is shown.
+    problem: Mutex<Option<String>>,
+}
+
+/// Gives back pages that a server cannot take, and says why.
+fn refuse(app: &AppHandle, ids: &[String], origin: &str, reason: Receives) {
+    let state = app.state::<App>();
+    let refused = ids
+        .iter()
+        .filter(|id| state.moves.refuse(id, reason).unwrap_or(false))
+        .filter_map(|id| state.moves.read(id).ok())
+        .map(|found| format!("“{}”", found.name))
+        .collect::<Vec<_>>();
+    if refused.is_empty() {
+        return;
+    }
+    let why = match reason {
+        Receives::OnDemand => "it shows pages without keeping them on this device",
+        _ => "it has to be updated first",
+    };
+    let host = origin.trim_start_matches("https://");
+    let problem = format!(
+        "{} was not moved. {host} cannot take pages from a library yet: {why}. The page can be changed in the library again.",
+        refused.join(", ")
+    );
+    if let Ok(mut place) = state.problem.lock() {
+        *place = Some(problem);
+    }
+    let _ = show_list(app);
+}
+
+/// Keeps what was seen of a server. Not for the main thread, like `show_list`.
+pub fn note(app: &AppHandle, server: &Server, receives: Option<Receives>) {
+    let state = app.state::<App>();
+    if let Err(error) = state.servers.set_receives(&server.id, receives) {
+        eprintln!("The list of servers could not be written: {error}");
+    }
+    if let Some(reason) = receives.filter(|receives| *receives != Receives::Yes) {
+        let waiting = state.moves.for_server(&server.origin).into_iter();
+        let ids: Vec<String> = waiting.map(|found| found.id).collect();
+        refuse(app, &ids, &server.origin, reason);
+    }
 }
 
 fn show_list(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(LIST) {
         window.eval("show()").map_err(text)?;
-        let _ = window.unminimize();
-        return window.set_focus().map_err(text);
+        return window::to_front(&window).map_err(text);
     }
     let data = app.state::<App>().servers.data.join("list");
-    WebviewWindowBuilder::new(app, LIST, WebviewUrl::default())
+    let mut window = WebviewWindowBuilder::new(app, LIST, WebviewUrl::default())
         .title("Tsuzunowa")
         .inner_size(560.0, 520.0)
         .data_directory(data)
         .additional_browser_args(&window::browser_args(None))
-        .on_navigation(|url| url.host_str() == Some("tauri.localhost"))
-        .build()
-        .map(|_| ())
-        .map_err(text)
+        .on_navigation(|url| url.host_str() == Some("tauri.localhost"));
+    if window::is_aside() {
+        window = window.position(-9000.0, 0.0).focused(false);
+    }
+    window.build().map(|_| ()).map_err(text)
 }
 
 fn send(app: &AppHandle, id: &str, server: &Server) -> Result<(), String> {
@@ -58,10 +101,32 @@ fn act(app: &AppHandle, request: &str) -> Result<(), String> {
     match request.split_once(' ') {
         Some(("--server", id)) => window::show(app, &state.servers.find(id)?),
         Some(("--move", id)) => {
-            if state.moves.read(id).is_err() || state.moves.end(id)?.is_some() {
+            if state.moves.read(id).is_err() {
                 return show_list(app);
             }
-            let servers = state.servers.all()?;
+            if state.moves.end(id)?.is_some() {
+                // The page of the server takes back what it wrote.
+                return match state.moves.left_at(id)? {
+                    Some(origin) => {
+                        let server = state.servers.add(&origin)?;
+                        window::show(app, &server)?;
+                        window::announce(app, &server);
+                        Ok(())
+                    }
+                    None => show_list(app),
+                };
+            }
+            let mut servers = state.servers.all()?;
+            if state.moves.target(id)?.is_none()
+                && let Some((first, reason)) = servers
+                    .first()
+                    .and_then(|first| Some((first.origin.clone(), first.refuses()?)))
+                && servers.iter().all(|server| server.refuses().is_some())
+            {
+                refuse(app, &[id.to_string()], &first, reason);
+                return Ok(());
+            }
+            servers.retain(|server| server.refuses().is_none());
             match (state.moves.target(id)?, servers.as_slice()) {
                 (Some(origin), _) => send(app, id, &state.servers.add(&origin)?),
                 (None, [only]) => send(app, id, only),
@@ -93,7 +158,9 @@ fn state(window: WebviewWindow, app: State<App>) -> Result<Value, String> {
     only_list(&window)?;
     let waiting = app.moves.without_target().into_iter();
     let waiting = waiting.map(|found| json!({ "id": found.id, "name": found.name }));
+    let problem = app.problem.lock().ok().and_then(|mut place| place.take());
     Ok(json!({
+        "problem": problem,
         "servers": app.servers.all()?,
         "waiting": waiting.collect::<Value>(),
     }))
@@ -193,7 +260,11 @@ fn main() {
         folder: library.join("moves"),
     };
     tauri::Builder::default()
-        .manage(App { servers, moves })
+        .manage(App {
+            servers,
+            moves,
+            problem: Mutex::new(None),
+        })
         .setup(move |app| {
             act_or_list(app.handle(), &request);
             let handle = app.handle().clone();

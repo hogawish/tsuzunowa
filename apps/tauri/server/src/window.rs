@@ -3,14 +3,16 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tauri::webview::{NewWindowResponse, PlatformWebview, WebviewWindowBuilder};
-use tauri::{AppHandle, Manager, Url, WebviewUrl};
+use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    NavigationCompletedEventHandler, ServerCertificateErrorDetectedEventHandler,
-    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    ServerCertificateErrorDetectedEventHandler, WebMessageReceivedEventHandler,
+    WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::UI::Shell::{SHCreateMemStream, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -18,10 +20,13 @@ use windows::core::{HSTRING, Interface, PWSTR, w};
 
 use crate::App;
 use crate::moves::Answer;
-use crate::servers::Server;
+use crate::servers::{Receives, Server};
 
 const OWN_HOST: &str = "tauri.localhost";
 const OWN_PAGE: &str = "http://tauri.localhost/index.html";
+/// The web app asks for moves as the first thing it does, so one that has not
+/// after this time does not know about them.
+const ASKS_WITHIN: Duration = Duration::from_secs(10);
 const GOOGLE: &str = "https://accounts.google.com/gsi/client";
 
 /// No name but that of the server can be looked up, whatever a page contains.
@@ -59,12 +64,23 @@ fn label(server: &Server) -> String {
 
 /// Shows the window of a server, or makes it. Not for the main thread once the
 /// app runs: a window cannot be made while it waits.
+/// A test that somebody works next to must neither take the keyboard from them
+/// nor get their clicks, so its windows are beside the screen.
+pub fn is_aside() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("TSUZUNOWA_TEST_DATA").is_some()
+}
+
+pub fn to_front(window: &WebviewWindow) -> tauri::Result<()> {
+    if is_aside() {
+        return Ok(());
+    }
+    let _ = window.unminimize();
+    window.set_focus()
+}
+
 pub fn show(app: &AppHandle, server: &Server) -> Result<(), String> {
     match app.get_webview_window(&label(server)) {
-        Some(window) => {
-            let _ = window.unminimize();
-            window.set_focus().map_err(|error| error.to_string())
-        }
+        Some(window) => to_front(&window).map_err(|error| error.to_string()),
         None => open(app, server, label(server), None).map_err(|error| error.to_string()),
     }
 }
@@ -106,7 +122,7 @@ fn open(app: &AppHandle, server: &Server, label: String, at: Option<Url>) -> tau
     let (stays, own) = (origin.clone(), origin.clone());
     let (opener, opened) = (app.clone(), server.clone());
     let data: PathBuf = app.state::<App>().servers.data.join(&server.id);
-    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::default())
+    let mut window = WebviewWindowBuilder::new(app, label, WebviewUrl::default())
         .title("Tsuzunowa")
         .inner_size(1200.0, 800.0)
         .data_directory(data)
@@ -137,15 +153,38 @@ fn open(app: &AppHandle, server: &Server, label: String, at: Option<Url>) -> tau
                 std::thread::spawn(move || open(&app, &server, label, Some(url)));
             }
             NewWindowResponse::Deny
-        })
-        .build()?;
+        });
+    if is_aside() {
+        window = window.position(-9000.0, 0.0).focused(false);
+    }
+    let window = window.build()?;
     let app = app.clone();
+    let server = server.clone();
+    // Others can show a single attachment, which asks for nothing.
+    let is_first = window.label() == self::label(&server);
     window.with_webview(move |webview| {
-        if let Err(error) = unsafe { prepare(&webview, app, origin, address) } {
+        let opened = Opened {
+            server,
+            is_first,
+            origin,
+        };
+        if let Err(error) = unsafe { prepare(&webview, app, opened, address) } {
             eprintln!("The window could not be prepared: {error}");
             std::process::exit(1);
         }
     })
+}
+
+struct Opened {
+    server: Server,
+    is_first: bool,
+    origin: Url,
+}
+
+/// Windows cannot be made on the main thread, where the events arrive.
+fn note(app: &AppHandle, server: &Server, receives: Option<Receives>) {
+    let (app, server) = (app.clone(), server.clone());
+    std::thread::spawn(move || crate::note(&app, &server, receives));
 }
 
 /// The window shows a page of this app first, so all of this is in place when
@@ -153,7 +192,11 @@ fn open(app: &AppHandle, server: &Server, label: String, at: Option<Url>) -> tau
 unsafe fn prepare(
     webview: &PlatformWebview,
     app: AppHandle,
-    origin: Url,
+    Opened {
+        server,
+        is_first,
+        origin,
+    }: Opened,
     address: Url,
 ) -> windows::core::Result<()> {
     unsafe {
@@ -179,6 +222,20 @@ unsafe fn prepare(
                 &mut token,
             )?;
 
+        // Which page this is, and the last one that asked for something.
+        let shown = Arc::new(AtomicU32::new(0));
+        let asked = Arc::new(AtomicU32::new(0));
+        let next = shown.clone();
+        page.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, _| {
+                next.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let (heard, current) = (asked.clone(), shown.clone());
+        let (noting, noted) = (app.clone(), server.clone());
         let opened = AtomicBool::new(false);
         page.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |page, args| {
@@ -205,6 +262,26 @@ unsafe fn prepare(
                     || status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
                     || (1..500).contains(&answered)
                 {
+                    let number = current.load(Ordering::Relaxed);
+                    let mut source = PWSTR::null();
+                    page.Source(&mut source)?;
+                    if is_first
+                        && ok.as_bool()
+                        && answered == 200
+                        && !take_pwstr(source).starts_with(OWN_PAGE)
+                        && heard.load(Ordering::Relaxed) != number
+                    {
+                        let (heard, current) = (heard.clone(), current.clone());
+                        let (app, server) = (noting.clone(), noted.clone());
+                        std::thread::spawn(move || {
+                            std::thread::sleep(ASKS_WITHIN);
+                            if current.load(Ordering::Relaxed) == number
+                                && heard.load(Ordering::Relaxed) != number
+                            {
+                                crate::note(&app, &server, Some(Receives::Outdated));
+                            }
+                        });
+                    }
                     return Ok(());
                 }
                 let reason = if certificate {
@@ -249,8 +326,8 @@ unsafe fn prepare(
                 };
                 let mut message = PWSTR::null();
                 args.TryGetWebMessageAsString(&mut message)?;
-                let asked: Value = serde_json::from_str(&take_pwstr(message)).unwrap_or_default();
-                let Some(call) = asked["moves"].as_u64() else {
+                let request: Value = serde_json::from_str(&take_pwstr(message)).unwrap_or_default();
+                let Some(call) = request["moves"].as_u64() else {
                     return Ok(());
                 };
                 let mut source = PWSTR::null();
@@ -259,10 +336,30 @@ unsafe fn prepare(
                 if source.map(|url| url.origin()) != Some(origin.origin()) {
                     return Ok(());
                 }
-                let answer = app
-                    .state::<App>()
+                let number = shown.load(Ordering::Relaxed);
+                let is_new = asked.swap(number, Ordering::Relaxed) != number;
+                let state = app.state::<App>();
+                if request["op"] == "setReceiving" {
+                    let receives = if request["receiving"] == true {
+                        Receives::Yes
+                    } else {
+                        Receives::OnDemand
+                    };
+                    note(&app, &server, Some(receives));
+                    return reply(&page, &environment, call, Ok(Answer::Value(Value::Null)));
+                }
+                // It was updated. What it takes is known once a person is in.
+                if is_new
+                    && state
+                        .servers
+                        .find(&server.id)
+                        .is_ok_and(|server| server.receives == Some(Receives::Outdated))
+                {
+                    note(&app, &server, None);
+                }
+                let answer = state
                     .moves
-                    .answer(&origin.origin().ascii_serialization(), &asked);
+                    .answer(&origin.origin().ascii_serialization(), &request);
                 reply(&page, &environment, call, answer)
             })),
             &mut token,

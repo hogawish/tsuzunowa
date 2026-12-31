@@ -14,6 +14,10 @@ import { isOpfsSupported } from '@colanode/web/lib/utils';
 import { Root } from '@colanode/web/root';
 import DedicatedWorker from '@colanode/web/workers/dedicated?worker';
 
+// The app that opens a server learns from this that pages can be moved here. A
+// web app that does not ask is too old for it.
+window.tsuzunowaMoves?.list().catch(() => {});
+
 const diagnostics = installRenderDiagnostics();
 diagnostics.mark('entry');
 

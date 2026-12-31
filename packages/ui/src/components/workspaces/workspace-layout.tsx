@@ -2,7 +2,10 @@ import { Outlet } from '@tanstack/react-router';
 
 import { SidebarDesktop } from '@colanode/ui/components/layouts/sidebars/sidebar-desktop';
 import { NodeMoveReviewDialog } from '@colanode/ui/components/nodes/node-move-review-dialog';
-import { LibraryMoves } from '@colanode/ui/components/pages/library-moves';
+import {
+  LibraryMoves,
+  NoLibraryMoves,
+} from '@colanode/ui/components/pages/library-moves';
 import { SyncStatusBar } from '@colanode/ui/components/ui/sync-status';
 import { WorkspaceBrowseHeader } from '@colanode/ui/components/workspaces/workspace-browse';
 import { WorkspaceSyncStatus } from '@colanode/ui/components/workspaces/workspace-sync-status';
@@ -32,6 +35,7 @@ export const WorkspaceLayout = () => {
           </section>
         </div>
         <NodeMoveReviewDialog />
+        <NoLibraryMoves />
       </ActivePageSyncProvider>
     );
   }

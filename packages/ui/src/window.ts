@@ -45,8 +45,13 @@ export interface LibraryControls {
   setCopies: (isOn: boolean) => Promise<LibraryCopies>;
   /** Asks where to, and turns them on. Null when nothing was chosen. */
   chooseCopyFolder: () => Promise<LibraryCopies | null>;
-  /** Whether there is an app here that can take pages to a server. */
-  canHandOver: () => Promise<boolean>;
+  /**
+   * Whether pages can be moved to a server. Null without the app for that, and
+   * otherwise why not, as far as that app has seen.
+   */
+  findReceiver: () => Promise<LibraryReceiver | null>;
+  /** The list of servers in that app. */
+  openServers: () => Promise<void>;
   /** Makes a page read-only, to be offered or abandoned next. */
   beginHandoff: (nodeId: string) => Promise<LibraryHandoff>;
   offerHandoff: (
@@ -66,6 +71,8 @@ export interface LibraryControls {
   deleteFromTrash: (id: string) => Promise<void>;
   emptyTrash: () => Promise<void>;
 }
+
+export type LibraryReceiver = 'ready' | 'unopened' | 'outdated' | 'on-demand';
 
 export interface ColanodeWindowApi {
   recordNodeVisit?: (visit: NodeVisit) => void;

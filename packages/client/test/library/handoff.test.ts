@@ -203,7 +203,8 @@ it('goes on after the app was closed at any point', async () => {
 it('gives the page back when it is cancelled, but not once it has arrived', async () => {
   const first = await offer();
   fs.writeFileSync(path.join(folder(first.id), 'progress.json'), '{}');
-  await device.libraries.cancelHandoff(first.id);
+  // The other app has to be opened for that.
+  expect(await device.libraries.cancelHandoff(first.id)).toBe(true);
   expect((await check()).ended).toMatchObject([{ outcome: 'cancelled' }]);
   expect(await rename(page)).toBe('success');
   // The other app still needs to know what to remove from the server.
@@ -214,15 +215,32 @@ it('gives the page back when it is cancelled, but not once it has arrived', asyn
   ]);
 
   const second = await offer();
-  await device.libraries.cancelHandoff(second.id);
+  expect(await device.libraries.cancelHandoff(second.id)).toBe(false);
   await check();
   expect(fs.existsSync(folder(second.id))).toBe(false);
 
   const third = await offer();
   receive(third.id);
-  await device.libraries.cancelHandoff(third.id);
+  expect(await device.libraries.cancelHandoff(third.id)).toBe(false);
   expect((await check()).ended).toMatchObject([{ outcome: 'received' }]);
   expect(await isHere(page)).toBe(false);
+});
+
+it('gives the page back with the reason when the server cannot take it', async () => {
+  // A later version may know more reasons.
+  for (const [reason, known] of [
+    ['outdated', 'outdated'],
+    ['on-demand', 'on-demand'],
+    ['new', undefined],
+  ]) {
+    const { id: handoff } = await offer();
+    receive(handoff, { result: 'cancelled', reason });
+    const [end] = (await check()).ended;
+    expect(end).toMatchObject({ outcome: 'cancelled' });
+    expect(end!.reason).toBe(known);
+    expect(await rename(page)).toBe('success');
+    expect(fs.existsSync(folder(handoff))).toBe(false);
+  }
 });
 
 it('keeps the page when the answer is not about all of it', async () => {

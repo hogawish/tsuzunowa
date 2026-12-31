@@ -4,6 +4,7 @@ import {
   LibraryWorkspace,
 } from '@colanode/client/services';
 import { Invoke } from '@colanode/tauri/services/host';
+import type { KnownServer } from '@colanode/tauri/services/start';
 import type { LibraryControls } from '@colanode/ui/window';
 
 /** Where to save a file. Undefined when the person changes their mind. */
@@ -65,12 +66,26 @@ export const createLibraryControls = (
       const { missing } = await libraries.export(id(), target);
       return { missing: missing.length };
     },
-    canHandOver: () => invoke<boolean>('server_app_exists'),
+    findReceiver: async () => {
+      if (!(await invoke<boolean>('server_app_exists'))) return null;
+      const servers = await invoke<KnownServer[]>('servers_list');
+      const has = (receives: KnownServer['receives']) =>
+        servers.some((server) => server.receives === receives);
+      if (has('yes')) return 'ready';
+      if (servers.length === 0 || has(null)) return 'unopened';
+      return has('outdated') ? 'outdated' : 'on-demand';
+    },
+    openServers: () => invoke('server_open', { id: null }),
     beginHandoff: (nodeId) => libraries.beginHandoff(id(), nodeId),
     offerHandoff: (handoff, file) =>
       libraries.offerHandoff(id(), handoff, file),
     abandonHandoff: (handoff) => libraries.abandonHandoff(id(), handoff),
-    cancelHandoff: (handoff) => libraries.cancelHandoff(handoff),
+    cancelHandoff: async (handoff) => {
+      // It takes back what it wrote, and would otherwise do so only when a
+      // person opens that server the next time.
+      if (await libraries.cancelHandoff(handoff))
+        await invoke('server_app_open', { id: handoff }).catch(() => {});
+    },
     checkHandoffs: () => libraries.checkHandoffs(id()),
     openServerApp: (handoff) => invoke('server_app_open', { id: handoff }),
     listBackups: () => libraries.listBackups(id()),

@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { startApp } from './screen.mjs';
+import { awake, startApp } from './screen.mjs';
 
 const pictures = process.argv[2];
 const program = join(
@@ -23,13 +23,27 @@ const folder = mkdtempSync(join(tmpdir(), 'tsuzunowa-server-'));
 const moves = join(folder, 'data', 'moves');
 const servers = join(folder, 'servers');
 process.env.TSUZUNOWA_TEST_SERVER_APP = program;
-process.env.TSUZUNOWA_TEST_SERVER_ARGS = '--remote-debugging-port=0';
+process.env.TSUZUNOWA_TEST_SERVER_ARGS = `--remote-debugging-port=0 ${awake}`;
 
-const web = createServer((_, response) => {
+// What a page says about itself: one that takes pages, one that keeps none on
+// this device, and one from before there were moves.
+const kinds = {
+  yes: 'tsuzunowaMoves.list(); tsuzunowaMoves.setReceiving(true)',
+  'on-demand': 'tsuzunowaMoves.list(); tsuzunowaMoves.setReceiving(false)',
+  outdated: '',
+};
+let kind = 'yes';
+const web = createServer(({ url }, response) => {
+  if (url === '/app.js') {
+    response.setHeader('Content-Type', 'text/javascript');
+    return response.end(kinds[kind]);
+  }
   // As strict as the real one.
   response.setHeader('Content-Security-Policy', "script-src 'self'");
   response.setHeader('Content-Type', 'text/html');
-  response.end('<title>Shared</title><p>The server</p>');
+  response.end(
+    '<title>Shared</title><p>The server</p><script src="/app.js"></script>'
+  );
 });
 await new Promise((done) => web.listen(0, 'localhost', done));
 const origin = `http://localhost:${web.address().port}`;
@@ -66,6 +80,14 @@ const evaluate = async (window, expression) => {
 const known = () =>
   JSON.parse(readFileSync(join(servers, 'servers.json'), 'utf8')).servers;
 
+/** It goes on without the app that started it. */
+const killServerApp = () =>
+  execFileSync('powershell.exe', [
+    '-NoProfile',
+    '-Command',
+    `Get-CimInstance Win32_Process -Filter "Name='tsuzunowa-server.exe' AND ParentProcessId=${app?.child.pid ?? 0}" | ForEach-Object { Stop-Process -Id $_.ProcessId }`,
+  ]);
+
 let app;
 const visible = (selector, text) =>
   app.until(`!!(${app.find(selector, text)})`);
@@ -97,6 +119,7 @@ const run = async () => {
   const isOpen = async () =>
     assert.equal(await evaluate(id, 'location.origin'), origin);
   await retry(isOpen);
+  await retry(() => assert.equal(known()[0].receives, 'yes'));
 
   // A person comes back, and it is in the list.
   await app.evaluate(`window.dispatchEvent(new Event('focus'))`);
@@ -192,6 +215,63 @@ const run = async () => {
   await says('It is in the trash here.');
   await picture('servers-arrived');
   await retry(() => assert.deepEqual(readdirSync(moves), []));
+
+  await app.click('button', 'Home options');
+  await app.click('[role=menuitem]', 'Add page');
+  await app.click('[role=dialog] input');
+  await app.type('残るページ');
+  await app.click('[role=dialog] button[type=submit]');
+  await app.until(`!document.querySelector('[role=dialog]')`);
+  const isEditable = () =>
+    app.until(`document.querySelector('.ProseMirror')?.isContentEditable`);
+  const choose = async () => {
+    await isEditable();
+    await app.click('button', 'Page settings');
+    await app.click('[role=menuitem]', 'Move to…');
+    await app.click('[role=dialog] button', 'Shared workspace…');
+  };
+  for (const [next, reason] of [
+    ['outdated', 'The server has to be updated'],
+    ['on-demand', 'The server shows pages without keeping them'],
+  ]) {
+    // Nobody knows yet that it changed, so the page is handed over.
+    await choose();
+    await says('1 page');
+    killServerApp();
+    kind = next;
+    await app.click('[role=dialog] button', 'Continue');
+    await says('was not moved. You can change it here again.');
+    await says(reason);
+    await isEditable();
+    assert.deepEqual(readdirSync(moves), []);
+    await retry(async () =>
+      assert.match(
+        await evaluate(
+          'list',
+          `document.querySelector('#problem').textContent`
+        ),
+        /“残るページ” was not moved/
+      )
+    );
+    await picture(`servers-${next}-after`);
+    assert.equal(known()[0].receives, next);
+
+    // From now on it is said before anything happens.
+    await choose();
+    await says('Nothing was changed here.');
+    await says(reason);
+    await picture(`servers-${next}-before`);
+    assert.deepEqual(readdirSync(moves), []);
+
+    // It was changed on the server, and the dialog goes on by itself.
+    kind = 'yes';
+    await app.click('[role=dialog] button', 'Open shared workspaces');
+    await sleep(500);
+    await evaluate(id, 'void location.reload()');
+    await says('1 page');
+    await app.press('Escape', 'Escape', 27);
+    await app.until(`!document.querySelector('[role=dialog]')`);
+  }
 };
 
 let failure;
@@ -203,12 +283,7 @@ try {
 }
 if (app?.problems.length) console.log('reported by the page:', app.problems);
 await app?.kill();
-// It goes on without the app that started it.
-execFileSync('powershell.exe', [
-  '-NoProfile',
-  '-Command',
-  `Get-CimInstance Win32_Process -Filter "Name='tsuzunowa-server.exe' AND ParentProcessId=${app?.child.pid ?? 0}" | ForEach-Object { Stop-Process -Id $_.ProcessId }`,
-]);
+killServerApp();
 web.close();
 console.log(failure ?? 'passed');
 if (!failure) {

@@ -29,6 +29,15 @@ const row = (server, moving) => {
   const name = document.createElement('span');
   name.textContent = server.origin.replace('https://', '');
   item.append(name);
+  if (moving && server.receives && server.receives !== 'yes') {
+    const reason = document.createElement('small');
+    reason.textContent =
+      server.receives === 'outdated'
+        ? 'Has to be updated before it can take pages'
+        : 'Cannot take pages, because it keeps none on this device';
+    item.append(reason);
+    return item;
+  }
   if (moving) {
     const args = { id: moving.id, server: server.id };
     item.append(button('Move here', () => call('move_send', args)));
@@ -60,7 +69,8 @@ const row = (server, moving) => {
 // The app calls this again when a page from a library arrives.
 const show = () =>
   act(async () => {
-    const { servers, waiting } = await call('state');
+    const { problem, servers, waiting } = await call('state');
+    if (problem) find('#problem').textContent = problem;
     const [moving] = waiting;
     find('#waiting').hidden = !moving;
     find('#title').hidden = !!moving || !servers.length;

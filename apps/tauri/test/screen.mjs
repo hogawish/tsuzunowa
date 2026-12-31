@@ -12,9 +12,13 @@ const home = dirname(dirname(fileURLToPath(import.meta.url)));
 
 const program = process.env.TSUZUNOWA_PROGRAM;
 
+/** A debug build puts its windows beside the screen, where they would rest. */
+export const awake =
+  '--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling';
+
 export const startApp = async (folder, { args = '', port = 9333 } = {}) => {
   const debug = join(home, 'src-tauri/target/debug/tsuzunowa.exe');
-  const more = `--remote-debugging-port=${port} ${args}`;
+  const more = `--remote-debugging-port=${port} ${awake} ${args}`;
   // The runners of GitHub work as an administrator, and WebView2 then takes
   // such arguments from a policy of the machine only.
   if (program && process.env.GITHUB_ACTIONS === 'true') {

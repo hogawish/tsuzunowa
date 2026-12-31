@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use windows::Win32::System::SystemInformation::GetSystemTime;
 
 use crate::files::{self, text};
-use crate::servers::is_id;
+use crate::servers::{Receives, is_id};
 
 const MOST_BYTES: u64 = 8 * 1024 * 1024;
 const MOST_PROGRESS: usize = 16 * 1024 * 1024;
@@ -127,6 +127,13 @@ impl Moves {
         ids.filter_map(|id| self.read(&id).ok()).collect()
     }
 
+    /// The server where pages of a cancelled one may still be.
+    pub fn left_at(&self, id: &str) -> Result<Option<String>, String> {
+        let is_left =
+            self.end(id)? == Some(End::Cancelled) && self.place(id)?.join("progress.json").exists();
+        if is_left { self.target(id) } else { Ok(None) }
+    }
+
     /// Those a server still has to do something for. A cancelled one is among
     /// them while pages of it may be on the server.
     pub fn for_server(&self, origin: &str) -> Vec<Move> {
@@ -157,6 +164,17 @@ impl Moves {
             return Ok(end);
         }
         self.end(id)?.ok_or_else(|| "There is no result.".into())
+    }
+
+    /// Gives back what the server cannot take, unless some of it may be there.
+    pub fn refuse(&self, id: &str, reason: Receives) -> Result<bool, String> {
+        self.read(id)?;
+        if self.place(id)?.join("progress.json").exists() {
+            return Ok(false);
+        }
+        let mut more = Map::new();
+        more.insert("reason".into(), json!(reason));
+        Ok(self.end(id)?.is_none() && self.write_end(id, End::Cancelled, more)? == End::Cancelled)
     }
 
     pub fn cancel(&self, id: &str) -> Result<End, String> {
@@ -404,6 +422,27 @@ mod tests {
         assert!(ask(&moves, write).is_err());
         assert!(moves.choose("one", HERE).is_err());
         assert!(!moves.folder.join("one").exists());
+        fs::remove_dir_all(moves.folder).unwrap();
+    }
+
+    #[test]
+    fn gives_back_what_a_server_cannot_take() {
+        let moves = trial("refuse");
+        moves.choose("one", HERE).unwrap();
+        let progress = moves.folder.join("one/progress.json");
+        fs::write(&progress, "{}").unwrap();
+        assert!(!moves.refuse("one", Receives::Outdated).unwrap());
+        assert_eq!(moves.end("one"), Ok(None));
+        fs::remove_file(progress).unwrap();
+        assert!(moves.refuse("one", Receives::Outdated).unwrap());
+        assert_eq!(moves.left_at("one"), Ok(None));
+        fs::write(moves.folder.join("one/progress.json"), "{}").unwrap();
+        assert_eq!(moves.left_at("one"), Ok(Some(HERE.into())));
+        let result = fs::read_to_string(moves.folder.join("one/result.json")).unwrap();
+        let result: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(result["result"], "cancelled");
+        assert_eq!(result["reason"], "outdated");
+        assert!(!moves.refuse("one", Receives::OnDemand).unwrap());
         fs::remove_dir_all(moves.folder).unwrap();
     }
 

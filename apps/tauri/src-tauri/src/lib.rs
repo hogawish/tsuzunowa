@@ -311,15 +311,20 @@ fn find_settings_folder(app: &tauri::App) -> tauri::Result<PathBuf> {
 /// Keeps the page in its window, and other pages out of it.
 fn open_window(app: &tauri::App) -> tauri::Result<()> {
     let config = &app.config().app.windows[0];
-    WebviewWindowBuilder::from_config(app, config)?
+    let mut window = WebviewWindowBuilder::from_config(app, config)?
         .additional_browser_args(&browser_args())
         .on_navigation(|url| url.host_str() == Some("tauri.localhost"))
         .on_new_window(|url, _| {
             // A link in a page. Its address may be anything.
             let _ = open_url(url);
             NewWindowResponse::Deny
-        })
-        .build()?;
+        });
+    // A test that somebody works next to must neither take the keyboard from
+    // them nor get their clicks.
+    if cfg!(debug_assertions) && std::env::var_os("TSUZUNOWA_TEST_DATA").is_some() {
+        window = window.position(-9000.0, 0.0).focused(false);
+    }
+    window.build()?;
     Ok(())
 }
 

@@ -10,6 +10,7 @@ export class FakeLibraryMoves implements LibraryMoves {
   public result: 'received' | 'cancelled' | null = null;
   public progress: string | null = null;
   public cleaned = false;
+  public receiving: boolean | null = null;
   public received: Parameters<LibraryMoves['finish']>[1] | null = null;
   public readonly move: LibraryMove;
   private readonly arrivals = new Set<() => void>();
@@ -44,5 +45,8 @@ export class FakeLibraryMoves implements LibraryMoves {
   public cancel = async () => (this.result ??= 'cancelled');
   public clean = async () => {
     if (this.result === 'cancelled') this.cleaned = true;
+  };
+  public setReceiving = async (receiving: boolean) => {
+    this.receiving = receiving;
   };
 }

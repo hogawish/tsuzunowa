@@ -94,9 +94,9 @@ const MoveDialog = ({
           .sort((a, b) => a.name.localeCompare(b.name))
       : [];
   const canLeave = useQuery({
-    queryKey: ['library', 'can-hand-over'],
+    queryKey: ['library', 'has-server-app'],
     enabled: !hasServer,
-    queryFn: () => window.colanode.library?.canHandOver() ?? false,
+    queryFn: async () => !!(await window.colanode.library?.findReceiver()),
   });
   const cursor = cursors[cursors.length - 1];
   const list = useQuery({

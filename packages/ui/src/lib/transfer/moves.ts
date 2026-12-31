@@ -36,6 +36,11 @@ export type LibraryMoves = {
   ) => Promise<'received' | 'cancelled'>;
   cancel: (id: string) => Promise<'received' | 'cancelled'>;
   clean: (id: string) => Promise<void>;
+  /**
+   * Whether pages can be moved to this server. The library asks before it
+   * makes a page read-only, and one that waits is given back when they cannot.
+   */
+  setReceiving: (receiving: boolean) => Promise<void>;
 };
 
 /**

@@ -97,6 +97,8 @@ pub fn open_server_app(what: Open) -> Outcome<()> {
 pub struct Server {
     id: String,
     origin: String,
+    /// Whether it takes pages. Not there until a person was signed in to it.
+    receives: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -169,11 +171,12 @@ mod tests {
         let path = folder.join("servers.json");
         fs::write(&path, "{").unwrap();
         assert!(servers(&folder).is_empty());
-        let list = r#"{"servers":[{"id":"a1","origin":"https://a.example.com"}],"removed":["b"]}"#;
+        let list = r#"{"servers":[{"id":"a1","origin":"https://a.example.com","receives":"yes"}],"removed":["b"]}"#;
         fs::write(&path, list).unwrap();
         let known = servers(&folder);
         assert_eq!(known.len(), 1);
         assert_eq!(known[0].origin, "https://a.example.com");
+        assert_eq!(known[0].receives.as_deref(), Some("yes"));
         fs::remove_dir_all(folder).unwrap();
     }
 }

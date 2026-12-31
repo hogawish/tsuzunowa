@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -123,6 +124,13 @@ const run = async () => {
 
   // Any program does here. It is started, and what it does is played below.
   process.env.TSUZUNOWA_TEST_SERVER_APP = process.execPath;
+  mkdirSync(join(folder, 'servers'));
+  writeFileSync(
+    join(folder, 'servers/servers.json'),
+    JSON.stringify({
+      servers: [{ id: 'a', origin: 'https://example.test', receives: 'yes' }],
+    })
+  );
   app = await startApp(folder, { port: 9335 });
   await visible('button', 'Home options');
 

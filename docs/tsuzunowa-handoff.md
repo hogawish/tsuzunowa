@@ -54,7 +54,30 @@ the person who moves the page.
 ```
 
 `nodes` names every page, folder, database and row. A cancelled move has only
-`format`, `version`, `id`, `result` (`"cancelled"`) and `at`.
+`format`, `version`, `id`, `result` (`"cancelled"`) and `at`. When the
+server could not take it, there is a `reason`: `"outdated"` or `"on-demand"`.
+
+## Whether a server takes pages
+
+Not every server does. Its web app can be older than this, and one that is
+built to show pages without keeping them on the device
+(`VITE_WORKSPACE_READ_MODE=on-demand`) cannot check what arrived. A page must
+not become read-only for nothing then, so the server app keeps for each server
+in `servers.json` what it saw, as `receives`:
+
+| Value         | When                                                  |
+| ------------- | ----------------------------------------------------- |
+| not there     | nobody was signed in to it yet, or it was updated     |
+| `"yes"`       | a workspace was open and called `setReceiving(true)`  |
+| `"on-demand"` | a workspace was open and called `setReceiving(false)` |
+| `"outdated"`  | the page did not ask for `list` within 10 seconds     |
+
+The web app calls `list` as the first thing it does, before anybody signs in.
+The library asks for a server with `"yes"` before it changes anything, and
+otherwise says what is missing. When a server turns out not to take pages after
+one was handed over, the server app cancels it with the reason, and the library
+gives the page back and shows it. It never does that once there is a
+`progress.json`.
 
 ## What the library does
 
@@ -67,7 +90,8 @@ the person who moves the page.
   and a person is told.
 - Cancelled: the page can be changed again. The folder is removed, unless there
   is a `progress.json`. Then the other app still has to remove from the server
-  what it wrote, and removes the folder after that.
+  what it wrote, and removes the folder after that. The library opens it for
+  that when the move was cancelled there.
 - When the folder is gone, the page can be changed again. This is what happens
   when a copy of the library is restored on another device.
 - When an earlier copy of the library is restored that knows nothing of a move,
@@ -76,7 +100,8 @@ the person who moves the page.
 ## What the server app does
 
 - It is told which move by `--move <id>`. With one server in its list it takes
-  that one, and with several it asks. Then it writes `target.json`, once.
+  that one, and with several it asks. Then it writes `target.json`, once. For a
+  cancelled move it opens the server where something is left to remove.
 - The page of that server gets `window.tsuzunowaMoves`. No other page does, and
   it reaches no move to another server. In a browser it is not there.
 
@@ -105,6 +130,8 @@ type Moves = {
   cancel(id: string): Promise<'received' | 'cancelled'>;
   /** After a cancelled one was removed from the server. Deletes the folder. */
   clean(id: string): Promise<void>;
+  /** Whether pages can be moved to this server. */
+  setReceiving(receiving: boolean): Promise<void>;
 };
 ```
 

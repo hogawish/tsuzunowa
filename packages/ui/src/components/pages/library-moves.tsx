@@ -304,5 +304,22 @@ const Waiting = ({ moves }: { moves: Moves }) => {
 };
 
 /** Pages on their way here from the library of this computer. */
-export const LibraryMoves = () =>
-  window.tsuzunowaMoves ? <Waiting moves={window.tsuzunowaMoves} /> : null;
+export const LibraryMoves = () => {
+  useReceiving(true);
+  return window.tsuzunowaMoves ? (
+    <Waiting moves={window.tsuzunowaMoves} />
+  ) : null;
+};
+
+/** Moving needs the whole workspace on this device. */
+export const NoLibraryMoves = () => {
+  useReceiving(false);
+  return null;
+};
+
+const useReceiving = (receiving: boolean) =>
+  useEffect(() => {
+    window.tsuzunowaMoves?.setReceiving(receiving).catch((error) => {
+      console.error('Could not say whether pages can be moved here.', error);
+    });
+  }, [receiving]);

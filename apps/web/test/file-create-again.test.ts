@@ -7,7 +7,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { AppDatabaseSchema } from '@colanode/client/databases/app';
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
-import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
+import {
+  accountWorkspacePaths,
+  type WorkspaceService,
+} from '@colanode/client/services/workspaces/workspace-service';
 import { UploadStatus } from '@colanode/client/types';
 import { FileStatus } from '@colanode/core';
 import { WebPathService } from '@colanode/web/services/path-service';
@@ -83,6 +86,7 @@ const setup = () => {
     userId: 'me',
     workspaceId: 'workspace',
     accountId: 'account',
+    paths: accountWorkspacePaths(new WebPathService(), 'me'),
     database,
     nodes: { createNode },
     account: {

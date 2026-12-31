@@ -9,11 +9,15 @@ import type {
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { leaveNode } from '@colanode/ui/lib/leave-node';
-import { checkHandoffs, useHandoffs } from '@colanode/ui/lib/library-handoffs';
+import {
+  checkHandoffs,
+  explainReceiver,
+  useHandoffs,
+} from '@colanode/ui/lib/library-handoffs';
 
 const CHECK_EVERY = 3_000;
 
-const tell = ({ name, outcome, url }: LibraryHandoffEnd) => {
+const tell = ({ name, outcome, url, reason }: LibraryHandoffEnd) => {
   const title = `“${name || 'Untitled'}”`;
   const action = url && {
     label: 'Open',
@@ -22,6 +26,11 @@ const tell = ({ name, outcome, url }: LibraryHandoffEnd) => {
   const options = { duration: Infinity, closeButton: true, action };
   if (outcome === 'received')
     toast.success(`${title} was moved. It is in the trash here.`, options);
+  else if (outcome === 'cancelled' && reason)
+    toast.warning(`${title} was not moved. You can change it here again.`, {
+      ...options,
+      description: explainReceiver(reason),
+    });
   else if (outcome === 'cancelled')
     toast.info(`${title} was not moved. You can change it here again.`);
   else

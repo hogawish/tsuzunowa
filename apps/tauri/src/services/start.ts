@@ -36,7 +36,11 @@ const FIRST_COPY_AFTER = 60_000;
 const COPY_CHECK_EVERY = 3_600_000;
 
 /** A server that a person added in the app that opens servers. */
-export type KnownServer = { id: string; origin: string };
+export type KnownServer = {
+  id: string;
+  origin: string;
+  receives: 'yes' | 'outdated' | 'on-demand' | null;
+};
 
 export type LibraryApp = {
   libraries: LibraryService;

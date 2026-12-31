@@ -9,7 +9,10 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { generateId, IdType } from '@colanode/core';
-import { LibraryMoves } from '@colanode/ui/components/pages/library-moves';
+import {
+  LibraryMoves,
+  NoLibraryMoves,
+} from '@colanode/ui/components/pages/library-moves';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
 
 import { FakeLibraryMoves } from '../helpers/library-moves';
@@ -137,8 +140,13 @@ it('shows nothing in a browser', () => {
   expect(open().container).toBeEmptyDOMElement();
 });
 
+it('says that no page can be moved to a workspace read on demand', () => {
+  render(<NoLibraryMoves />);
+  expect(moves.receiving).toBe(false);
+});
 it('says what it means, and moves with one press', async () => {
   open();
+  expect(moves.receiving).toBe(true);
   await screen.findByText('Nia');
   expect(screen.getByText('Design')).toBeVisible();
   expect(

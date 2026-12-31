@@ -7,6 +7,7 @@ import {
   type TransferDraft,
   writeTransfer,
 } from '@colanode/ui/lib/transfer/collect';
+import type { LibraryReceiver } from '@colanode/ui/window';
 
 type Waiting = ReadonlyMap<string, LibraryHandoff>;
 
@@ -36,6 +37,21 @@ export const checkHandoffs = async () => {
   const { waiting, ended } = await window.colanode.library!.checkHandoffs();
   publish(waiting);
   return ended;
+};
+
+export const explainReceiver = (
+  receiver: Exclude<LibraryReceiver, 'ready'> | null
+): string => {
+  switch (receiver) {
+    case 'unopened':
+      return 'Open the shared workspace in this app and sign in first. After that, pages can be moved there.';
+    case 'outdated':
+      return 'The server has to be updated before it can take pages from a library. If that was done, open it once more.';
+    case 'on-demand':
+      return 'The server shows pages without keeping them on this device. It cannot take pages from a library that way yet.';
+    case null:
+      return 'The app that opens shared workspaces is not installed.';
+  }
 };
 
 type Options = {
@@ -68,6 +84,9 @@ export const handOver = async (
 ): Promise<void> => {
   const library = window.colanode.library!;
   const { signal, onProgress } = options;
+  // From here on the page can only be read, so this is the time to know.
+  const receiver = await library.findReceiver();
+  if (receiver !== 'ready') throw new Error(explainReceiver(receiver));
   const handoff = await library.beginHandoff(nodeId);
   try {
     publish([...waiting.values(), handoff]);

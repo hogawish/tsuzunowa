@@ -337,7 +337,7 @@ export class LibraryService {
     );
   }
 
-  public cancelHandoff(handoffId: string): Promise<void> {
+  public cancelHandoff(handoffId: string): Promise<boolean> {
     return this.handoffs.cancel(handoffId);
   }
 

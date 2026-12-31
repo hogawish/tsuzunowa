@@ -219,7 +219,8 @@ ways, "received" or "cancelled".
 The app that opens a server hands the file over through
 `window.tsuzunowaMoves` (`packages/ui/src/lib/transfer/moves.ts`). In a
 browser there is no such object, and nothing of this shows. The ordinary import
-is not affected.
+is not affected. How the two apps find out whether a server takes pages is in
+`tsuzunowa-handoff.md`.
 
 1. **One screen before anything is written.** Where the pages go, who will be
    able to read them there, what will be different and in how many places, and

@@ -55,6 +55,8 @@ const resultSchema = z.discriminatedUnion('result', [
     version: z.literal(1),
     id: handoffId,
     result: z.literal('cancelled'),
+    /** Why the server gave it back. Nothing when a person cancelled it. */
+    reason: z.enum(['outdated', 'on-demand']).optional().catch(undefined),
   }),
 ]);
 type Result = z.infer<typeof resultSchema>;
@@ -66,6 +68,8 @@ export type LibraryHandoffEnd = LibraryHandoff & {
   /** Kept: it arrived, and is still here because something did not add up. */
   outcome: 'received' | 'cancelled' | 'kept';
   url?: string;
+  /** Why the server did not take one that was cancelled. */
+  reason?: 'outdated' | 'on-demand';
 };
 export type LibraryHandoffs = {
   waiting: LibraryHandoff[];
@@ -187,9 +191,17 @@ export class LibraryHandoffService {
     this.preparing.delete(id);
   }
 
-  /** Stops one, unless it has arrived by now. `check` says how it ended. */
-  public async cancel(id: string): Promise<void> {
-    if (await this.readMove(id)) await this.settle(id);
+  /**
+   * Stops one, unless it has arrived by now. `check` says how it ended. The
+   * answer is whether part of it may be on the server.
+   */
+  public async cancel(id: string): Promise<boolean> {
+    if (!(await this.readMove(id))) return false;
+    const result = await this.settle(id);
+    return (
+      result?.result === 'cancelled' &&
+      this.app.fs.exists(this.storage.join(this.folder(id), PROGRESS))
+    );
   }
 
   /** Finishes what has been answered, and says what is still waiting. */
@@ -218,7 +230,9 @@ export class LibraryHandoffService {
   private async checkOne(
     library: LibraryWorkspace,
     { id, nodeId }: LibraryHandoff
-  ): Promise<Pick<LibraryHandoffEnd, 'outcome' | 'url'> | 'waiting' | null> {
+  ): Promise<
+    Pick<LibraryHandoffEnd, 'outcome' | 'url' | 'reason'> | 'waiting' | null
+  > {
     if (this.preparing.has(id)) return 'waiting';
     const move = await this.readMove(id);
     if (!move) {
@@ -230,7 +244,7 @@ export class LibraryHandoffService {
     if (!result) return 'waiting';
     if (result.result === 'cancelled') {
       await this.release(library, id);
-      return { outcome: 'cancelled' };
+      return { outcome: 'cancelled', reason: result.reason };
     }
     const arrived = await this.finish(library, move, result);
     return {

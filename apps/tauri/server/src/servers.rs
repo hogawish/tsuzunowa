@@ -3,6 +3,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -10,11 +11,35 @@ use tauri::Url;
 
 use crate::files::{self, text};
 
+/// Whether a server takes pages from a library, as far as it was seen here.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Receives {
+    Yes,
+    /// Its web app does not know about it.
+    Outdated,
+    /// It shows pages without keeping them on this device.
+    OnDemand,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Server {
     pub id: String,
     pub origin: String,
+    /// Not there until a person was signed in to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receives: Option<Receives>,
 }
+
+impl Server {
+    /// Why no page can be moved to it. A new one gets the chance to show it.
+    pub fn refuses(&self) -> Option<Receives> {
+        self.receives.filter(|receives| *receives != Receives::Yes)
+    }
+}
+
+/// The list is read, changed and written by more than one thread.
+static CHANGING: Mutex<()> = Mutex::new(());
 
 #[derive(Default, Deserialize, Serialize)]
 struct List {
@@ -59,6 +84,7 @@ impl Servers {
 
     pub fn add(&self, address: &str) -> Result<Server, String> {
         let origin = origin(address)?;
+        let _changing = CHANGING.lock().map_err(text)?;
         let mut list = self.read()?;
         if let Some(server) = list.servers.iter().find(|server| server.origin == origin) {
             return Ok(server.clone());
@@ -67,6 +93,7 @@ impl Servers {
         let server = Server {
             id: format!("{:x}", now.as_nanos()),
             origin,
+            receives: None,
         };
         list.servers.push(server.clone());
         self.write(&list)?;
@@ -74,10 +101,25 @@ impl Servers {
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
+        let _changing = CHANGING.lock().map_err(text)?;
         let server = self.find(id)?;
         let mut list = self.read()?;
-        list.servers.retain(|other| *other != server);
+        list.servers.retain(|other| other.id != id);
         list.removed.push(server.id);
+        self.write(&list)
+    }
+
+    /// The app for libraries looks at this before it makes a page read-only.
+    pub fn set_receives(&self, id: &str, receives: Option<Receives>) -> Result<(), String> {
+        let _changing = CHANGING.lock().map_err(text)?;
+        let mut list = self.read()?;
+        let Some(server) = list.servers.iter_mut().find(|server| server.id == id) else {
+            return Ok(());
+        };
+        if server.receives == receives {
+            return Ok(());
+        }
+        server.receives = receives;
         self.write(&list)
     }
 
@@ -181,6 +223,20 @@ mod tests {
         for id in [&first.id, &second.id] {
             fs::create_dir_all(servers.data.join(id).join("x")).unwrap();
         }
+        // Lists of an earlier version say nothing about it.
+        let text = fs::read_to_string(servers.folder.join("servers.json")).unwrap();
+        assert!(!text.contains("receives"));
+        servers
+            .set_receives(&first.id, Some(Receives::OnDemand))
+            .unwrap();
+        let text = fs::read_to_string(servers.folder.join("servers.json")).unwrap();
+        assert!(text.contains(r#""receives": "on-demand""#));
+        assert!(servers.find(&first.id).unwrap().refuses().is_some());
+        servers
+            .set_receives(&first.id, Some(Receives::Yes))
+            .unwrap();
+        assert!(servers.find(&first.id).unwrap().refuses().is_none());
+        servers.set_receives("gone", None).unwrap();
         servers.remove(&first.id).unwrap();
         assert!(servers.remove(&first.id).is_err());
         assert_eq!(servers.all().unwrap(), [second.clone()]);

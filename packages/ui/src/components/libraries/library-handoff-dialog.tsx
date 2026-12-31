@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -11,7 +12,11 @@ import {
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { handOver, readForHandoff } from '@colanode/ui/lib/library-handoffs';
+import {
+  explainReceiver,
+  handOver,
+  readForHandoff,
+} from '@colanode/ui/lib/library-handoffs';
 import type { TransferDraft } from '@colanode/ui/lib/transfer/collect';
 import { formatMegabytes } from '@colanode/ui/lib/transfer/format';
 import {
@@ -21,7 +26,51 @@ import {
 } from '@colanode/ui/lib/transfer/messages';
 
 /** Shows what would be moved to a shared workspace, and hands it over. */
-export const LibraryHandoffDialog = ({
+export const LibraryHandoffDialog = (props: {
+  node: { id: string; name?: string | null };
+  onClose: () => void;
+}) => {
+  const { data: receiver, error } = useQuery({
+    queryKey: ['library', 'receiver'],
+    queryFn: () => window.colanode.library!.findReceiver(),
+    gcTime: 0,
+    // It changes in another app, which a person may be in right now.
+    refetchInterval: ({ state }) => (state.data === 'ready' ? false : 2_000),
+    refetchIntervalInBackground: true,
+  });
+  if (receiver === 'ready') return <HandOver {...props} />;
+  if (receiver === undefined && !error) return null;
+  return (
+    <Dialog open onOpenChange={(open) => !open && props.onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Move to a shared workspace</DialogTitle>
+          <DialogDescription>
+            {explainReceiver(receiver ?? null)} Nothing was changed here.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={props.onClose}>
+            Close
+          </Button>
+          {receiver && (
+            <Button
+              onClick={() =>
+                void window.colanode.library!.openServers().catch(() => {
+                  toast.error('The shared workspaces could not be opened.');
+                })
+              }
+            >
+              Open shared workspaces
+            </Button>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+};
+
+const HandOver = ({
   node,
   onClose,
 }: {
