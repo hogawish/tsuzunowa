@@ -58,11 +58,13 @@ export class UserSynchronizer extends BaseSynchronizer<SyncUsersInput> {
     this.status = 'fetching';
 
     try {
+      const position = await this.readPosition('users', this.user.workspaceId);
       const users = await database
         .selectFrom('users')
         .selectAll()
         .where('workspace_id', '=', this.user.workspaceId)
         .where('revision', '>', this.cursor)
+        .where('revision', '<=', position)
         .orderBy('revision', 'asc')
         .limit(100)
         .execute();

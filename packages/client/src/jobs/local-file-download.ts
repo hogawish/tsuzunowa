@@ -9,6 +9,7 @@ import {
 import {
   eventBus,
   isFileUnavailable,
+  isDownloadRefused,
   mapLocalFile,
   mapNode,
 } from '@colanode/client/lib';
@@ -118,7 +119,7 @@ export class LocalFileDownloadJobHandler implements JobHandler<LocalFileDownload
       // progress last would show a download that never finishes.
       let progressUpdates = Promise.resolve();
       const response = await workspace.account.client.get(
-        `v1/workspaces/${workspace.workspaceId}/files/${file.id}`,
+        `v1/workspaces/${workspace.workspaceId}/files/${file.id}?purpose=view`,
         {
           onDownloadProgress: (progress) => {
             const percentage = Math.round((progress.percent || 0) * 100);
@@ -165,6 +166,21 @@ export class LocalFileDownloadJobHandler implements JobHandler<LocalFileDownload
         });
 
         return { type: 'retry', delay: ms('1 minute') };
+      }
+
+      // Not a kind of file that can be shown. Opening it later asks again.
+      if (await isDownloadRefused(error)) {
+        await this.updateLocalFile(workspace, localFile.id, {
+          download_status: DownloadStatus.Failed,
+          download_completed_at: new Date().toISOString(),
+          download_progress: 0,
+          download_error_code: ApiErrorCode.FileDownloadNotAllowed,
+          download_error_message: 'You may not download files in this space.',
+        });
+
+        return {
+          type: 'cancel',
+        };
       }
 
       const newRetries = localFile.download_retries + 1;
