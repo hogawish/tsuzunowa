@@ -5,7 +5,7 @@ import {
 } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ChevronRight, Database, FileText, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { SharedPage } from '@colanode/client/mutations';
 import { SidebarHeader } from '@colanode/ui/components/layouts/sidebars/sidebar-header';
@@ -159,6 +159,25 @@ export const SidebarSharedPages = () => {
     { type: 'shared.pages.list', userId },
     { retry: false, refetchOnWindowFocus: true }
   );
+  const { refetch } = query;
+  const canEnd = !!query.data?.some((page) => page.partialSync);
+
+  // A share that has ended leaves the list without a reload.
+  useEffect(() => {
+    if (!canEnd || !window.eventBus) return;
+    const subscription = window.eventBus.subscribe((event) => {
+      if (
+        event.type !== 'workspace.updated' ||
+        event.workspace.userId !== userId
+      )
+        return;
+      void refetch();
+      void queryClient.invalidateQueries({
+        queryKey: ['shared-page-children', userId],
+      });
+    });
+    return () => window.eventBus.unsubscribe(subscription);
+  }, [canEnd, refetch, queryClient, userId]);
 
   return (
     <section className="mt-2 border-t border-sidebar-border pb-2">

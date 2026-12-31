@@ -165,9 +165,13 @@ const SharedDatabaseView = ({
   useEffect(() => {
     let active = true;
     let timer: number | undefined;
+    let reads = 0;
+    let canEnd = false;
     setResult(undefined);
-    const refresh = (): Promise<void> =>
-      window.colanode
+    const refresh = (): Promise<void> => {
+      const read = ++reads;
+      window.clearTimeout(timer);
+      return window.colanode
         .executeMutation({
           type: 'page.share',
           userId,
@@ -177,22 +181,33 @@ const SharedDatabaseView = ({
             : { action: 'read-database' as const, databaseId }),
         })
         .then((response) => {
-          if (!active) return;
+          if (!active || read !== reads) return;
           const next =
             response.success && response.output.action === 'read-database'
               ? response.output.database
               : null;
           setResult(next);
-          if (next?.partialSync)
-            timer = window.setTimeout(() => void refresh(), 15_000);
+          canEnd = !!next?.partialSync;
+          if (canEnd) timer = window.setTimeout(() => void refresh(), 15_000);
         })
         .catch(() => {
-          if (active) setResult(null);
+          if (active && read === reads) setResult(null);
         });
+    };
     void refresh();
+    // What a share reached is taken off the screen as soon as it ends.
+    const subscription = window.eventBus?.subscribe((event) => {
+      if (
+        canEnd &&
+        event.type === 'workspace.updated' &&
+        event.workspace.userId === userId
+      )
+        void refresh();
+    });
     return () => {
       active = false;
-      if (timer !== undefined) window.clearTimeout(timer);
+      window.clearTimeout(timer);
+      if (subscription) window.eventBus.unsubscribe(subscription);
     };
   }, [userId, pageId, databaseId, linked, attempt]);
 

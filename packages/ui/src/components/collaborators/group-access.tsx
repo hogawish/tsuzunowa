@@ -20,7 +20,6 @@ export const GroupAccess = ({
   page?: boolean;
 }) => {
   const workspace = useWorkspace();
-  const target = workspace.collections.nodes.get(targetId);
   const query = useQuery(
     { type: 'group.target', userId: workspace.userId, targetId },
     { retry: false }
@@ -115,13 +114,7 @@ export const GroupAccess = ({
                   (grant.seesSpace || grant.partialSync !== undefined) && (
                     <EverythingBelowAccess
                       name={grant.name}
-                      pageName={
-                        !grant.seesSpace && grant.partialSync !== undefined
-                          ? target?.type === 'page'
-                            ? target.name
-                            : 'this page'
-                          : undefined
-                      }
+                      outsidePageId={grant.seesSpace ? undefined : targetId}
                       role={grant.role}
                       enabled={
                         (grant.seesSpace && grant.includeEverything === true) ||

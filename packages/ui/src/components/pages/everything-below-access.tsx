@@ -1,18 +1,41 @@
 // Added in the Tsuzunowa fork.
 import { type GroupRole, shareRoleNames } from '@colanode/core';
 import { Button } from '@colanode/ui/components/ui/button';
+import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
-/** For people who can see the space already: how far a page share reaches. */
+/** What somebody who cannot see the space is about to be given. */
+const OutsideReach = ({
+  pageId,
+  name,
+  role,
+}: {
+  pageId: string;
+  name: string;
+  role: GroupRole;
+}) => {
+  const page = useWorkspace().collections.nodes.get(pageId);
+  const pageName = page?.type === 'page' ? `“${page.name}”` : 'this page';
+  return (
+    <p className="text-muted-foreground">
+      {`Let ${name} view everything below ${pageName}, including what is added later.`}
+      {role === 'editor' &&
+        ` “${shareRoleNames[role]}” applies to this page and its child pages, not to folders, databases and rows.`}
+    </p>
+  );
+};
+
+/** How far a page share reaches, for one person or group. */
 export const EverythingBelowAccess = ({
   name,
-  pageName,
+  outsidePageId,
   role,
   enabled,
   disabled,
   save,
 }: {
   name: string;
-  pageName?: string;
+  /** The page, for somebody who cannot see the space that it is in. */
+  outsidePageId?: string;
   role: GroupRole;
   enabled: boolean;
   disabled: boolean;
@@ -32,12 +55,13 @@ export const EverythingBelowAccess = ({
         {enabled ? 'Turn off' : 'Turn on'}
       </Button>
     </div>
-    {!enabled && (
-      <p className="text-muted-foreground">
-        {pageName
-          ? `Give ${name} “${shareRoleNames[role]}” on everything below “${pageName}”, including what is added later.`
-          : `Turn on to give “${shareRoleNames[role]}” on folders, databases and rows below this page too, including what is added later.`}
-      </p>
-    )}
+    {!enabled &&
+      (outsidePageId ? (
+        <OutsideReach pageId={outsidePageId} name={name} role={role} />
+      ) : (
+        <p className="text-muted-foreground">
+          {`Turn on to give “${shareRoleNames[role]}” on folders, databases and rows below this page too, including what is added later.`}
+        </p>
+      ))}
   </div>
 );
