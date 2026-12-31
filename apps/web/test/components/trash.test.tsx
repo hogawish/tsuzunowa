@@ -80,11 +80,13 @@ const item = (
 type Input = {
   action: string;
   nodeId: string;
+  nodeIds?: string[];
   search?: string;
   cursor?: { id: string };
 };
 let items: DeletedNode[] = [];
 let pageSize = 50;
+let batchSize = 100;
 let isBack = true;
 let failing = new Set<string>();
 const calls: Input[] = [];
@@ -105,10 +107,15 @@ const answer = (input: Input) => {
     };
   }
   if (input.action === 'undo') return isBack;
-  const found = items.find((one) => one.id === input.nodeId) ?? null;
-  if (input.action === 'read') return found;
-  items = items.filter((one) => one !== found);
-  return { status: 'restored', movedTo: null };
+  if (input.action === 'read')
+    return items.find((one) => one.id === input.nodeId) ?? null;
+  // The server may have no time for all of them.
+  return input.nodeIds!.slice(0, batchSize).map((nodeId) => {
+    if (failing.has(nodeId))
+      return { nodeId, status: 'failed', movedTo: null, message: 'Not now.' };
+    items = items.filter((one) => one.id !== nodeId);
+    return { nodeId, status: 'restored', movedTo: null, message: null };
+  });
 };
 
 const show = (
@@ -164,6 +171,7 @@ const show = (
 beforeEach(() => {
   items = [];
   pageSize = 50;
+  batchSize = 100;
   isBack = true;
   router.state.matches = [];
   router.navigate.mockClear();
@@ -198,7 +206,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 const done = (action: string) =>
-  calls.filter((call) => call.action === action).map((call) => call.nodeId);
+  calls
+    .filter((call) => call.action === action)
+    .flatMap((call) => call.nodeIds!);
 
 it('lists what can be restored, and restores it', async () => {
   const page = item('Plan', { itemCount: 6 });
@@ -244,6 +254,7 @@ it('restores all that was deleted together, over several pages', async () => {
   );
   items = [...rows, item('Another')];
   pageSize = 3;
+  batchSize = 2;
   show(<TrashContainer />);
   const restore = await screen.findByLabelText(
     'Restore 7 rows from Deliveries'
@@ -254,17 +265,12 @@ it('restores all that was deleted together, over several pages', async () => {
   failing.add(rows[4]!.id);
   fireEvent.click(restore);
   await waitFor(() =>
-    expect(toasts.error).toHaveBeenCalledWith('4 of 7 done. Not now.')
+    expect(toasts.error).toHaveBeenCalledWith('6 of 7 done. Not now.')
   );
-  // What was restored stays so, and the rest is still there.
+  // One that fails does not hold up the others, and is still there.
+  expect(done('restore')).toHaveLength(7 + 5 + 3 + 1);
   failing.clear();
-  fireEvent.click(
-    await screen.findByLabelText('Expand 3 rows from Deliveries')
-  );
-  fireEvent.click(await screen.findByLabelText('Restore Row 6'));
-  fireEvent.click(
-    await screen.findByLabelText('Restore 2 rows from Deliveries')
-  );
+  fireEvent.click(await screen.findByLabelText('Restore Row 4'));
   await waitFor(() =>
     expect(items.map((one) => one.name)).toEqual(['Another'])
   );

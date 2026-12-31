@@ -2,10 +2,11 @@ import { toast } from 'sonner';
 
 import type { NodeTrashMutationOutput } from '@colanode/client/mutations';
 import {
+  DELETED_NODE_BATCH,
   type DeletedNode,
   type DeletedNodeList,
   type DeletedNodeListInput,
-  type DeletedNodeRestoreResult,
+  type DeletedNodeResult,
   getIdType,
   IdType,
 } from '@colanode/core';
@@ -23,9 +24,7 @@ export const listTrash = async (
 };
 
 const runOn =
-  <Action extends 'undo' | 'read' | 'restore' | 'delete-forever'>(
-    action: Action
-  ) =>
+  <Action extends 'undo' | 'read'>(action: Action) =>
   async (userId: string, nodeId: string) => {
     const result = await window.colanode.executeMutation({
       type: 'node.trash',
@@ -42,16 +41,71 @@ const runOn =
 
 const undo = runOn('undo');
 const read = runOn('read');
-const restore = runOn('restore');
-export const deleteForever = runOn('delete-forever');
 export const readTrashed = async (userId: string, nodeId: string) =>
   (await read(userId, nodeId)).result;
-export const restoreTrashed = async (userId: string, nodeId: string) => {
+
+const runBatch = async (
+  action: 'restore' | 'delete-forever',
+  userId: string,
+  nodeIds: string[]
+) => {
   for (;;) {
-    const { result } = await restore(userId, nodeId);
+    const answer = await window.colanode.executeMutation({
+      type: 'node.trash',
+      action,
+      userId,
+      nodeIds,
+    });
+    if (!answer.success) throw new Error(answer.error.message);
+    const { result } = answer.output as { result: DeletedNodeResult[] | null };
+    if (result?.length === 0) throw new Error('Something went wrong.');
     // Null while it is still going on.
     if (result) return result;
   }
+};
+
+const readReason = (error: unknown) =>
+  (error instanceof Error && error.message) || 'Something went wrong.';
+
+/** What is done stays done if something fails. Each has a result. */
+const runOnAll =
+  (action: 'restore' | 'delete-forever') =>
+  async (
+    userId: string,
+    nodeIds: string[],
+    onProgress?: (done: number) => void
+  ): Promise<DeletedNodeResult[]> => {
+    const results: DeletedNodeResult[] = [];
+    let left = nodeIds;
+    while (left.length > 0) {
+      try {
+        results.push(
+          ...(await runBatch(action, userId, left.slice(0, DELETED_NODE_BATCH)))
+        );
+      } catch (error) {
+        const message = readReason(error);
+        return results.concat(
+          left.map((nodeId) => ({
+            nodeId,
+            status: 'failed',
+            movedTo: null,
+            message,
+          }))
+        );
+      }
+      left = nodeIds.slice(results.length);
+      onProgress?.(results.length);
+    }
+    return results;
+  };
+
+export const restoreAllTrashed = runOnAll('restore');
+export const deleteAllForever = runOnAll('delete-forever');
+
+export const restoreTrashed = async (userId: string, nodeId: string) => {
+  const [result] = await restoreAllTrashed(userId, [nodeId]);
+  if (result!.status === 'failed') throw new Error(result!.message!);
+  return result!;
 };
 
 export const countDays = (days: number) =>
@@ -67,40 +121,44 @@ export const isKeptWhenDeleted = (node: { id: string; rootId: string }) =>
 
 const undoDeletion = async (userId: string, nodeIds: string[]) => {
   // What was not sent yet comes back at once, without the server.
-  const answers = await Promise.allSettled(
-    nodeIds.map(async (nodeId) => (await undo(userId, nodeId)).result)
-  );
-  const errors = answers.flatMap((answer) =>
-    answer.status === 'rejected' ? [answer.reason as unknown] : []
+  const answers: PromiseSettledResult<boolean>[] = [];
+  while (answers.length < nodeIds.length)
+    answers.push(
+      ...(await Promise.allSettled(
+        nodeIds
+          .slice(answers.length, answers.length + DELETED_NODE_BATCH)
+          .map(async (nodeId) => (await undo(userId, nodeId)).result)
+      ))
+    );
+  const reasons = answers.flatMap((answer) =>
+    answer.status === 'rejected' ? [readReason(answer.reason)] : []
   );
   const deleted = nodeIds.filter((_, index) => {
     const answer = answers[index]!;
     return answer.status === 'fulfilled' && !answer.value;
   });
-  let movedTo: DeletedNodeRestoreResult['movedTo'] = null;
+  let movedTo: DeletedNodeResult['movedTo'] = null;
   if (deleted.length > 0) {
     const notice = toast.loading('Restoring…');
-    for (const nodeId of deleted) {
-      try {
-        movedTo = (await restoreTrashed(userId, nodeId)).movedTo ?? movedTo;
-      } catch (error) {
-        errors.push(error);
-      }
-    }
+    const results = await restoreAllTrashed(userId, deleted, (done) => {
+      if (done < deleted.length)
+        toast.loading(`Restoring… ${done}/${deleted.length}`, { id: notice });
+    });
     toast.dismiss(notice);
+    for (const result of results) {
+      movedTo = result.movedTo ?? movedTo;
+      if (result.status === 'failed') reasons.push(result.message!);
+    }
   }
-  if (errors.length > 0) {
-    const [first] = errors;
-    const reason =
-      first instanceof Error ? first.message : 'Something went wrong.';
+  if (reasons.length > 0) {
     toast.error(
       nodeIds.length > 1
-        ? `${errors.length} of ${nodeIds.length} could not be restored. ${reason}`
-        : reason
+        ? `${reasons.length} of ${nodeIds.length} could not be restored. ${reasons[0]}`
+        : reasons[0]
     );
   } else if (movedTo)
     toast.success(`Restored to “${movedTo.name || 'Untitled'}”`);
-  return errors.length === 0;
+  return reasons.length === 0;
 };
 
 /** Says what was deleted, and offers to take it back. */
