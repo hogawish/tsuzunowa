@@ -137,3 +137,72 @@ type Moves = {
 
 - `progress.json` has to be there before anything is written to the server. The
   library deletes the folder of a cancelled move without one.
+
+## Moving a whole library
+
+An administrator of the server approves this first, so it starts long before
+the file is written. Until then nothing in the library is held. It uses the same
+folder, with three more files:
+
+| File             | Written by | When                                                       |
+| ---------------- | ---------- | ---------------------------------------------------------- |
+| `workspace.json` | library    | a person asks for the move, and again whenever they do     |
+| `start.json`     | server app | a person starts it on the page of the server               |
+| `opened.json`    | server app | the new workspace is open, after `result.json` was written |
+
+```json
+{
+  "format": "tsuzunowa-move-workspace",
+  "version": 1,
+  "id": "…",
+  "source": "<id of the library>",
+  "name": "Notes",
+  "nodes": 407,
+  "files": 46,
+  "fileBytes": 19922944,
+  "createdAt": "2027-01-05T01:23:45.678Z"
+}
+```
+
+1. The library writes `workspace.json`. A library has one such move at a time,
+   and asks for the same one again until it was started. The approval belongs to
+   `source`: it holds for the next move when this one is cancelled.
+2. The page of the server writes `progress.json` and calls `prepare`, which
+   writes `start.json`.
+3. The library makes everything in it read-only, new spaces included, and writes
+   `pages.zip` and `move.json`, with `"kind": "workspace"` and the id of the
+   library as `nodeId`. When it was closed before `move.json` was there, it can
+   be changed again and writes the file anew.
+4. From there on it goes as for a page. `nodes` in `result.json` names the
+   spaces as well.
+5. Received: the library is closed and goes to the trash of the first screen for
+   30 days. The folder stays until `opened.json` is there, or the server app
+   could not lead a person to the new workspace after it was closed in between.
+   A library that is taken out of the trash is a separate one. Nothing is
+   brought together.
+
+`list` does not name these moves. The page has four more ways to follow them:
+
+```ts
+type WorkspaceMoves = {
+  listWorkspaces(): Promise<
+    {
+      id: string;
+      source: string;
+      name: string;
+      nodes: number;
+      files: number;
+      fileBytes: number;
+      state: 'asking' | 'preparing' | 'ready' | 'received' | 'cancelled';
+      /** Once it is ready. */
+      file: { size: number; sha256: string } | null;
+    }[]
+  >;
+  /** The library may write the file. Needs a progress.json. */
+  prepare(id: string): Promise<void>;
+  /** The new workspace is open. */
+  opened(id: string): Promise<void>;
+  /** The second one says whether it takes whole libraries too. */
+  setReceiving(receiving: boolean, workspaces?: boolean): Promise<void>;
+};
+```

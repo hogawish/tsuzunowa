@@ -1,10 +1,10 @@
 import { useRouter } from '@tanstack/react-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import type {
-  LibraryHandoff,
   LibraryHandoffEnd,
+  LibraryWorkspaceEnd,
 } from '@colanode/client/services';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -12,7 +12,10 @@ import { leaveNode } from '@colanode/ui/lib/leave-node';
 import {
   checkHandoffs,
   explainReceiver,
-  useHandoffs,
+  explainWorkspaceEnd,
+  type Handoff,
+  handOverWorkspace,
+  useIsMoving,
 } from '@colanode/ui/lib/library-handoffs';
 import { serverWorkspace } from '@colanode/ui/lib/workspace-names';
 
@@ -41,24 +44,59 @@ const tell = ({ name, outcome, url, reason }: LibraryHandoffEnd) => {
     );
 };
 
-/** Follows the pages on their way to a server while a library is open. */
+const tellWorkspace = (end: LibraryWorkspaceEnd) => {
+  // The first screen shows one that arrived.
+  if (end.outcome === 'received') return;
+  const isPlain = end.outcome === 'cancelled' && !end.reason;
+  const options = isPlain ? {} : { duration: Infinity, closeButton: true };
+  toast[isPlain ? 'info' : 'warning'](explainWorkspaceEnd(end), options);
+};
+
+/** Follows what is on its way to a server while a library is open. */
 export const LibraryHandoffs = () => {
   const router = useRouter();
-  const { userId } = useWorkspace();
-  const isWaiting = useHandoffs().size > 0;
+  const { userId, accountId, workspaceId } = useWorkspace();
+  const isWaiting = useIsMoving();
+  // One whose file could not be written. It is not tried again by itself.
+  const failed = useRef<string | null>(null);
 
   useEffect(() => {
     let left = false;
     let isChecking = false;
+    const fail = (id: string, error: unknown) => {
+      failed.current = id;
+      toast.error('This workspace could not be moved. Nothing was changed.', {
+        description: error instanceof Error ? error.message : undefined,
+        duration: Infinity,
+        action: {
+          label: 'Try again',
+          onClick: () => {
+            failed.current = null;
+          },
+        },
+        cancel: {
+          label: 'Cancel the move',
+          onClick: () => void window.colanode.library!.cancelHandoff(id),
+        },
+      });
+    };
     const check = async () => {
       if (isChecking) return;
       isChecking = true;
       try {
-        for (const end of await checkHandoffs()) {
+        const { ended, workspace, workspaceEnd } = await checkHandoffs();
+        if (workspaceEnd) tellWorkspace(workspaceEnd);
+        for (const end of ended) {
           tell(end);
           if (end.outcome === 'received' && !left)
             leaveNode(router, userId, end.nodeId);
         }
+        if (workspace?.state === 'requested' && failed.current !== workspace.id)
+          await handOverWorkspace(workspace, {
+            userId,
+            accountId,
+            workspaceId,
+          }).catch((error) => fail(workspace.id, error));
       } catch (error) {
         console.error('Could not check the pages being moved.', error);
       } finally {
@@ -73,16 +111,12 @@ export const LibraryHandoffs = () => {
       left = true;
       clearInterval(timer);
     };
-  }, [isWaiting, router, userId]);
+  }, [isWaiting, router, userId, accountId, workspaceId]);
   return null;
 };
 
 /** Says why this page cannot be changed, and offers to stop. */
-export const LibraryHandoffNotice = ({
-  handoff,
-}: {
-  handoff: LibraryHandoff;
-}) => {
+export const LibraryHandoffNotice = ({ handoff }: { handoff: Handoff }) => {
   const router = useRouter();
   const { userId } = useWorkspace();
   const [busy, setBusy] = useState(false);
@@ -104,8 +138,10 @@ export const LibraryHandoffNotice = ({
       className="mb-4 flex flex-wrap items-center gap-2 rounded border p-2 text-sm"
     >
       <p className="min-w-0 flex-1 text-muted-foreground">
-        “{handoff.name || 'Untitled'}” is being moved to a{' '}
-        {serverWorkspace.inText}. It cannot be changed until that is done.
+        {handoff.origin === undefined
+          ? `“${handoff.name || 'Untitled'}” is being moved to a ${serverWorkspace.inText}.`
+          : `This workspace is being moved to ${handoff.origin ? new URL(handoff.origin).host : 'a server'}.`}{' '}
+        It cannot be changed until that is done.
       </p>
       <Button
         size="sm"
@@ -124,7 +160,9 @@ export const LibraryHandoffNotice = ({
         onClick={() =>
           void run(async () => {
             await window.colanode.library!.cancelHandoff(handoff.id);
-            for (const end of await checkHandoffs()) {
+            const { ended, workspaceEnd } = await checkHandoffs();
+            if (workspaceEnd) tellWorkspace(workspaceEnd);
+            for (const end of ended) {
               tell(end);
               if (end.outcome === 'received')
                 leaveNode(router, userId, end.nodeId);

@@ -1,8 +1,8 @@
 import { createContext, useContext } from 'react';
 
-import type { LibraryHandoff } from '@colanode/client/services';
 import { LocalNode } from '@colanode/client/types';
 import { NodeRole } from '@colanode/core';
+import type { Handoff } from '@colanode/ui/lib/library-handoffs';
 
 export type NodeContextValue<T extends LocalNode = LocalNode> = {
   node: T;
@@ -12,7 +12,7 @@ export type NodeContextValue<T extends LocalNode = LocalNode> = {
   /** The archived item this is, or is inside of. Nobody edits it then. */
   archived?: { id: string; name: string; at: string; by: string };
   /** The page it is moved with to a shared workspace. The same holds then. */
-  handoff?: LibraryHandoff;
+  handoff?: Handoff;
 };
 
 export const NodeContext = createContext<NodeContextValue | null>(null);

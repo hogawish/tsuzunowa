@@ -22,6 +22,29 @@ export const libraryManifestSchema = z.object({
 export type LibraryManifest = z.infer<typeof libraryManifestSchema>;
 
 /**
+ * Lies in the folder of a library that is in the trash, and nothing else says
+ * so. A library gets there only when all of it is on a server.
+ */
+export const libraryMovedSchema = z.object({
+  format: z.literal(LIBRARY_FORMAT),
+  id: z.string(),
+  movedAt: z.string(),
+  origin: z.string(),
+  workspaceId: z.string(),
+});
+
+export type LibraryMoved = {
+  id: string;
+  name: string;
+  movedAt: string;
+  /** When it is removed for good. */
+  expiresAt: string;
+  /** Where it is now. */
+  origin: string;
+  url: string;
+};
+
+/**
  * The automatic copies of a library, as this device makes them. It is not kept
  * in the library, so that one restored elsewhere does not write to the folder
  * of another PC.

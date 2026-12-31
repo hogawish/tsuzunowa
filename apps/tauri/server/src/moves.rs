@@ -5,6 +5,7 @@ use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use windows::Win32::System::SystemInformation::GetSystemTime;
 
@@ -20,13 +21,42 @@ struct FileFacts {
     sha256: String,
 }
 
+/// What `move.json` holds.
 #[derive(Deserialize)]
-pub struct Move {
+struct PageFacts {
     format: String,
     version: u32,
+    id: String,
+    name: String,
+    file: FileFacts,
+}
+
+/// What `workspace.json` holds. It is there before anything is moved.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceFacts {
+    format: String,
+    version: u32,
+    id: String,
+    name: String,
+    source: String,
+    nodes: u64,
+    files: u64,
+    file_bytes: u64,
+}
+
+pub struct Move {
     pub id: String,
     pub name: String,
-    file: FileFacts,
+    /// Not there while a workspace has not been written yet.
+    file: Option<FileFacts>,
+    workspace: Option<WorkspaceFacts>,
+}
+
+impl Move {
+    pub fn is_workspace(&self) -> bool {
+        self.workspace.is_some()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,18 +91,60 @@ impl Moves {
         Ok(self.folder.join(id))
     }
 
-    pub fn read(&self, id: &str) -> Result<Move, String> {
-        let bytes = fs::read(self.place(id)?.join("move.json"))
-            .map_err(|_| "This page is no longer waiting to be moved.")?;
+    fn facts<T: DeserializeOwned>(&self, id: &str, name: &str) -> Result<Option<T>, String> {
+        let bytes = match fs::read(self.place(id)?.join(name)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(text(error)),
+        };
         let facts: Value = serde_json::from_slice(&bytes).map_err(text)?;
         if facts["version"] != 1 {
-            return Err("Update Tsuzunowa to move this page.".into());
+            return Err("Update Tsuzunowa to go on with this move.".into());
         }
-        let found: Move = serde_json::from_value(facts).map_err(text)?;
-        if found.format != "tsuzunowa-move" || found.version != 1 || found.id != id {
+        serde_json::from_value(facts).map(Some).map_err(text)
+    }
+
+    pub fn read(&self, id: &str) -> Result<Move, String> {
+        let pages: Option<PageFacts> = self.facts(id, "move.json")?;
+        let workspace: Option<WorkspaceFacts> = self.facts(id, "workspace.json")?;
+        let is_right = |format: &str, expected: &str, version: u32, own: &str| {
+            format == expected && version == 1 && own == id
+        };
+        if pages
+            .as_ref()
+            .is_some_and(|m| !is_right(&m.format, "tsuzunowa-move", m.version, &m.id))
+            || workspace
+                .as_ref()
+                .is_some_and(|w| !is_right(&w.format, "tsuzunowa-move-workspace", w.version, &w.id))
+        {
             return Err("There is no such move.".into());
         }
-        Ok(found)
+        let name = match (&workspace, &pages) {
+            (Some(found), _) => found.name.clone(),
+            (None, Some(found)) => found.name.clone(),
+            (None, None) => return Err("This is no longer waiting to be moved.".into()),
+        };
+        Ok(Move {
+            id: id.into(),
+            name,
+            file: pages.map(|found| found.file),
+            workspace,
+        })
+    }
+
+    fn has(&self, id: &str, name: &str) -> bool {
+        self.place(id).is_ok_and(|place| place.join(name).exists())
+    }
+
+    /// Whether some of it may be on the server.
+    pub fn is_begun(&self, id: &str) -> bool {
+        self.has(id, "progress.json")
+    }
+
+    /// Whether a person may still pick another server. Pages are written for
+    /// the one that was picked, and a workspace not before it is begun.
+    pub fn is_open_to_all(&self, found: &Move) -> bool {
+        found.is_workspace() && !self.is_begun(&found.id)
     }
 
     pub fn end(&self, id: &str) -> Result<Option<End>, String> {
@@ -101,14 +173,17 @@ impl Moves {
         Ok(Some(origin.ok_or("The server cannot be read.")?.into()))
     }
 
-    /// Once chosen, it stays.
+    /// Once chosen, it stays, unless nothing depends on it yet.
     pub fn choose(&self, id: &str, origin: &str) -> Result<(), String> {
-        self.read(id)?;
+        let found = self.read(id)?;
         if self.end(id)?.is_some() {
-            return Err("This page is no longer waiting to be moved.".into());
+            return Err("This is no longer waiting to be moved.".into());
         }
         let bytes = json!({ "origin": origin }).to_string();
         let path = self.place(id)?.join("target.json");
+        if self.is_open_to_all(&found) {
+            return files::replace(&path, bytes.as_bytes());
+        }
         files::write_once(&path, bytes.as_bytes()).map(|_| ())
     }
 
@@ -120,29 +195,41 @@ impl Moves {
             .collect()
     }
 
-    /// Those for which no server was chosen yet.
+    /// Pages for which no server was chosen yet. A workspace is not among them:
+    /// a person who asks for nothing has left it as it is.
     pub fn without_target(&self) -> Vec<Move> {
         let waits = |id: &String| self.end(id) == Ok(None) && self.target(id) == Ok(None);
         let ids = self.ids().into_iter().filter(waits);
-        ids.filter_map(|id| self.read(&id).ok()).collect()
+        ids.filter_map(|id| self.read(&id).ok())
+            .filter(|found| !found.is_workspace())
+            .collect()
     }
 
-    /// The server where pages of a cancelled one may still be.
+    /// Whether a server has something left to do after the end: to remove what
+    /// was cancelled, or to open a workspace that is there as a whole.
+    fn is_left(&self, id: &str, end: End) -> bool {
+        match end {
+            End::Cancelled => self.is_begun(id),
+            End::Received => self.has(id, "workspace.json") && !self.has(id, "opened.json"),
+        }
+    }
+
+    /// The server that has something left to do for one that has ended.
     pub fn left_at(&self, id: &str) -> Result<Option<String>, String> {
-        let is_left =
-            self.end(id)? == Some(End::Cancelled) && self.place(id)?.join("progress.json").exists();
-        if is_left { self.target(id) } else { Ok(None) }
+        match self.end(id)? {
+            Some(end) if self.is_left(id, end) => self.target(id),
+            _ => Ok(None),
+        }
     }
 
-    /// Those a server still has to do something for. A cancelled one is among
-    /// them while pages of it may be on the server.
+    /// Those a server still has to do something for.
     pub fn for_server(&self, origin: &str) -> Vec<Move> {
         let is_open = |id: &String| {
             self.target(id).ok().flatten().as_deref() == Some(origin)
                 && match self.end(id) {
                     Ok(None) => true,
-                    Ok(Some(End::Cancelled)) => self.folder.join(id).join("progress.json").exists(),
-                    _ => false,
+                    Ok(Some(end)) => self.is_left(id, end),
+                    Err(_) => false,
                 }
         };
         let ids = self.ids().into_iter().filter(is_open);
@@ -169,7 +256,7 @@ impl Moves {
     /// Gives back what the server cannot take, unless some of it may be there.
     pub fn refuse(&self, id: &str, reason: Receives) -> Result<bool, String> {
         self.read(id)?;
-        if self.place(id)?.join("progress.json").exists() {
+        if self.is_begun(id) {
             return Ok(false);
         }
         let mut more = Map::new();
@@ -184,7 +271,11 @@ impl Moves {
 
     fn finish(&self, id: &str, origin: &str, received: &Value) -> Result<End, String> {
         let sha256 = &received["sha256"];
-        if *sha256 != self.read(id)?.file.sha256 {
+        if !self
+            .read(id)?
+            .file
+            .is_some_and(|file| *sha256 == file.sha256)
+        {
             return Err("Another file was received.".into());
         }
         let workspace = &received["workspaceId"];
@@ -222,19 +313,76 @@ impl Moves {
         self.read(id).map(|_| ())
     }
 
+    /// Tells the library to make a workspace read-only and to write its file.
+    fn prepare(&self, id: &str) -> Result<(), String> {
+        if !self.read(id)?.is_workspace() {
+            return Err("This is not a workspace.".into());
+        }
+        if self.end(id)?.is_some() {
+            return Err("This move has ended.".into());
+        }
+        if !self.is_begun(id) {
+            return Err("It is not noted where it goes.".into());
+        }
+        self.mark(id, "start.json")
+    }
+
+    /// The workspace of the server can be used, and nothing is left to do.
+    fn opened(&self, id: &str) -> Result<(), String> {
+        if !self.read(id)?.is_workspace() || self.end(id)? != Some(End::Received) {
+            return Err("This workspace has not arrived.".into());
+        }
+        self.mark(id, "opened.json")
+    }
+
+    fn mark(&self, id: &str, name: &str) -> Result<(), String> {
+        let bytes = json!({ "at": now() }).to_string();
+        files::write_once(&self.place(id)?.join(name), bytes.as_bytes()).map(|_| ())
+    }
+
+    fn describe(&self, found: &Move) -> Option<Value> {
+        let workspace = found.workspace.as_ref()?;
+        let state = match (self.end(&found.id).ok()?, &found.file) {
+            (Some(end), _) => end.name(),
+            (None, Some(_)) => "ready",
+            (None, None) if self.has(&found.id, "start.json") => "preparing",
+            (None, None) => "asking",
+        };
+        let file = found.file.as_ref().filter(|_| state == "ready");
+        Some(json!({
+            "id": found.id,
+            "name": found.name,
+            "source": workspace.source,
+            "nodes": workspace.nodes,
+            "files": workspace.files,
+            "fileBytes": workspace.file_bytes,
+            "state": state,
+            "file": file.map(|file| json!({ "size": file.size, "sha256": file.sha256 })),
+        }))
+    }
+
     /// Does what the page of a server asks for. It reaches only moves to it.
     pub fn answer(&self, origin: &str, asked: &Value) -> Result<Answer, String> {
         let op = asked["op"].as_str().unwrap_or_default();
         if op == "list" {
-            let moves = self.for_server(origin).into_iter().map(|found| {
-                json!({
+            let moves = self.for_server(origin).into_iter();
+            // A page that knows nothing of workspaces must not take one for pages.
+            let moves = moves.filter(|found| !found.is_workspace());
+            let moves = moves.filter_map(|found| {
+                let file = found.file?;
+                Some(json!({
                     "id": found.id,
                     "name": found.name,
-                    "size": found.file.size,
-                    "sha256": found.file.sha256,
-                })
+                    "size": file.size,
+                    "sha256": file.sha256,
+                }))
             });
             return Ok(Answer::Value(moves.collect()));
+        }
+        if op == "listWorkspaces" {
+            let moves = self.for_server(origin);
+            let found = moves.iter().filter_map(|found| self.describe(found));
+            return Ok(Answer::Value(found.collect()));
         }
         let id = asked["id"].as_str().unwrap_or_default();
         // The library deletes the folder of one it cancelled.
@@ -259,6 +407,14 @@ impl Moves {
             "isCancelled" => json!(self.end(id)? == Some(End::Cancelled)),
             "finish" => json!(self.finish(id, origin, &asked["received"])?.name()),
             "cancel" => json!(self.cancel(id)?.name()),
+            "prepare" => {
+                self.prepare(id)?;
+                Value::Null
+            }
+            "opened" => {
+                self.opened(id)?;
+                Value::Null
+            }
             "clean" => {
                 if self.end(id)? != Some(End::Cancelled) {
                     return Err("This move was not cancelled.".into());
@@ -443,6 +599,56 @@ mod tests {
         assert_eq!(result["result"], "cancelled");
         assert_eq!(result["reason"], "outdated");
         assert!(!moves.refuse("one", Receives::OnDemand).unwrap());
+        fs::remove_dir_all(moves.folder).unwrap();
+    }
+
+    #[test]
+    fn moves_a_workspace_in_the_order_that_was_agreed() {
+        let moves = trial("workspace");
+        let place = moves.folder.join("one");
+        let written = fs::read(place.join("move.json")).unwrap();
+        fs::remove_file(place.join("move.json")).unwrap();
+        let facts = json!({
+            "format": "tsuzunowa-move-workspace", "version": 1, "id": "one",
+            "source": "lib", "name": "Notes", "nodes": 4, "files": 2, "fileBytes": 9,
+        });
+        fs::write(place.join("workspace.json"), facts.to_string()).unwrap();
+        let state = || ask(&moves, json!({ "op": "listWorkspaces" })).unwrap()[0].clone();
+        let say = |op: &str| ask(&moves, json!({ "op": op, "id": "one" }));
+
+        // Nobody is asked about it again, and another server can be picked.
+        assert!(moves.without_target().is_empty());
+        moves.choose("one", "https://b.example.com").unwrap();
+        moves.choose("one", HERE).unwrap();
+        assert_eq!(state()["state"], "asking");
+        assert_eq!(state()["source"], "lib");
+        assert_eq!(state()["fileBytes"], 9);
+        assert_eq!(ask(&moves, json!({ "op": "list" })).unwrap(), json!([]));
+
+        assert!(say("prepare").is_err());
+        let write = json!({ "op": "writeProgress", "id": "one", "text": "{}" });
+        ask(&moves, write).unwrap();
+        moves.choose("one", "https://b.example.com").unwrap();
+        assert_eq!(moves.target("one").unwrap().unwrap(), HERE);
+        say("prepare").unwrap();
+        say("prepare").unwrap();
+        assert_eq!(state()["state"], "preparing");
+        assert_eq!(state()["file"], Value::Null);
+        let finish = json!({ "op": "finish", "id": "one", "received":
+            { "sha256": "aa", "workspaceId": "w1", "nodes": { "n1": "m1" } } });
+        assert!(ask(&moves, finish.clone()).is_err());
+
+        fs::write(place.join("move.json"), written).unwrap();
+        assert_eq!(state()["state"], "ready");
+        assert_eq!(state()["file"]["size"], 10);
+        assert!(say("opened").is_err());
+        assert_eq!(ask(&moves, finish).unwrap(), "received");
+        assert_eq!(state()["state"], "received");
+        assert_eq!(moves.left_at("one"), Ok(Some(HERE.into())));
+        assert!(say("prepare").is_err());
+        say("opened").unwrap();
+        assert!(moves.for_server(HERE).is_empty());
+        assert_eq!(moves.left_at("one"), Ok(None));
         fs::remove_dir_all(moves.folder).unwrap();
     }
 

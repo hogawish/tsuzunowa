@@ -44,7 +44,10 @@ afterEach(async () => {
 
 const id = () => library.workspaceId;
 const begin = (nodeId = page) => device.libraries.beginHandoff(id(), nodeId);
-const check = () => device.libraries.checkHandoffs(id());
+const check = async () => {
+  const { waiting, ended } = await device.libraries.checkHandoffs(id());
+  return { waiting, ended };
+};
 const folder = (handoff: string) => path.join(root, 'moves', handoff);
 const isHere = async (nodeId: string) =>
   !!(await library.database

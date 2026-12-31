@@ -29,12 +29,21 @@ pub struct Server {
     /// Not there until a person was signed in to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receives: Option<Receives>,
+    /// Whether it takes a whole workspace as well.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workspaces: bool,
 }
 
 impl Server {
     /// Why no page can be moved to it. A new one gets the chance to show it.
     pub fn refuses(&self) -> Option<Receives> {
         self.receives.filter(|receives| *receives != Receives::Yes)
+    }
+
+    /// The same for a whole workspace.
+    pub fn refuses_workspace(&self) -> Option<Receives> {
+        let is_older = self.receives == Some(Receives::Yes) && !self.workspaces;
+        self.refuses().or(is_older.then_some(Receives::Outdated))
     }
 }
 
@@ -94,6 +103,7 @@ impl Servers {
             id: format!("{:x}", now.as_nanos()),
             origin,
             receives: None,
+            workspaces: false,
         };
         list.servers.push(server.clone());
         self.write(&list)?;
@@ -110,16 +120,22 @@ impl Servers {
     }
 
     /// The app for libraries looks at this before it makes a page read-only.
-    pub fn set_receives(&self, id: &str, receives: Option<Receives>) -> Result<(), String> {
+    pub fn set_receives(
+        &self,
+        id: &str,
+        receives: Option<Receives>,
+        workspaces: bool,
+    ) -> Result<(), String> {
         let _changing = CHANGING.lock().map_err(text)?;
         let mut list = self.read()?;
         let Some(server) = list.servers.iter_mut().find(|server| server.id == id) else {
             return Ok(());
         };
-        if server.receives == receives {
+        if server.receives == receives && server.workspaces == workspaces {
             return Ok(());
         }
         server.receives = receives;
+        server.workspaces = workspaces;
         self.write(&list)
     }
 
@@ -227,19 +243,27 @@ mod tests {
         let text = fs::read_to_string(servers.folder.join("servers.json")).unwrap();
         assert!(!text.contains("receives"));
         servers
-            .set_receives(&first.id, Some(Receives::OnDemand))
+            .set_receives(&first.id, Some(Receives::OnDemand), false)
             .unwrap();
         let text = fs::read_to_string(servers.folder.join("servers.json")).unwrap();
         assert!(text.contains(r#""receives": "on-demand""#));
         assert!(servers.find(&first.id).unwrap().refuses().is_some());
         servers
-            .set_receives(&first.id, Some(Receives::Yes))
+            .set_receives(&first.id, Some(Receives::Yes), false)
             .unwrap();
-        assert!(servers.find(&first.id).unwrap().refuses().is_none());
-        servers.set_receives("gone", None).unwrap();
+        let older = servers.find(&first.id).unwrap();
+        assert!(older.refuses().is_none());
+        assert_eq!(older.refuses_workspace(), Some(Receives::Outdated));
+        servers
+            .set_receives(&first.id, Some(Receives::Yes), true)
+            .unwrap();
+        let current = servers.find(&first.id).unwrap();
+        assert_eq!(current.refuses_workspace(), None);
+        assert_eq!(second.refuses_workspace(), None);
+        servers.set_receives("gone", None, false).unwrap();
         servers.remove(&first.id).unwrap();
         assert!(servers.remove(&first.id).is_err());
-        assert_eq!(servers.all().unwrap(), [second.clone()]);
+        assert_eq!(servers.all().unwrap(), std::slice::from_ref(&second));
         servers.delete_removed().unwrap();
         assert!(!servers.data.join(&first.id).exists());
         assert!(servers.data.join(&second.id).exists());

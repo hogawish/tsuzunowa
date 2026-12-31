@@ -54,6 +54,10 @@
     finish: (id, received) => ask('finish', id, { received }),
     cancel: (id) => ask('cancel', id),
     clean: (id) => ask('clean', id),
-    setReceiving: (receiving) => ask('setReceiving', '', { receiving }),
+    setReceiving: (receiving, workspaces = false) =>
+      ask('setReceiving', '', { receiving, workspaces }),
+    listWorkspaces: () => ask('listWorkspaces'),
+    prepare: (id) => ask('prepare', id),
+    opened: (id) => ask('opened', id),
   });
 })();

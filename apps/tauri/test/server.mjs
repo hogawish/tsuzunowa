@@ -12,6 +12,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { strFromU8, unzipSync } from 'fflate';
+
 import { awake, startApp } from './screen.mjs';
 
 const pictures = process.argv[2];
@@ -272,6 +274,47 @@ const run = async () => {
     await app.press('Escape', 'Escape', 27);
     await app.until(`!document.querySelector('[role=dialog]')`);
   }
+
+  // All of it, between the two apps as they are.
+  await ask('setReceiving', 'true, true');
+  await retry(() => assert.equal(known()[0].workspaces, true));
+  const whole = async (state) => {
+    const [found] = await ask('listWorkspaces');
+    assert.equal(found?.state, state);
+    return found;
+  };
+  await app.click('button', 'Device workspace');
+  await app.click('button', 'Move to a server…');
+  const asked = await retry(() => whole('asking'));
+  assert.equal(asked.name, '試しの書庫');
+  assert.equal(asked.nodes, 2);
+  assert.equal(asked.file, null);
+  await isEditable();
+  await assert.rejects(ask('prepare', `'${asked.id}'`));
+  await ask('writeProgress', `'${asked.id}', '{}'`);
+  await ask('prepare', `'${asked.id}'`);
+  const ready = await retry(() => whole('ready'), 30);
+  assert.deepEqual(await ask('list'), []);
+  await says('This workspace is being moved to localhost');
+  const pages = unzipSync(readFileSync(join(moves, asked.id, 'pages.zip')));
+  const { spaces, nodes } = JSON.parse(strFromU8(pages['tsuzunowa.json']));
+  const received = JSON.stringify({
+    sha256: ready.file.sha256,
+    workspaceId: 'shared',
+    nodes: Object.fromEntries(
+      [...spaces, ...nodes].map(({ id }) => [id, `new${id}`])
+    ),
+  });
+  assert.equal(await ask('finish', `'${asked.id}', ${received}`), 'received');
+  await visible('button', 'Open on the server');
+  await picture('servers-workspace-moved');
+  // The page of the server can still find out what to open.
+  await whole('received');
+  await ask('opened', `'${asked.id}'`);
+  await app.evaluate('void location.reload()');
+  await visible('button', 'Open on the server');
+  await retry(() => assert.deepEqual(readdirSync(moves), []));
+  assert.deepEqual(await ask('listWorkspaces'), []);
 };
 
 let failure;

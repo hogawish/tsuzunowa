@@ -198,9 +198,9 @@ struct Opened {
 }
 
 /// Windows cannot be made on the main thread, where the events arrive.
-fn note(app: &AppHandle, server: &Server, receives: Option<Receives>) {
+fn note(app: &AppHandle, server: &Server, receives: Option<Receives>, workspaces: bool) {
     let (app, server) = (app.clone(), server.clone());
-    std::thread::spawn(move || crate::note(&app, &server, receives));
+    std::thread::spawn(move || crate::note(&app, &server, receives, workspaces));
 }
 
 /// The window shows a page of this app first, so all of this is in place when
@@ -294,7 +294,7 @@ unsafe fn prepare(
                             if current.load(Ordering::Relaxed) == number
                                 && heard.load(Ordering::Relaxed) != number
                             {
-                                crate::note(&app, &server, Some(Receives::Outdated));
+                                crate::note(&app, &server, Some(Receives::Outdated), false);
                             }
                         });
                     }
@@ -361,7 +361,8 @@ unsafe fn prepare(
                     } else {
                         Receives::OnDemand
                     };
-                    note(&app, &server, Some(receives));
+                    let workspaces = receives == Receives::Yes && request["workspaces"] == true;
+                    note(&app, &server, Some(receives), workspaces);
                     return reply(&page, &environment, call, Ok(Answer::Value(Value::Null)));
                 }
                 // It was updated. What it takes is known once a person is in.
@@ -371,7 +372,7 @@ unsafe fn prepare(
                         .find(&server.id)
                         .is_ok_and(|server| server.receives == Some(Receives::Outdated))
                 {
-                    note(&app, &server, None);
+                    note(&app, &server, None, false);
                 }
                 let answer = state
                     .moves

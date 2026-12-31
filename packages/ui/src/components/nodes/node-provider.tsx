@@ -16,7 +16,10 @@ import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
 import { useNodeAhead } from '@colanode/ui/hooks/use-node-ahead';
 import { useRootsSyncing } from '@colanode/ui/hooks/use-roots-syncing';
-import { useHandoffs } from '@colanode/ui/lib/library-handoffs';
+import {
+  useHandoffs,
+  WHOLE_WORKSPACE,
+} from '@colanode/ui/lib/library-handoffs';
 
 // Only this provider can attest to the workspace and chat policy under
 // which the live ancestor was resolved. Shared pages replace the workspace
@@ -64,7 +67,10 @@ const buildContextValue = (
       at: entry.at,
       by: entry.by,
     });
-  const handoff = parentContext?.handoff ?? handoffs.get(node.id);
+  const handoff =
+    parentContext?.handoff ??
+    handoffs.get(node.id) ??
+    handoffs.get(WHOLE_WORKSPACE);
   const role = resolveRole(root, userId, groupRoles, !!archived || !!handoff);
 
   if (!role) return null;

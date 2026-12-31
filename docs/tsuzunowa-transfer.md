@@ -59,6 +59,11 @@ A node keeps its original `id`, its body as blocks, and for a database its
 columns, options and views in the same shape the application stores. Siblings
 are in the order the sidebar shows them.
 
+Version 2 is for moving a [whole library](tsuzunowa-handoff.md). It adds
+`spaces`: their names, icons, descriptions and tags, and how the pages in them
+are laid out, but not who is in them. The nodes right under a space have its id
+as their parent. The import of a page refuses such a file.
+
 Email addresses are left out unless the person ticks the box that adds them.
 Names are always in the file, because a name is what remains of a person the
 destination does not have.

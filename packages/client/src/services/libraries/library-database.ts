@@ -5,6 +5,7 @@ import {
   workspaceDatabaseMigrations,
 } from '@colanode/client/databases/workspace';
 import { LibraryError } from '@colanode/client/services/libraries/library-types';
+import { IdType } from '@colanode/core';
 
 interface LibraryTrashTable {
   /** The node that was deleted. What it held is in library_trash_nodes. */
@@ -146,28 +147,41 @@ export const libraryDatabaseMigrations: Record<string, Migration> = {
 
 /**
  * Whatever is being handed over must stay as it was read. Many services write
- * to a page, so the database itself refuses it. These are looked for at every
- * start, and not made by a migration: a table that is made anew loses them.
+ * to a page, so the database itself refuses it. These are made at every start,
+ * and not by a migration: a table that is made anew loses them.
  */
 const guards = [
   { table: 'node_updates', event: 'insert', node: 'new.node_id' },
   { table: 'document_updates', event: 'insert', node: 'new.document_id' },
-  { table: 'nodes', event: 'insert', node: 'new.parent_id' },
+  // A new space is in nothing, except in a library that is moved as a whole.
+  {
+    table: 'nodes',
+    event: 'insert',
+    node: `coalesce(new.parent_id, (
+      select node_id from library_handoff_nodes
+        where node_id like '%${IdType.Workspace}' limit 1
+    ))`,
+  },
   { table: 'nodes', event: 'update of attributes', node: 'new.parent_id' },
   { table: 'library_trash_nodes', event: 'insert', node: 'new.id' },
 ];
 
-const guardHandoffs = async (db: AnyDatabase): Promise<void> => {
-  for (const [index, { table, event, node }] of guards.entries())
-    await sql`
-      create trigger if not exists ${sql.raw(`library_handoff_guard_${index}`)}
-        after ${sql.raw(event)} on ${sql.table(table)}
-        when ${sql.raw(node)} in (select node_id from library_handoff_nodes)
-        begin
-          select raise(abort, 'This page is being moved to a shared workspace.');
-        end
-    `.execute(db);
-};
+const guardHandoffs = (db: AnyDatabase): Promise<void> =>
+  db.transaction().execute(async (trx) => {
+    for (const [index, { table, event, node }] of guards.entries()) {
+      const name = sql.raw(`library_handoff_guard_${index}`);
+      // One of an earlier version may look at less.
+      await sql`drop trigger if exists ${name}`.execute(trx);
+      await sql`
+        create trigger ${name}
+          after ${sql.raw(event)} on ${sql.table(table)}
+          when ${sql.raw(node)} in (select node_id from library_handoff_nodes)
+          begin
+            select raise(abort, 'This is being moved to a server workspace.');
+          end
+      `.execute(trx);
+    }
+  });
 
 type AnyDatabase = Kysely<LibraryDatabaseSchema>;
 type Migrations = Record<string, Migration>;

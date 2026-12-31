@@ -6,10 +6,12 @@ import {
   LibraryError,
   LibraryErrorCode,
   LibraryManifest,
+  LibraryMoved,
 } from '@colanode/client/services';
 import { KnownServer, LibraryApp } from '@colanode/tauri/services/start';
 import { DeviceWorkspaces } from '@colanode/ui/components/libraries/device-workspace-mark';
 import { LibraryBackups } from '@colanode/ui/components/libraries/library-backups';
+import { MovedWorkspaces } from '@colanode/ui/components/libraries/moved-workspaces';
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -50,11 +52,13 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
   const [known, setKnown] = useState<string>();
   const [backups, setBackups] = useState<LibraryBackup[]>([]);
   const [servers, setServers] = useState<KnownServer[] | null>(null);
+  const [moved, setMoved] = useState<LibraryMoved[]>([]);
 
   useEffect(() => {
     app.libraries.list().then((found) => {
       setLibraries(found.sort((a, b) => a.name.localeCompare(b.name)));
     }, setFailure);
+    app.libraries.listMoved().then(setMoved, setFailure);
     if (app.failedId)
       app.libraries.listBackups(app.failedId).then(setBackups, () => {});
   }, [app]);
@@ -79,6 +83,14 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
       setFailure(error);
       setBusy(false);
     }
+  };
+
+  const openMoved = ({ origin, url }: LibraryMoved) => {
+    const server = servers?.find((server) => server.origin === origin);
+    const opening = server
+      ? app.openServer(server.id)
+      : window.colanode.openExternalUrl(url);
+    opening.catch(setFailure);
   };
 
   const restore = async (): Promise<string | null> => {
@@ -201,6 +213,24 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
           Restore from an exported file…
         </Button>
         {servers && <Servers servers={servers} open={app.openServer} />}
+        <MovedWorkspaces
+          moved={moved}
+          disabled={busy}
+          onOpen={openMoved}
+          onRestore={({ id }) =>
+            void enter(async () => {
+              await app.libraries.restoreMoved(id);
+              return id;
+            })
+          }
+          onDelete={({ id }) =>
+            void enter(async () => {
+              await app.libraries.deleteMoved(id);
+              setMoved(await app.libraries.listMoved());
+              return null;
+            })
+          }
+        />
       </div>
       <AlertDialog
         open={!!known}

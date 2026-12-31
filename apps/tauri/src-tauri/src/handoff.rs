@@ -99,6 +99,9 @@ pub struct Server {
     origin: String,
     /// Whether it takes pages. Not there until a person was signed in to it.
     receives: Option<String>,
+    /// Whether it takes a whole workspace as well.
+    #[serde(default)]
+    workspaces: bool,
 }
 
 #[derive(Deserialize)]
@@ -177,6 +180,7 @@ mod tests {
         assert_eq!(known.len(), 1);
         assert_eq!(known[0].origin, "https://a.example.com");
         assert_eq!(known[0].receives.as_deref(), Some("yes"));
+        assert!(!known[0].workspaces);
         fs::remove_dir_all(folder).unwrap();
     }
 }

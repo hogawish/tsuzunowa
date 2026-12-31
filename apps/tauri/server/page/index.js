@@ -29,12 +29,15 @@ const row = (server, moving) => {
   const name = document.createElement('span');
   name.textContent = server.origin.replace('https://', '');
   item.append(name);
-  if (moving && server.receives && server.receives !== 'yes') {
+  const isOlder =
+    server.receives === 'outdated' ||
+    (moving?.isWorkspace && server.receives === 'yes' && !server.workspaces);
+  if (moving && (isOlder || server.receives === 'on-demand')) {
     const reason = document.createElement('small');
-    reason.textContent =
-      server.receives === 'outdated'
-        ? 'Has to be updated before it can take pages'
-        : 'Cannot take pages, because it keeps none on this device';
+    const what = moving.isWorkspace ? 'a whole workspace' : 'pages';
+    reason.textContent = isOlder
+      ? `Has to be updated before it can take ${what}`
+      : `Cannot take ${what}, because it keeps no pages on this device`;
     item.append(reason);
     return item;
   }

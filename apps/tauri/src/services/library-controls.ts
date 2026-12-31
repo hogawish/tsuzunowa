@@ -66,11 +66,14 @@ export const createLibraryControls = (
       const { missing } = await libraries.export(id(), target);
       return { missing: missing.length };
     },
-    findReceiver: async () => {
+    findReceiver: async (isWhole) => {
       if (!(await invoke<boolean>('server_app_exists'))) return null;
       const servers = await invoke<KnownServer[]>('servers_list');
+      const seen = servers.map(({ receives, workspaces }) =>
+        isWhole && receives === 'yes' && !workspaces ? 'outdated' : receives
+      );
       const has = (receives: KnownServer['receives']) =>
-        servers.some((server) => server.receives === receives);
+        seen.includes(receives);
       if (has('yes')) return 'ready';
       if (servers.length === 0 || has(null)) return 'unopened';
       return has('outdated') ? 'outdated' : 'on-demand';
@@ -86,7 +89,22 @@ export const createLibraryControls = (
       if (await libraries.cancelHandoff(handoff))
         await invoke('server_app_open', { id: handoff }).catch(() => {});
     },
-    checkHandoffs: () => libraries.checkHandoffs(id()),
+    checkHandoffs: async () => {
+      const found = await libraries.checkHandoffs(id());
+      if (found.workspaceEnd?.outcome !== 'received') return found;
+      // It is closed, and in the trash of the first screen. This page goes, so
+      // nothing in it is to go on from here.
+      await reload(null);
+      return new Promise<never>(() => {});
+    },
+    measure: () => libraries.measure(id()),
+    askWorkspaceHandoff: () => libraries.askHandoff(id()),
+    beginWorkspaceHandoff: (handoff) =>
+      libraries.beginWorkspaceHandoff(id(), handoff),
+    offerWorkspaceHandoff: (handoff, file) =>
+      libraries.offerWorkspaceHandoff(id(), handoff, file),
+    abandonWorkspaceHandoff: (handoff) =>
+      libraries.abandonWorkspaceHandoff(id(), handoff),
     openServerApp: (handoff) => invoke('server_app_open', { id: handoff }),
     listBackups: () => libraries.listBackups(id()),
     restoreBackup: async (name) => {

@@ -15,18 +15,32 @@ import {
 } from '@colanode/client/services/libraries/library-database';
 import {
   type LibraryHandoff,
-  type LibraryHandoffs,
   LibraryHandoffService,
+  type LibraryPageHandoffs,
 } from '@colanode/client/services/libraries/library-handoff';
+import { HandoffFiles } from '@colanode/client/services/libraries/library-handoff-files';
+import {
+  type LibrarySpace,
+  readLibrarySpaces,
+} from '@colanode/client/services/libraries/library-read-export';
 import { LibraryStorage } from '@colanode/client/services/libraries/library-storage';
+import { TRASH_KEPT_FOR } from '@colanode/client/services/libraries/library-trash';
 import {
   LibraryCopies,
   libraryCopiesSchema,
   LIBRARY_FORMAT,
   LibraryError,
   LibraryManifest,
+  type LibraryMoved,
+  libraryMovedSchema,
 } from '@colanode/client/services/libraries/library-types';
 import { LibraryWorkspace } from '@colanode/client/services/libraries/library-workspace';
+import {
+  type LibrarySize,
+  type LibraryWorkspaceEnd,
+  type LibraryWorkspaceHandoff,
+  LibraryWorkspaceHandoffs,
+} from '@colanode/client/services/libraries/library-workspace-handoff';
 import { createDebugger, generateId, IdType, UserStatus } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:library');
@@ -43,14 +57,25 @@ const COPY_AFTER = ms('1 day');
 const COPY_FAILURE_SHOWN_AFTER = ms('3 days');
 // The name is fixed, so what a closed app leaves behind is written over.
 const COPY_SNAPSHOT = 'copy.db';
+const MOVED = 'moved.json';
+/** At the end of the name of a folder that is being removed for good. */
+const REMOVED = '.removed';
 
 export type LibraryBackup = { name: string; createdAt: string };
+
+export type LibraryHandoffs = LibraryPageHandoffs & {
+  /** The library itself, when it is to be moved as a whole. */
+  workspace: LibraryWorkspaceHandoff | null;
+  /** How that ended. One that was received is closed, and in the trash. */
+  workspaceEnd: LibraryWorkspaceEnd | null;
+};
 
 /** Opens, creates and looks after the libraries of this device. */
 export class LibraryService {
   private readonly app: AppService;
   private readonly storage: LibraryStorage;
   private readonly handoffs: LibraryHandoffService;
+  private readonly whole: LibraryWorkspaceHandoffs;
   private readonly opened = new Map<string, LibraryWorkspace>();
   // Two callers opening one library would otherwise fight over its lock.
   private queue: Promise<unknown> = Promise.resolve();
@@ -59,11 +84,106 @@ export class LibraryService {
   constructor(app: AppService, storage: LibraryStorage) {
     this.app = app;
     this.storage = storage;
-    this.handoffs = new LibraryHandoffService(app, storage);
+    const files = new HandoffFiles(app, storage);
+    this.handoffs = new LibraryHandoffService(files);
+    this.whole = new LibraryWorkspaceHandoffs(files);
   }
 
-  public list(): Promise<LibraryManifest[]> {
-    return this.storage.listManifests();
+  /** Those that can be opened, without what is in the trash. */
+  public async list(): Promise<LibraryManifest[]> {
+    const manifests = await this.storage.listManifests();
+    const moved = await Promise.all(
+      manifests.map(({ id }) => this.isMoved(id))
+    );
+    return manifests.filter((_, index) => !moved[index]);
+  }
+
+  /** Whether it is in the trash, because it is on a server now. */
+  public isMoved(id: string): Promise<boolean> {
+    return this.app.fs.exists(this.movedPath(id));
+  }
+
+  /** The trash, the latest first. What is over its time is removed. */
+  public listMoved(now = Date.now()): Promise<LibraryMoved[]> {
+    return this.inTurn(async () => {
+      const found: LibraryMoved[] = [];
+      for (const { id, name } of await this.storage.listManifests()) {
+        const moved = await this.readMoved(id);
+        if (!moved) continue;
+        const expires = new Date(moved.movedAt).getTime() + TRASH_KEPT_FOR;
+        if (expires <= now) {
+          await this.remove(id).catch((error) =>
+            debug(`Could not remove library ${id}: ${error}`)
+          );
+          continue;
+        }
+        found.push({
+          id,
+          name,
+          movedAt: moved.movedAt,
+          expiresAt: new Date(expires).toISOString(),
+          origin: moved.origin,
+          url: `${moved.origin}/${moved.workspaceId}`,
+        });
+      }
+      await this.whole.tidyMoved((source) =>
+        found.some(({ id }) => id === source)
+      );
+      return found.sort((a, b) => (a.movedAt < b.movedAt ? 1 : -1));
+    });
+  }
+
+  /**
+   * Takes a library out of the trash. It is apart from the one on the server
+   * from then on.
+   */
+  public restoreMoved(id: string): Promise<void> {
+    return this.inTurn(async () => {
+      const manifest = await this.readManifest(id);
+      if (!(await this.isMoved(id))) return;
+      const library = await this.start(manifest);
+      try {
+        // The app may have stopped before it let go of it.
+        await this.whole.release(library);
+      } finally {
+        await this.stop(library);
+      }
+      await this.app.fs.delete(this.movedPath(id));
+    });
+  }
+
+  /** Removes a library in the trash for good, and never another one. */
+  public deleteMoved(id: string): Promise<void> {
+    return this.inTurn(async () => {
+      if (await this.isMoved(id)) await this.remove(id);
+    });
+  }
+
+  private movedPath(id: string): string {
+    return this.storage.join(this.storage.paths(id).directory, MOVED);
+  }
+
+  private async readMoved(id: string) {
+    if (!(await this.isMoved(id))) return null;
+    try {
+      const bytes = await this.app.fs.readFile(this.movedPath(id));
+      return libraryMovedSchema.parse(
+        JSON.parse(new TextDecoder().decode(bytes))
+      );
+    } catch (error) {
+      debug(`Could not read where library ${id} is: ${error}`);
+      return null;
+    }
+  }
+
+  private async remove(id: string): Promise<void> {
+    const { directory } = this.storage.paths(id);
+    // Cut off half way, a folder under its own name could be taken for a
+    // library that is damaged.
+    await this.storage.rename(directory, directory + REMOVED);
+    await this.app.fs.delete(directory + REMOVED);
+    // The copies in a folder that a person chose are theirs, and stay.
+    await this.app.metadata.delete('library', `copies.${id}`);
   }
 
   public getOpen(id: string): LibraryWorkspace | null {
@@ -128,6 +248,8 @@ export class LibraryService {
       const current = this.opened.get(id);
       if (current) return current;
       const manifest = await this.readManifest(id);
+      if (await this.isMoved(id))
+        throw new LibraryError('not_found', 'This workspace is in the trash.');
       if (!(await this.app.fs.exists(this.storage.paths(id).database))) {
         // Opening it would make a new, empty database under the old name.
         throw new LibraryError(
@@ -342,7 +464,72 @@ export class LibraryService {
   }
 
   public checkHandoffs(id: string): Promise<LibraryHandoffs> {
-    return this.withOpen(id, (library) => this.handoffs.check(library));
+    return this.withOpen(id, async (library) => {
+      const { handoff, end } = await this.whole.check(library);
+      if (end?.outcome === 'received') await this.moveToTrash(library, end);
+      const pages =
+        end?.outcome === 'received'
+          ? { waiting: [], ended: [] }
+          : await this.handoffs.check(library);
+      return { ...pages, workspace: handoff, workspaceEnd: end };
+    });
+  }
+
+  private async moveToTrash(
+    library: LibraryWorkspace,
+    { origin, workspaceId }: LibraryWorkspaceEnd
+  ): Promise<void> {
+    // First, because from here on nobody opens it by mistake.
+    await this.storage.replaceFile(
+      this.movedPath(library.workspaceId),
+      new TextEncoder().encode(
+        JSON.stringify({
+          format: LIBRARY_FORMAT,
+          id: library.workspaceId,
+          movedAt: new Date().toISOString(),
+          origin,
+          workspaceId,
+        })
+      )
+    );
+    await this.stop(library);
+  }
+
+  /** How much there is to move when all of a library goes to a server. */
+  public measure(id: string): Promise<LibrarySize> {
+    return this.withOpen(id, (library) => this.whole.measure(library));
+  }
+
+  /** Starts to move all of it. The answer is what the other app is told. */
+  public askHandoff(id: string): Promise<string> {
+    return this.withOpen(id, (library) => this.whole.ask(library));
+  }
+
+  /** Makes all of it read-only, and says which spaces there are. */
+  public beginWorkspaceHandoff(
+    id: string,
+    handoffId: string
+  ): Promise<LibrarySpace[]> {
+    return this.withOpen(id, async (library) => {
+      await this.whole.begin(library, handoffId);
+      return readLibrarySpaces(library);
+    });
+  }
+
+  public offerWorkspaceHandoff(
+    id: string,
+    handoffId: string,
+    file: { blob: Blob; nodeIds: readonly string[] }
+  ): Promise<void> {
+    return this.withOpen(id, (library) =>
+      this.whole.offer(library, handoffId, file)
+    );
+  }
+
+  public abandonWorkspaceHandoff(id: string, handoffId: string): Promise<void> {
+    return this.withOpen(id, (library) =>
+      this.whole.abandon(library, handoffId)
+    );
   }
 
   public async getCopies(id: string): Promise<LibraryCopies> {

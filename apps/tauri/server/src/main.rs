@@ -28,17 +28,25 @@ pub struct App {
     pub moves: Moves,
     /// What the list has to say the next time it is shown.
     problem: Mutex<Option<String>>,
+    /// The workspace that a person is picking a server for in the list.
+    picking: Mutex<Option<String>>,
 }
 
-/// Gives back pages that a server cannot take, and says why.
+/// Gives back what a server cannot take, and says why.
 fn refuse(app: &AppHandle, ids: &[String], origin: &str, reason: Receives) {
     let state = app.state::<App>();
-    let refused = ids
+    let (workspaces, pages): (Vec<_>, Vec<_>) = ids
         .iter()
         .filter(|id| state.moves.refuse(id, reason).unwrap_or(false))
         .filter_map(|id| state.moves.read(id).ok())
-        .map(|found| format!("“{}”", found.name))
-        .collect::<Vec<_>>();
+        .partition(|found| found.is_workspace());
+    let refused = [
+        (workspaces, "Nothing was changed"),
+        (pages, "The page can be changed there again"),
+    ]
+    .into_iter()
+    .filter(|(moves, _)| !moves.is_empty())
+    .collect::<Vec<_>>();
     if refused.is_empty() {
         return;
     }
@@ -47,10 +55,22 @@ fn refuse(app: &AppHandle, ids: &[String], origin: &str, reason: Receives) {
         _ => "it has to be updated first",
     };
     let host = origin.trim_start_matches("https://");
-    let problem = format!(
-        "{} was not moved. {host} cannot take pages from a device workspace yet: {why}. The page can be changed there again.",
-        refused.join(", ")
-    );
+    let problem = refused
+        .into_iter()
+        .map(|(moves, rest)| {
+            let what = if moves[0].is_workspace() {
+                "a whole device workspace"
+            } else {
+                "pages from a device workspace"
+            };
+            let names: Vec<_> = moves.iter().map(|m| format!("“{}”", m.name)).collect();
+            format!(
+                "{} was not moved. {host} cannot take {what} yet: {why}. {rest}.",
+                names.join(", ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     if let Ok(mut place) = state.problem.lock() {
         *place = Some(problem);
     }
@@ -58,13 +78,24 @@ fn refuse(app: &AppHandle, ids: &[String], origin: &str, reason: Receives) {
 }
 
 /// Keeps what was seen of a server. Not for the main thread, like `show_list`.
-pub fn note(app: &AppHandle, server: &Server, receives: Option<Receives>) {
+pub fn note(app: &AppHandle, server: &Server, receives: Option<Receives>, workspaces: bool) {
     let state = app.state::<App>();
-    if let Err(error) = state.servers.set_receives(&server.id, receives) {
+    let noted = state.servers.set_receives(&server.id, receives, workspaces);
+    if let Err(error) = noted {
         eprintln!("The list of servers could not be written: {error}");
     }
-    if let Some(reason) = receives.filter(|receives| *receives != Receives::Yes) {
+    let server = Server {
+        receives,
+        workspaces,
+        ..server.clone()
+    };
+    for (is_workspace, reason) in [
+        (false, server.refuses()),
+        (true, server.refuses_workspace()),
+    ] {
+        let Some(reason) = reason else { continue };
         let waiting = state.moves.for_server(&server.origin).into_iter();
+        let waiting = waiting.filter(|found| found.is_workspace() == is_workspace);
         let ids: Vec<String> = waiting.map(|found| found.id).collect();
         refuse(app, &ids, &server.origin, reason);
     }
@@ -101,11 +132,11 @@ fn act(app: &AppHandle, request: &str) -> Result<(), String> {
     match request.split_once(' ') {
         Some(("--server", id)) => window::show(app, &state.servers.find(id)?),
         Some(("--move", id)) => {
-            if state.moves.read(id).is_err() {
+            let Ok(found) = state.moves.read(id) else {
                 return show_list(app);
-            }
+            };
             if state.moves.end(id)?.is_some() {
-                // The page of the server takes back what it wrote.
+                // The page of the server takes back what it wrote, or opens it.
                 return match state.moves.left_at(id)? {
                     Some(origin) => {
                         let server = state.servers.add(&origin)?;
@@ -117,23 +148,45 @@ fn act(app: &AppHandle, request: &str) -> Result<(), String> {
                 };
             }
             let mut servers = state.servers.all()?;
-            if state.moves.target(id)?.is_none()
+            let refuses = |server: &Server| {
+                if found.is_workspace() {
+                    server.refuses_workspace()
+                } else {
+                    server.refuses()
+                }
+            };
+            // As long as nothing was begun, a person picks the server anew.
+            let target = if state.moves.is_open_to_all(&found) {
+                None
+            } else {
+                state.moves.target(id)?
+            };
+            if target.is_none()
                 && let Some((first, reason)) = servers
                     .first()
-                    .and_then(|first| Some((first.origin.clone(), first.refuses()?)))
-                && servers.iter().all(|server| server.refuses().is_some())
+                    .and_then(|first| Some((first.origin.clone(), refuses(first)?)))
+                && servers.iter().all(|server| refuses(server).is_some())
             {
                 refuse(app, &[id.to_string()], &first, reason);
                 return Ok(());
             }
-            servers.retain(|server| server.refuses().is_none());
-            match (state.moves.target(id)?, servers.as_slice()) {
+            servers.retain(|server| refuses(server).is_none());
+            match (target, servers.as_slice()) {
                 (Some(origin), _) => send(app, id, &state.servers.add(&origin)?),
                 (None, [only]) => send(app, id, only),
-                _ => show_list(app),
+                _ => {
+                    if found.is_workspace() {
+                        *state.picking.lock().map_err(text)? = Some(found.id);
+                    }
+                    show_list(app)
+                }
             }
         }
-        _ => show_list(app),
+        _ => {
+            // A person came for something else.
+            state.picking.lock().map_err(text)?.take();
+            show_list(app)
+        }
     }
 }
 
@@ -156,8 +209,13 @@ fn only_list(window: &WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 fn state(window: WebviewWindow, app: State<App>) -> Result<Value, String> {
     only_list(&window)?;
-    let waiting = app.moves.without_target().into_iter();
-    let waiting = waiting.map(|found| json!({ "id": found.id, "name": found.name }));
+    let picking = app.picking.lock().ok().and_then(|place| place.clone());
+    let picking = picking.filter(|id| app.moves.end(id) == Ok(None));
+    let picking = picking.and_then(|id| app.moves.read(&id).ok());
+    let waiting = picking.into_iter().chain(app.moves.without_target());
+    let waiting = waiting.map(
+        |found| json!({ "id": found.id, "name": found.name, "isWorkspace": found.is_workspace() }),
+    );
     let problem = app.problem.lock().ok().and_then(|mut place| place.take());
     Ok(json!({
         "problem": problem,
@@ -184,8 +242,12 @@ fn server_remove(window: WebviewWindow, app: AppHandle, id: String) -> Result<()
     only_list(&window)?;
     let state = app.state::<App>();
     let server = state.servers.find(&id)?;
-    if !state.moves.for_server(&server.origin).is_empty() {
-        return Err("A page is still being moved to this server.".into());
+    let waiting = state.moves.for_server(&server.origin);
+    if waiting
+        .iter()
+        .any(|found| !state.moves.is_open_to_all(found))
+    {
+        return Err("Something is still being moved to this server.".into());
     }
     state.servers.remove(&id)?;
     for window in window::all(&app, &server) {
@@ -202,7 +264,9 @@ fn move_send(
     server: String,
 ) -> Result<(), String> {
     only_list(&window)?;
-    send(&app, &id, &app.state::<App>().servers.find(&server)?)?;
+    let state = app.state::<App>();
+    send(&app, &id, &state.servers.find(&server)?)?;
+    state.picking.lock().map_err(text)?.take();
     window.close().map_err(text)
 }
 
@@ -264,6 +328,7 @@ fn main() {
             servers,
             moves,
             problem: Mutex::new(None),
+            picking: Mutex::new(None),
         })
         .setup(move |app| {
             act_or_list(app.handle(), &request);

@@ -575,7 +575,7 @@ describe('a file that cannot be trusted', () => {
     manifest.nodes.find((node: { name: string }) => node.name === name);
 
   it.each<[string, RegExp, Parameters<typeof altered>[0]]>([
-    ['a newer format', /newer Tsuzunowa \(format 2\)/, (m) => (m.version = 2)],
+    ['a newer format', /newer Tsuzunowa \(format 3\)/, (m) => (m.version = 3)],
     ['no format number', /cannot read format/, (m) => delete m.version],
     [
       'another kind of ZIP',

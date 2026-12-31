@@ -25,6 +25,7 @@ import {
   summarizeNotes,
 } from '@colanode/ui/lib/transfer/messages';
 import { serverWorkspace } from '@colanode/ui/lib/workspace-names';
+import type { LibraryReceiver } from '@colanode/ui/window';
 
 /** Shows what would be moved to a shared workspace, and hands it over. */
 export const LibraryHandoffDialog = (props: {
@@ -42,16 +43,29 @@ export const LibraryHandoffDialog = (props: {
   if (receiver === 'ready') return <HandOver {...props} />;
   if (receiver === undefined && !error) return null;
   return (
-    <Dialog open onOpenChange={(open) => !open && props.onClose()}>
+    <ReceiverMissing receiver={receiver ?? null} onClose={props.onClose} />
+  );
+};
+
+/** Says why nothing can be moved yet, and what would help. */
+export const ReceiverMissing = ({
+  receiver,
+  onClose,
+}: {
+  receiver: Exclude<LibraryReceiver, 'ready'> | null;
+  onClose: () => void;
+}) => {
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Move to a {serverWorkspace.inText}</DialogTitle>
           <DialogDescription>
-            {explainReceiver(receiver ?? null)} Nothing was changed here.
+            {explainReceiver(receiver)} Nothing was changed here.
           </DialogDescription>
         </DialogHeader>
         <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={props.onClose}>
+          <Button variant="outline" onClick={onClose}>
             Close
           </Button>
           {receiver && (

@@ -41,6 +41,8 @@ export type KnownServer = {
   id: string;
   origin: string;
   receives: 'yes' | 'outdated' | 'on-demand' | null;
+  /** Whether it takes a whole workspace as well. */
+  workspaces: boolean;
 };
 
 export type LibraryApp = {
@@ -133,7 +135,9 @@ export const startApp = async (): Promise<LibraryApp> => {
 
   const isAsked = await invoke<boolean>('shows_start');
   const last = isAsked ? null : await app.metadata.get(...LAST);
-  const lastId = last ? (JSON.parse(last.value) as string) : null;
+  let lastId = last ? (JSON.parse(last.value) as string) : null;
+  // It was moved to a server just before the app stopped.
+  if (lastId && (await libraries.isMoved(lastId))) lastId = null;
   let failure = readFailure();
   if (lastId && !failure) {
     try {

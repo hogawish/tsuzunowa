@@ -6,6 +6,8 @@ import type {
   LibraryCopies,
   LibraryHandoff,
   LibraryHandoffs,
+  LibrarySize,
+  LibrarySpace,
   LibraryTrashItem,
   RestoreTrashResult,
 } from '@colanode/client/services';
@@ -46,10 +48,10 @@ export interface LibraryControls {
   /** Asks where to, and turns them on. Null when nothing was chosen. */
   chooseCopyFolder: () => Promise<LibraryCopies | null>;
   /**
-   * Whether pages can be moved to a server. Null without the app for that, and
-   * otherwise why not, as far as that app has seen.
+   * Whether pages, or the whole library, can be moved to a server. Null without
+   * the app for that, and otherwise why not, as far as that app has seen.
    */
-  findReceiver: () => Promise<LibraryReceiver | null>;
+  findReceiver: (isWhole?: boolean) => Promise<LibraryReceiver | null>;
   /** The list of servers in that app. */
   openServers: () => Promise<void>;
   /** Makes a page read-only, to be offered or abandoned next. */
@@ -61,7 +63,19 @@ export interface LibraryControls {
   abandonHandoff: (id: string) => Promise<void>;
   /** Has no effect on one that has arrived. The next check tells. */
   cancelHandoff: (id: string) => Promise<void>;
+  /** When all of the library has arrived, the page is loaded anew. */
   checkHandoffs: () => Promise<LibraryHandoffs>;
+  /** How much there is in the library now. */
+  measure: () => Promise<LibrarySize>;
+  /** Says that all of it is to be moved. Nothing changes here by that. */
+  askWorkspaceHandoff: () => Promise<string>;
+  /** Makes all of it read-only, to be offered or abandoned next. */
+  beginWorkspaceHandoff: (id: string) => Promise<LibrarySpace[]>;
+  offerWorkspaceHandoff: (
+    id: string,
+    file: { blob: Blob; nodeIds: readonly string[] }
+  ) => Promise<void>;
+  abandonWorkspaceHandoff: (id: string) => Promise<void>;
   openServerApp: (handoffId: string) => Promise<void>;
   listBackups: () => Promise<LibraryBackup[]>;
   /** The page is loaded anew afterwards. */

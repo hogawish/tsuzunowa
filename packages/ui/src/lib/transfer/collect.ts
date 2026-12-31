@@ -23,6 +23,7 @@ import {
   TRANSFER_FORMAT,
   TRANSFER_MANIFEST,
   TRANSFER_VERSION,
+  TRANSFER_WORKSPACE_VERSION,
   transferLimits,
   type TransferBlock,
   type TransferManifest,
@@ -30,6 +31,7 @@ import {
   type TransferNote,
   type TransferOutside,
   type TransferPerson,
+  type TransferSpace,
   type TransferView,
 } from './format';
 import {
@@ -148,11 +150,14 @@ const readWithRows = async (
   };
 };
 
-const readTree = async (rootId: string, options: CollectOptions) => {
+/** The pages to begin with, and the space each of them is in, if any. */
+type Roots = ReadonlyMap<string, string | null>;
+
+const readTree = async (roots: Roots, options: CollectOptions) => {
   const limits = { ...transferLimits, ...options.limits };
   const items = new Map<string, PageExportSnapshot>();
-  const parents = new Map<string, string | null>([[rootId, null]]);
-  let level = [rootId];
+  const parents = new Map(roots);
+  let level = [...roots.keys()];
   for (let depth = 1; level.length > 0; depth++) {
     if (depth > limits.depth)
       throw new Error(
@@ -165,7 +170,7 @@ const readTree = async (rootId: string, options: CollectOptions) => {
         level
           .slice(start, start + PARALLEL_READS)
           .map((id) =>
-            id === rootId && options.rows
+            roots.has(id) && options.rows
               ? readWithRows(id, options.rows, options)
               : readWhole(id, options)
           )
@@ -188,7 +193,7 @@ const readTree = async (rootId: string, options: CollectOptions) => {
   }
 
   const order: string[] = [];
-  const pending = [rootId];
+  const pending = [...roots.keys()].reverse();
   while (pending.length > 0) {
     const id = pending.pop()!;
     order.push(id);
@@ -211,10 +216,46 @@ export const collectTransfer = async (
   rootId: string,
   options: CollectOptions
 ): Promise<TransferDraft> => {
-  const limits = { ...transferLimits, ...options.limits };
-  const tree = await readTree(rootId, options);
+  const tree = await readTree(new Map([[rootId, null]]), options);
   if (tree[0]!.item.kind === 'record')
     throw new Error('Export the database this row belongs to.');
+  return collectTree(tree, options);
+};
+
+/** A space, with the pages right below it. */
+export type SpaceSource = Omit<TransferSpace, 'parentId'> & {
+  pages: PageExportChild[];
+};
+
+/** Reads whole spaces, to make a workspace of their own from them. */
+export const collectWorkspace = async (
+  sources: readonly SpaceSource[],
+  options: Omit<CollectOptions, 'rows'>
+): Promise<TransferDraft> => {
+  const limits = { ...transferLimits, ...options.limits };
+  const roots = new Map<string, string>();
+  const spaces = sources.map(({ pages, ...space }): TransferSpace => {
+    const indexes = new Map(space.children.map(({ id, index }) => [id, index]));
+    const placed = pages.map((page) => ({
+      ...page,
+      index: indexes.get(page.id),
+    }));
+    for (const { id } of sortChildren(placed)) roots.set(id, space.id);
+    return { ...space, parentId: null };
+  });
+  const tree = await readTree(roots, {
+    ...options,
+    limits: { ...limits, nodes: limits.nodes - spaces.length },
+  });
+  return collectTree(tree, options, spaces);
+};
+
+const collectTree = async (
+  tree: Awaited<ReturnType<typeof readTree>>,
+  options: CollectOptions,
+  spaces?: TransferSpace[]
+): Promise<TransferDraft> => {
+  const limits = { ...transferLimits, ...options.limits };
 
   const nodes: TransferNode[] = [];
   const files: TransferManifest['files'] = [];
@@ -224,12 +265,17 @@ export const collectTransfer = async (
   const viewRefs = new Set<string>();
   const personRefs = new Set<string>();
   const databases = new Map<string, Record<string, FieldAttributes>>();
-  const included = new Set(tree.map(({ item }) => item.id));
+  const included = new Set([
+    ...(spaces ?? []).map(({ id }) => id),
+    ...tree.map(({ item }) => item.id),
+  ]);
   const unavailable = new Set<string>();
 
   const addIcon = (avatar: string | null | undefined) => {
     if (avatar && getIdType(avatar) === IdType.Avatar) icons.add(avatar);
   };
+
+  spaces?.forEach(({ avatar }) => addIcon(avatar));
 
   const readBody = (item: PageExportSnapshot) => {
     if (!item.content) return undefined;
@@ -412,9 +458,10 @@ export const collectTransfer = async (
     fileBytes,
     manifest: {
       format: TRANSFER_FORMAT,
-      version: TRANSFER_VERSION,
+      version: spaces ? TRANSFER_WORKSPACE_VERSION : TRANSFER_VERSION,
       exportedAt: new Date().toISOString(),
       source: options.source,
+      ...(spaces && { spaces }),
       nodes,
       files,
       // The type is known once the image is read.
@@ -538,8 +585,9 @@ export const writeTransfer = async (
       add(icon.path, bytes);
       icons.push({ ...icon, mimeType, size: bytes.length });
     } else {
-      for (const node of manifest.nodes) {
-        const users = [node, ...(node.kind === 'database' ? node.views : [])];
+      for (const node of [...(manifest.spaces ?? []), ...manifest.nodes]) {
+        const views = 'views' in node ? node.views : [];
+        const users = [node, ...views];
         for (const user of users.filter(({ avatar }) => avatar === icon.id)) {
           delete user.avatar;
           manifest.notes.push({ code: 'icon-unavailable', nodeId: node.id });

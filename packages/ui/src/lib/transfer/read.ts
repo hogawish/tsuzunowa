@@ -6,6 +6,7 @@ import {
   TRANSFER_FORMAT,
   TRANSFER_MANIFEST,
   TRANSFER_VERSION,
+  TRANSFER_WORKSPACE_VERSION,
   transferLimits,
   transferManifestSchema,
   type TransferBlock,
@@ -72,11 +73,18 @@ const assertBody = (nodeId: string, name: string, body: TransferBlock[]) => {
 };
 
 const assertStructure = (manifest: TransferManifest) => {
-  const kinds = new Map<string, TransferNode['kind']>();
+  const kinds = new Map<string, TransferNode['kind'] | 'space'>();
   const depths = new Map<string, number>();
+  for (const { id } of manifest.spaces ?? []) {
+    if (kinds.has(id)) throw damaged('two spaces have the same id.');
+    kinds.set(id, 'space');
+    depths.set(id, 0);
+  }
+  if (!manifest.spaces && manifest.nodes.length === 0)
+    throw damaged('it holds no page.');
   for (const [position, node] of manifest.nodes.entries()) {
     if (kinds.has(node.id)) throw damaged('two pages have the same id.');
-    if (position === 0) {
+    if (position === 0 && !manifest.spaces) {
       if (node.parentId !== null || node.kind === 'record')
         throw damaged('it does not start with a page or database.');
       depths.set(node.id, 1);
@@ -119,12 +127,15 @@ const assertStructure = (manifest: TransferManifest) => {
   );
   for (const file of manifest.files) {
     const kind = kinds.get(file.parentId);
-    if (!kind || kind === 'database')
+    if (!kind || kind === 'database' || kind === 'space')
       throw damaged('an attachment does not belong to a page.');
   }
 };
 
-const readManifest = (bytes: Uint8Array): TransferManifest => {
+const readManifest = (
+  bytes: Uint8Array,
+  isWorkspace: boolean
+): TransferManifest => {
   let raw: unknown;
   try {
     raw = JSON.parse(strFromU8(bytes));
@@ -134,9 +145,17 @@ const readManifest = (bytes: Uint8Array): TransferManifest => {
   const header = raw as { format?: unknown; version?: unknown } | null;
   if (header?.format !== TRANSFER_FORMAT)
     throw new Error('This is not a Tsuzunowa file.');
-  if (header.version !== TRANSFER_VERSION)
+  if (!isWorkspace && header.version === TRANSFER_WORKSPACE_VERSION)
     throw new Error(
-      typeof header.version === 'number' && header.version > TRANSFER_VERSION
+      'This file holds a whole workspace. It cannot be imported into one.'
+    );
+  if (
+    header.version !==
+    (isWorkspace ? TRANSFER_WORKSPACE_VERSION : TRANSFER_VERSION)
+  )
+    throw new Error(
+      typeof header.version === 'number' &&
+        header.version > TRANSFER_WORKSPACE_VERSION
         ? `This file was written by a newer Tsuzunowa (format ${header.version}). This one reads format ${TRANSFER_VERSION}. Update this Tsuzunowa, or export again from one of the same age.`
         : `This Tsuzunowa cannot read format ${String(header.version).slice(0, 20)}. It reads format ${TRANSFER_VERSION}.`
     );
@@ -149,7 +168,8 @@ const readManifest = (bytes: Uint8Array): TransferManifest => {
     );
   }
   const { data } = parsed;
-  if (data.nodes.length > transferLimits.nodes)
+  if (isWorkspace !== !!data.spaces) throw damaged('its spaces are missing.');
+  if (data.nodes.length + (data.spaces?.length ?? 0) > transferLimits.nodes)
     throw new Error(
       `This file holds more than ${transferLimits.nodes.toLocaleString('en')} pages and rows.`
     );
@@ -157,8 +177,14 @@ const readManifest = (bytes: Uint8Array): TransferManifest => {
   return data;
 };
 
-/** Reads and checks a file. Nothing in it is trusted before this returns. */
-export const readTransfer = (bytes: Uint8Array): TransferArchive => {
+/**
+ * Reads and checks a file. Nothing in it is trusted before this returns. One
+ * with a whole workspace has to be asked for, as it makes spaces of its own.
+ */
+export const readTransfer = (
+  bytes: Uint8Array,
+  { isWorkspace = false } = {}
+): TransferArchive => {
   const sizes = new Map<string, number>();
   let total = 0;
   const unzip = (wanted: string | null) => {
@@ -196,7 +222,7 @@ export const readTransfer = (bytes: Uint8Array): TransferArchive => {
 
   const content = unzip(null)[TRANSFER_MANIFEST];
   if (!content) throw new Error('This is not a Tsuzunowa file.');
-  const manifest = readManifest(content);
+  const manifest = readManifest(content, isWorkspace);
 
   const paths = new Set<string>();
   for (const { path, size } of [...manifest.files, ...manifest.icons]) {

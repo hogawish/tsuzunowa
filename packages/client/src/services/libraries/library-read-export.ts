@@ -147,6 +147,70 @@ export const readLibraryExport = async (
   };
 };
 
+/** A space of a library, with what an export says about it. */
+export type LibrarySpace = {
+  id: string;
+  originId?: string;
+  name: string;
+  avatar?: string;
+  description?: string;
+  tags?: string[];
+  createdAt: string;
+  updatedAt: string | null;
+  children: { id: string; index?: string; archived?: boolean }[];
+  pageReferences?: string[];
+  pages: PageExportChild[];
+};
+
+export const readLibrarySpaces = async ({
+  database,
+}: WorkspaceService): Promise<LibrarySpace[]> => {
+  const rows = await database
+    .selectFrom('nodes')
+    .selectAll()
+    .where('type', '=', 'space')
+    .orderBy('id', 'asc')
+    .execute();
+  const spaces: LibrarySpace[] = [];
+  for (const space of rows.map(mapNode)) {
+    if (space.type !== 'space') continue;
+    const below = await database
+      .selectFrom('nodes')
+      .selectAll()
+      .where('parent_id', '=', space.id)
+      .orderBy('id', 'asc')
+      .execute();
+    const originId = space.metadata?.[TRANSFER_ORIGIN_KEY];
+    const references = Object.keys(space.pageReferences ?? {});
+    spaces.push({
+      id: space.id,
+      ...(originId && { originId }),
+      name: space.name,
+      ...(space.avatar && { avatar: space.avatar }),
+      ...(space.description && { description: space.description }),
+      ...(space.tags && { tags: space.tags }),
+      createdAt: space.createdAt,
+      updatedAt: space.updatedAt ?? null,
+      children: Object.values(space.children ?? {}).map(
+        ({ id, index, archived }) => ({
+          id,
+          ...(index && { index }),
+          ...(archived && { archived }),
+        })
+      ),
+      ...(references.length > 0 && { pageReferences: references }),
+      pages: below
+        .map(mapNode)
+        .flatMap((page) =>
+          isExported(page) && page.type !== 'record'
+            ? [{ id: page.id, name: page.name ?? 'Untitled', kind: page.type }]
+            : []
+        ),
+    });
+  }
+  return spaces;
+};
+
 const readRoot = async (
   database: WorkspaceService['database'],
   { rootId }: LocalNode

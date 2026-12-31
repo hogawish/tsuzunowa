@@ -3,6 +3,7 @@ import { Laptop } from 'lucide-react';
 import { useState } from 'react';
 
 import { formatDate } from '@colanode/core';
+import { LibraryWorkspaceMove } from '@colanode/ui/components/libraries/library-workspace-move';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Link } from '@colanode/ui/components/ui/link';
 import {
@@ -50,10 +51,8 @@ export const DeviceWorkspaceMark = () => {
       </PopoverTrigger>
       <PopoverContent align="start" className="w-80 space-y-2 text-sm">
         <p>Only you can open this workspace, and only on this device.</p>
-        <p>
-          To work on a page with others, move it to a server with{' '}
-          <b>Move to…</b> in its menu.
-        </p>
+        <p>To work with others, move it to a server.</p>
+        <LibraryWorkspaceMove onLeave={() => setOpen(false)} />
         <Copies onLeave={() => setOpen(false)} />
       </PopoverContent>
     </Popover>

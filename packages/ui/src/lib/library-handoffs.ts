@@ -1,25 +1,46 @@
 import { useSyncExternalStore } from 'react';
 
-import type { LibraryHandoff } from '@colanode/client/services';
+import type {
+  LibraryHandoff,
+  LibraryWorkspaceEnd,
+  LibraryWorkspaceHandoff,
+} from '@colanode/client/services';
 import { createExportReader } from '@colanode/ui/lib/transfer/client';
 import {
   collectTransfer,
+  collectWorkspace,
   type TransferDraft,
   writeTransfer,
 } from '@colanode/ui/lib/transfer/collect';
+import {
+  formatMegabytes,
+  transferLimits,
+} from '@colanode/ui/lib/transfer/format';
 import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 import type { LibraryReceiver } from '@colanode/ui/window';
 
-type Waiting = ReadonlyMap<string, LibraryHandoff>;
+/** What cannot be changed: a page, or with an origin the whole library. */
+export type Handoff = LibraryHandoff & { origin?: string | null };
+type Waiting = ReadonlyMap<string, Handoff>;
+
+/** Stands for every page of a library that is moved as a whole. */
+export const WHOLE_WORKSPACE = 'workspace';
 
 let waiting: Waiting = new Map();
+/** Whether the library as a whole is to be moved, however far that has come. */
+let isAsked = false;
 const listeners = new Set<() => void>();
 
-const publish = (handoffs: readonly LibraryHandoff[]) => {
+const publish = (handoffs: readonly Handoff[], asked = isAsked) => {
   const same =
+    asked === isAsked &&
     handoffs.length === waiting.size &&
-    handoffs.every(({ nodeId, id }) => waiting.get(nodeId)?.id === id);
+    handoffs.every(
+      ({ nodeId, id, origin }) =>
+        waiting.get(nodeId)?.id === id && waiting.get(nodeId)?.origin === origin
+    );
   if (same) return;
+  isAsked = asked;
   waiting = new Map(handoffs.map((handoff) => [handoff.nodeId, handoff]));
   listeners.forEach((listener) => listener());
 };
@@ -33,11 +54,34 @@ const subscribe = (listener: () => void) => {
 export const useHandoffs = (): Waiting =>
   useSyncExternalStore(subscribe, () => waiting);
 
+/** Whether there is anything the other app may answer. */
+export const useIsMoving = (): boolean =>
+  useSyncExternalStore(subscribe, () => isAsked || waiting.size > 0);
+
+const wholeOf = ({ id, origin }: LibraryWorkspaceHandoff): Handoff => ({
+  id,
+  origin,
+  nodeId: WHOLE_WORKSPACE,
+  name: '',
+});
+
 /** Finishes those that were answered, and says how they ended. */
 export const checkHandoffs = async () => {
-  const { waiting, ended } = await window.colanode.library!.checkHandoffs();
-  publish(waiting);
-  return ended;
+  const { waiting, ended, workspace, workspaceEnd } =
+    await window.colanode.library!.checkHandoffs();
+  const isHeld =
+    workspace?.state === 'preparing' || workspace?.state === 'moving';
+  publish(isHeld ? [...waiting, wholeOf(workspace)] : waiting, !!workspace);
+  return { ended, workspace, workspaceEnd };
+};
+
+export const explainWorkspaceEnd = ({
+  outcome,
+  reason,
+}: LibraryWorkspaceEnd): string => {
+  if (outcome === 'cancelled')
+    return `This workspace was not moved. You can change it again.${reason ? ` ${explainReceiver(reason)}` : ''}`;
+  return 'This workspace is on the server, but something did not add up. It was kept here too. Compare the two before you delete one.';
 };
 
 export const explainReceiver = (
@@ -74,6 +118,60 @@ export const readForHandoff = (
     onProgress: (count) =>
       onProgress(`Reading… ${count.toLocaleString('en')} pages and rows`),
   });
+
+/** Has the other app ask the server for a place for the whole library. */
+export const askToMoveWorkspace = async (): Promise<void> => {
+  const library = window.colanode.library!;
+  const { nodes, fileBytes } = await library.measure();
+  if (nodes > transferLimits.nodes)
+    throw new Error(
+      `There are ${nodes.toLocaleString('en')} pages and rows here. Up to ${transferLimits.nodes.toLocaleString('en')} can be moved at once.`
+    );
+  if (fileBytes > transferLimits.fileBytes)
+    throw new Error(
+      `The attachments come to ${formatMegabytes(fileBytes)}. Up to ${formatMegabytes(transferLimits.fileBytes)} can be moved at once.`
+    );
+  const id = await library.askWorkspaceHandoff();
+  await checkHandoffs();
+  await library.openServerApp(id);
+};
+
+/** Writes the file, once the server has a place for it. */
+export const handOverWorkspace = async (
+  handoff: LibraryWorkspaceHandoff,
+  {
+    userId,
+    accountId,
+    workspaceId,
+  }: Pick<Options, 'userId' | 'accountId' | 'workspaceId'>
+): Promise<void> => {
+  const library = window.colanode.library!;
+  const { id } = handoff;
+  const spaces = await library.beginWorkspaceHandoff(id);
+  try {
+    publish([...waiting.values(), wholeOf(handoff)]);
+    const reader = createExportReader(userId, accountId);
+    const draft = await collectWorkspace(spaces, {
+      ...reader,
+      source: { origin: window.location.origin, workspaceId },
+    });
+    const { blob } = await writeTransfer(draft, {
+      ...reader,
+      includeEmails: false,
+    });
+    const { nodes } = draft.manifest;
+    await library.offerWorkspaceHandoff(id, {
+      blob,
+      nodeIds: [...spaces, ...nodes].map(({ id }) => id),
+    });
+  } catch (error) {
+    await library.abandonWorkspaceHandoff(id);
+    publish([...waiting.values()].filter((held) => held.id !== id));
+    throw error;
+  }
+  // The page of the server hears that the file is there.
+  await library.openServerApp(id);
+};
 
 /**
  * Hands a page over to the app that opens a server. It is read once more, now

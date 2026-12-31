@@ -1,9 +1,11 @@
 import { sql } from 'kysely';
-import { z } from 'zod/v4';
 
-import type { AppService } from '@colanode/client/services/app-service';
+import type {
+  HandoffFiles,
+  HandoffMove as Move,
+  HandoffReceived as Received,
+} from '@colanode/client/services/libraries/library-handoff-files';
 import { EXPORTED_TYPES } from '@colanode/client/services/libraries/library-read-export';
-import type { LibraryStorage } from '@colanode/client/services/libraries/library-storage';
 import type { LibraryWorkspace } from '@colanode/client/services/libraries/library-workspace';
 import {
   type Block,
@@ -16,51 +18,7 @@ import {
 
 const debug = createDebugger('desktop:service:library-handoff');
 
-const PAGES = 'pages.zip';
-const MOVE = 'move.json';
-const PROGRESS = 'progress.json';
-const RESULT = 'result.json';
-const CHUNK = 8 * 1024 * 1024;
 const DOCUMENTS_AT_ONCE = 200;
-
-const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
-const handoffId = z.string().regex(/^[a-z0-9]{1,64}$/);
-
-const moveSchema = z.object({
-  format: z.literal('tsuzunowa-move'),
-  version: z.literal(1),
-  id: handoffId,
-  libraryId: z.string(),
-  userId: z.string(),
-  nodeId: id,
-  name: z.string(),
-  createdAt: z.string(),
-  file: z.object({ size: z.number(), sha256: z.string() }),
-});
-type Move = z.infer<typeof moveSchema>;
-
-const resultSchema = z.discriminatedUnion('result', [
-  z.object({
-    format: z.literal('tsuzunowa-move-result'),
-    version: z.literal(1),
-    id: handoffId,
-    result: z.literal('received'),
-    sha256: z.string(),
-    origin: z.string().regex(/^https?:\/\/[^/?#\s]+$/),
-    workspaceId: id,
-    nodes: z.record(id, id),
-  }),
-  z.object({
-    format: z.literal('tsuzunowa-move-result'),
-    version: z.literal(1),
-    id: handoffId,
-    result: z.literal('cancelled'),
-    /** Why the server gave it back. Nothing when a person cancelled it. */
-    reason: z.enum(['outdated', 'on-demand']).optional().catch(undefined),
-  }),
-]);
-type Result = z.infer<typeof resultSchema>;
-type Received = Extract<Result, { result: 'received' }>;
 
 /** A page on its way to a shared workspace. It can only be read meanwhile. */
 export type LibraryHandoff = { id: string; nodeId: string; name: string };
@@ -71,24 +29,20 @@ export type LibraryHandoffEnd = LibraryHandoff & {
   /** Why the server did not take one that was cancelled. */
   reason?: 'outdated' | 'on-demand';
 };
-export type LibraryHandoffs = {
+export type LibraryPageHandoffs = {
   waiting: LibraryHandoff[];
   ended: LibraryHandoffEnd[];
 };
 
 /**
  * Hands pages over to the app that opens a server. The two share a folder and
- * nothing else. What each of them writes there, and when, is in
- * docs/tsuzunowa-handoff.md.
+ * nothing else.
  */
 export class LibraryHandoffService {
   /** Those this run of the app is still writing the file of. */
   private readonly preparing = new Set<string>();
 
-  constructor(
-    private readonly app: AppService,
-    private readonly storage: LibraryStorage
-  ) {}
+  constructor(private readonly files: HandoffFiles) {}
 
   /** Makes a page and all that is below it read-only, before it is read. */
   public async begin(
@@ -152,34 +106,15 @@ export class LibraryHandoffService {
         'Some of the pages could not be read. Nothing was moved.'
       );
 
-    const folder = this.folder(id);
-    await this.app.fs.makeDirectory(folder);
-    const pages = this.storage.join(folder, PAGES);
-    const target = await this.app.fs.writeStream(pages);
-    const writer = target.getWriter();
-    for (let at = 0; at < file.blob.size; at += CHUNK)
-      await writer.write(
-        new Uint8Array(await file.blob.slice(at, at + CHUNK).arrayBuffer())
-      );
-    await writer.close();
-
-    const move: Move = {
-      format: 'tsuzunowa-move',
-      version: 1,
-      id,
-      libraryId: library.workspaceId,
-      userId: library.userId,
-      nodeId,
-      name,
-      createdAt: new Date().toISOString(),
-      file: { size: file.blob.size, sha256: await this.storage.hash(pages) },
-    };
-    if ((await this.app.fs.size(pages)) !== move.file.size)
-      throw new Error('The file could not be written. Nothing was moved.');
-    // Last, because this is what makes the folder count.
-    await this.storage.replaceFile(
-      this.storage.join(folder, MOVE),
-      new TextEncoder().encode(JSON.stringify(move))
+    await this.files.offer(
+      {
+        id,
+        libraryId: library.workspaceId,
+        userId: library.userId,
+        nodeId,
+        name,
+      },
+      file.blob
     );
     this.preparing.delete(id);
   }
@@ -187,7 +122,7 @@ export class LibraryHandoffService {
   /** Takes back what was begun and never offered. */
   public async abandon(library: LibraryWorkspace, id: string): Promise<void> {
     await this.release(library, id);
-    await this.app.fs.delete(this.folder(id)).catch(() => {});
+    await this.files.delete(id).catch(() => {});
     this.preparing.delete(id);
   }
 
@@ -196,19 +131,22 @@ export class LibraryHandoffService {
    * answer is whether part of it may be on the server.
    */
   public async cancel(id: string): Promise<boolean> {
-    if (!(await this.readMove(id))) return false;
-    const result = await this.settle(id);
-    return (
-      result?.result === 'cancelled' &&
-      this.app.fs.exists(this.storage.join(this.folder(id), PROGRESS))
-    );
+    if (
+      !(await this.files.readWorkspace(id)) &&
+      !(await this.files.readMove(id))
+    )
+      return false;
+    const result = await this.files.settle(id);
+    return result?.result === 'cancelled' && this.files.isBegun(id);
   }
 
   /** Finishes what has been answered, and says what is still waiting. */
-  public async check(library: LibraryWorkspace): Promise<LibraryHandoffs> {
+  public async check(library: LibraryWorkspace): Promise<LibraryPageHandoffs> {
     const rows = await library.libraryDatabase
       .selectFrom('library_handoffs')
       .selectAll()
+      // The whole library is looked after elsewhere.
+      .where('node_id', '!=', library.workspaceId)
       .execute();
     const waiting: LibraryHandoff[] = [];
     const ended: LibraryHandoffEnd[] = [];
@@ -234,13 +172,13 @@ export class LibraryHandoffService {
     Pick<LibraryHandoffEnd, 'outcome' | 'url' | 'reason'> | 'waiting' | null
   > {
     if (this.preparing.has(id)) return 'waiting';
-    const move = await this.readMove(id);
+    const move = await this.files.readMove(id);
     if (!move) {
       // Cut off before it was offered, or this library is a copy from then.
       await this.abandon(library, id);
       return null;
     }
-    const result = await this.readResult(id);
+    const result = await this.files.readResult(id);
     if (!result) return 'waiting';
     if (result.result === 'cancelled') {
       await this.release(library, id);
@@ -260,8 +198,7 @@ export class LibraryHandoffService {
     library: LibraryWorkspace,
     waiting: ReadonlySet<string>
   ): Promise<void> {
-    if (!(await this.app.fs.exists(this.storage.handoffs))) return;
-    for (const id of await this.app.fs.listFiles(this.storage.handoffs))
+    for (const id of await this.files.list())
       if (!waiting.has(id) && !this.preparing.has(id))
         await this.tidyOne(library, id).catch((error) =>
           debug(`Could not tidy up the move ${id}: ${error}`)
@@ -269,22 +206,17 @@ export class LibraryHandoffService {
   }
 
   private async tidyOne(library: LibraryWorkspace, id: string): Promise<void> {
-    const move = await this.readMove(id);
-    if (move?.libraryId !== library.workspaceId) return;
+    const move = await this.files.readMove(id);
+    if (move?.libraryId !== library.workspaceId || move.kind) return;
     // Without an answer, the library went back to a time before this began.
-    const result = (await this.readResult(id)) ?? (await this.settle(id));
+    const result =
+      (await this.files.readResult(id)) ?? (await this.files.settle(id));
     if (result?.result === 'received') {
       // The app may have stopped between the trash and the links.
       if (!(await this.isHere(library, move.nodeId)))
         await this.relink(library, result, move);
-      await this.app.fs.delete(this.folder(id));
-    } else if (result) {
-      const progress = this.storage.join(this.folder(id), PROGRESS);
-      // The other app still has to remove what it wrote to the server.
-      if (await this.app.fs.exists(progress))
-        await this.app.fs.delete(this.storage.join(this.folder(id), PAGES));
-      else await this.app.fs.delete(this.folder(id));
-    }
+      await this.files.delete(id);
+    } else if (result) await this.files.clear(id);
   }
 
   private async finish(
@@ -373,54 +305,6 @@ export class LibraryHandoffService {
       .where('nodes.type', 'in', EXPORTED_TYPES)
       .execute();
     return rows.map(({ id }) => id);
-  }
-
-  private folder(id: string): string {
-    return this.storage.join(this.storage.handoffs, id);
-  }
-
-  private async settle(id: string): Promise<Result | null> {
-    const cancelled = {
-      format: 'tsuzunowa-move-result',
-      version: 1,
-      id,
-      result: 'cancelled',
-      at: new Date().toISOString(),
-    };
-    await this.storage.writeOnce(
-      this.storage.join(this.folder(id), RESULT),
-      new TextEncoder().encode(JSON.stringify(cancelled))
-    );
-    // It may be the answer of the other app that is there.
-    return this.readResult(id);
-  }
-
-  private readMove(id: string): Promise<Move | null> {
-    return this.read(id, MOVE, moveSchema);
-  }
-
-  private readResult(id: string): Promise<Result | null> {
-    return this.read(id, RESULT, resultSchema);
-  }
-
-  private async read<T extends { id: string }>(
-    id: string,
-    name: string,
-    schema: z.ZodType<T>
-  ): Promise<T | null> {
-    const path = this.storage.join(this.folder(id), name);
-    if (!(await this.app.fs.exists(path))) return null;
-    const text = new TextDecoder().decode(await this.app.fs.readFile(path));
-    try {
-      const value = schema.parse(JSON.parse(text));
-      return value.id === id ? value : null;
-    } catch (error) {
-      // Written by a newer app, perhaps. Nothing may be decided from it.
-      debug(`Could not read ${name} of ${id}: ${error}`);
-      throw new Error('A move was made by another version of the app.', {
-        cause: error,
-      });
-    }
   }
 }
 

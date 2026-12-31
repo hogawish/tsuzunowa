@@ -11,6 +11,8 @@ import {
 // See docs/tsuzunowa-transfer.md for what the file is and why it looks so.
 export const TRANSFER_FORMAT = 'tsuzunowa-transfer';
 export const TRANSFER_VERSION = 1;
+/** A file with whole spaces. Only the app that moves a workspace writes one. */
+export const TRANSFER_WORKSPACE_VERSION = 2;
 export const TRANSFER_MANIFEST = 'tsuzunowa.json';
 
 const MB = 1024 * 1024;
@@ -70,7 +72,7 @@ const nodeBase = {
   id,
   /** The id it had before it was imported where it was exported from. */
   originId: id.optional(),
-  /** Null for the one node everything else is under. */
+  /** Null for the one node everything else is under. Or the id of a space. */
   parentId: id.nullable(),
   name,
   avatar: id.optional(),
@@ -118,6 +120,25 @@ export type TransferRecord = z.infer<typeof recordSchema>;
 export type TransferView = TransferDatabase['views'][number];
 export type TransferBlock = z.infer<typeof blockSchema>;
 
+/** What a space is called and how it is laid out, and not who is in it. */
+const spaceSchema = z.object({
+  ...nodeBase,
+  parentId: z.null(),
+  description: name.optional(),
+  tags: z.array(name).optional(),
+  /** Where the pages in it stand in the sidebar, for those a person moved. */
+  children: z.array(
+    z.object({
+      id,
+      index: z.string().max(1_000).optional(),
+      archived: z.boolean().optional(),
+    })
+  ),
+  /** Pages of other spaces that it shows as well. */
+  pageReferences: z.array(id).optional(),
+});
+export type TransferSpace = z.infer<typeof spaceSchema>;
+
 const fileSchema = z.object({
   id,
   parentId: id,
@@ -131,7 +152,10 @@ export type TransferFile = z.infer<typeof fileSchema>;
 
 export const transferManifestSchema = z.object({
   format: z.literal(TRANSFER_FORMAT),
-  version: z.literal(TRANSFER_VERSION),
+  version: z.union([
+    z.literal(TRANSFER_VERSION),
+    z.literal(TRANSFER_WORKSPACE_VERSION),
+  ]),
   exportedAt: z.string().max(64),
   source: z.object({
     origin: z
@@ -147,7 +171,9 @@ export const transferManifestSchema = z.object({
       }, 'The address of the source is not valid.'),
     workspaceId: id,
   }),
-  nodes: z.array(nodeSchema).min(1),
+  /** In a file with whole spaces only. */
+  spaces: z.array(spaceSchema).min(1).optional(),
+  nodes: z.array(nodeSchema),
   files: z.array(fileSchema),
   icons: z.array(
     z.object({

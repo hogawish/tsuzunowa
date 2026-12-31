@@ -19,6 +19,7 @@ import {
   type PageAttributes,
   type RecordAttributes,
   type SelectOptionAttributes,
+  type SpaceAttributes,
 } from '@colanode/core';
 
 import type {
@@ -27,6 +28,7 @@ import type {
   TransferManifest,
   TransferNode,
   TransferNoteCode,
+  TransferSpace,
 } from './format';
 import { createRandomId, type NewId } from './ids';
 import {
@@ -80,7 +82,16 @@ export type PlannedItem = {
   buildBody: ((fileIds: ReadonlyMap<string, string>) => PlannedBody) | null;
 };
 
+/** Made before the items, which are in it. */
+export type PlannedSpace = {
+  id: string;
+  source: TransferSpace;
+  attributes: SpaceAttributes;
+};
+
 export type TransferPlan = {
+  /** Only for a file with a whole workspace. */
+  spaces: PlannedSpace[];
   items: PlannedItem[];
   notes: ImportNote[];
   /** The database the rows are added to, instead of making a new one. */
@@ -123,7 +134,10 @@ export type IntoDatabase = {
 };
 
 export type PlanOptions = {
+  /** What the pages go into. A file with whole spaces brings its own. */
   parentId: string;
+  /** Who can open the spaces of the file. Nobody else can at first. */
+  ownerId?: string;
   workspaceId: string;
   /** The person at the destination for each person in the file, if any. */
   people: ReadonlyMap<string, string | null>;
@@ -138,6 +152,7 @@ export type PlanOptions = {
 };
 
 const idTypes = {
+  space: IdType.Space,
   page: IdType.Page,
   folder: IdType.Folder,
   database: IdType.Database,
@@ -454,20 +469,24 @@ export const planTransfer = (
 ): TransferPlan => {
   const { parentId, workspaceId, people, existing, into } = options;
   const newId = options.newId ?? createRandomId;
-  const root = manifest.nodes[0]!;
-  if (into && root.kind !== 'database')
+  const root = manifest.nodes[0];
+  if (into && root?.kind !== 'database')
     throw new Error(
       'This file holds a page, not the rows of a database. Import it from the menu of a page or Space.'
     );
-  const isInto = (id: string) => !!into && id === root.id;
+  const isInto = (id: string) => !!into && id === root!.id;
   // In the order of the file: the sidebar and unsorted tables order by id.
-  const nodeIds = new Map(
-    manifest.nodes.map((node, position) => [
-      node.id,
-      newId(idTypes[node.kind], node.id, position),
-    ])
-  );
-  if (into) nodeIds.set(root.id, into.id);
+  const spaces = manifest.spaces ?? [];
+  const nodeIds = new Map([
+    ...spaces.map(
+      ({ id }, position) => [id, newId(idTypes.space, id, position)] as const
+    ),
+    ...manifest.nodes.map(
+      (node, position) =>
+        [node.id, newId(idTypes[node.kind], node.id, position)] as const
+    ),
+  ]);
+  if (into) nodeIds.set(root!.id, into.id);
   const viewIds = new Map(
     manifest.nodes.flatMap((node) =>
       node.kind === 'database' && !isInto(node.id)
@@ -483,6 +502,7 @@ export const planTransfer = (
 
   const names = new Map<string, string>([
     ...manifest.outside.map(({ id, name }) => [id, name] as const),
+    ...spaces.map(({ id, name }) => [id, name] as const),
     ...manifest.nodes.map(({ id, name }) => [id, name] as const),
   ]);
   const personNames = new Map(
@@ -712,6 +732,50 @@ export const planTransfer = (
       };
     };
 
+  const planSpace = (source: TransferSpace): PlannedSpace => {
+    if (!options.ownerId) throw new Error('Nobody could open the spaces.');
+    const id = nodeIds.get(source.id)!;
+    // What it says about a page that is not in the file means nothing there.
+    const children = source.children.flatMap(({ id, index, archived }) => {
+      const child = imported(id);
+      return child
+        ? [
+            {
+              id: child,
+              ...(index && { index }),
+              ...(archived && { archived }),
+            },
+          ]
+        : [];
+    });
+    const references = (source.pageReferences ?? []).flatMap(
+      (id) => imported(id) ?? []
+    );
+    return {
+      id,
+      source,
+      attributes: {
+        type: 'space',
+        name: source.name,
+        metadata: { [TRANSFER_ORIGIN_KEY]: source.id },
+        visibility: 'private',
+        collaborators: { [options.ownerId]: 'admin' },
+        ...(isKnownAvatar(source.avatar) && { avatar: source.avatar }),
+        ...(source.description && { description: source.description }),
+        ...(source.tags && { tags: source.tags }),
+        ...(children.length > 0 && {
+          children: Object.fromEntries(children.map((c) => [c.id, c])),
+        }),
+        ...(references.length > 0 && {
+          pageReferences: Object.fromEntries(
+            references.map((id) => [id, true as const])
+          ),
+        }),
+      },
+    };
+  };
+  const plannedSpaces = spaces.map(planSpace);
+
   const created = manifest.nodes.filter((item) => !isInto(item.id));
   const items = created.map((item): PlannedItem => {
     const id = nodeIds.get(item.id)!;
@@ -780,9 +844,10 @@ export const planTransfer = (
     }
   });
 
-  if (!into || !fit) return { items, notes };
+  if (!into || !fit) return { spaces: plannedSpaces, items, notes };
   const { added, match, differs } = fit;
   return {
+    spaces: plannedSpaces,
     items,
     notes,
     into: {
