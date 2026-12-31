@@ -57,6 +57,7 @@ import {
   nodeTimingEnabled,
 } from '@colanode/server/lib/node-create-timing';
 import { readStates } from '@colanode/server/lib/node-states';
+import type { NodeToChange } from '@colanode/server/lib/nodes-ahead';
 import {
   deleteStoredFile,
   deleteUploadRow,
@@ -96,7 +97,8 @@ const collaboratorsBelongToWorkspace = async (
 
 const canWriteNodeAttributes = async (
   workspaceId: string,
-  attributes: NodeAttributes
+  attributes: NodeAttributes,
+  readableParentId?: string | null
 ): Promise<boolean> => {
   if (
     attributes.metadata !== undefined &&
@@ -106,6 +108,7 @@ const canWriteNodeAttributes = async (
   if (config.chat.enabled) return true;
   if (attributes.type === 'chat' || attributes.type === 'channel') return false;
   if (!('parentId' in attributes) || !attributes.parentId) return true;
+  if (attributes.parentId === readableParentId) return true;
   return canReadChatNode(workspaceId, attributes.parentId);
 };
 
@@ -561,7 +564,8 @@ export const publishNodeUpdate = ({
 /**
  * Brings what a device wrote before it knew of a change of a column's type to
  * the column as it is now. `isCurrent` says, once the write holds the Space,
- * whether the columns it was read with are still the ones there.
+ * whether the columns it was read with are still the ones there. A database
+ * in the tree is not asked for, as the write compares the whole tree.
  */
 const adaptLateAttributes = async (
   before: NodeAttributes | null,
@@ -583,8 +587,8 @@ const adaptLateAttributes = async (
 
   const databaseId =
     after.type === 'record' ? after.databaseId : after.parentId;
-  const node =
-    tree.find(({ id }) => id === databaseId) ?? (await fetchNode(databaseId));
+  const above = tree.find(({ id }) => id === databaseId);
+  const node = above ?? (await fetchNode(databaseId));
   if (node?.attributes.type !== 'database') return asIs;
   const { fields } = node.attributes;
   let attributes: NodeAttributes = after;
@@ -607,6 +611,7 @@ const adaptLateAttributes = async (
         ),
       };
   }
+  if (above) return { ...asIs, attributes };
   return {
     attributes,
     isCurrent: async (trx) => {
@@ -881,11 +886,44 @@ export const updateNodeFromMutation = async (
   return MutationStatus.INTERNAL_SERVER_ERROR;
 };
 
+/**
+ * Saves a change to a node that was read ahead. False if that did not work
+ * out for any reason. Nothing is refused on what was read ahead, so the
+ * change then has to go through `updateNodeFromMutation`.
+ */
+export const updateNodeReadAhead = async (
+  workspace: WorkspaceContext,
+  mutation: UpdateNodeMutationData,
+  known: NodeToChange
+): Promise<boolean> => {
+  const result = await tryUpdateNodeFromMutation(workspace, mutation, known);
+  return result.type === 'success' && result.output === MutationStatus.OK;
+};
+
+/**
+ * True, as part of a write, if a node is still in the same places and none of
+ * these have changed. Who may write a node follows from what it is in.
+ */
+const isTreeCurrent = (tree: SelectNode[]) => {
+  const nodeId = tree[tree.length - 1]!.id;
+  const above = tree
+    .slice(0, -1)
+    .map(({ id, revision }) => `${id}:${revision}`);
+  return sql<boolean>`array(
+    select above.id || ':' || above.revision
+    from node_paths
+    join nodes above on above.id = node_paths.ancestor_id
+    where node_paths.descendant_id = ${nodeId} and above.id <> ${nodeId}
+    order by node_paths.level desc
+  ) = ${above}::text[]`;
+};
+
 const tryUpdateNodeFromMutation = async (
   workspace: WorkspaceContext,
-  mutation: UpdateNodeMutationData
+  mutation: UpdateNodeMutationData,
+  known?: NodeToChange
 ): Promise<ConcurrentUpdateResult<MutationStatus>> => {
-  const tree = await fetchNodeTree(mutation.nodeId);
+  const tree = known?.tree ?? (await fetchNodeTree(mutation.nodeId));
   if (tree.length === 0) {
     return { type: 'success', output: MutationStatus.NOT_FOUND };
   }
@@ -898,7 +936,8 @@ const tryUpdateNodeFromMutation = async (
     return { type: 'success', output: MutationStatus.NOT_FOUND };
   }
 
-  const nodeUpdates = await fetchNodeUpdates(mutation.nodeId);
+  const nodeUpdates =
+    known?.updates ?? (await fetchNodeUpdates(mutation.nodeId));
   const ydoc = new YDoc();
   for (const nodeUpdate of nodeUpdates) {
     ydoc.applyUpdate(nodeUpdate.data);
@@ -912,7 +951,12 @@ const tryUpdateNodeFromMutation = async (
   let attributes = ydoc.getObject<NodeAttributes>();
   if (
     !canClientWriteAttributes(previousAttributes, attributes) ||
-    !(await canWriteNodeAttributes(workspace.id, attributes))
+    !(await canWriteNodeAttributes(
+      workspace.id,
+      attributes,
+      // Read ahead only if it is outside of conversations, with all above it.
+      known && node.parent_id
+    ))
   ) {
     return { type: 'success', output: MutationStatus.FORBIDDEN };
   }
@@ -1039,6 +1083,7 @@ const tryUpdateNodeFromMutation = async (
         .where('id', '=', mutation.nodeId)
         .where('workspace_id', '=', workspace.id)
         .where('revision', '=', node.revision)
+        .where(isTreeCurrent(tree))
         .executeTakeFirst();
 
       if (!updatedNode) {

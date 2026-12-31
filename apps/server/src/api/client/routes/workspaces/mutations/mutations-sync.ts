@@ -29,8 +29,10 @@ import {
   createNodeFromMutation,
   fetchNode,
   updateNodeFromMutation,
+  updateNodeReadAhead,
   deleteNodeFromMutation,
 } from '@colanode/server/lib/nodes';
+import { NodesAhead } from '@colanode/server/lib/nodes-ahead';
 import { WorkspaceContext } from '@colanode/server/types/api';
 
 const timingLogger = nodeTimingEnabled
@@ -79,12 +81,19 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
         timing?.record('groupRoles', performance.now() - started);
       }
 
+      const ahead = new NodesAhead(workspace.id, input.mutations);
       const results: SyncMutationResult[] = [];
       for (const mutation of input.mutations) {
         try {
           const status = timing
-            ? await nodeTiming.run(timing, handleMutation, workspace, mutation)
-            : await handleMutation(workspace, mutation);
+            ? await nodeTiming.run(
+                timing,
+                handleMutation,
+                workspace,
+                mutation,
+                ahead
+              )
+            : await handleMutation(workspace, mutation, ahead);
           results.push({
             id: mutation.id,
             status: status,
@@ -118,10 +127,17 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
 
 const handleMutation = async (
   workspace: WorkspaceContext,
-  mutation: Mutation
+  mutation: Mutation,
+  ahead: NodesAhead
 ): Promise<MutationStatus> => {
   if (mutation.type === 'node.create') {
     return await createNodeFromMutation(workspace, mutation.data);
+  }
+  if (mutation.type === 'node.update') {
+    const known = await ahead.next(mutation.data.nodeId);
+    ahead.markSaved(mutation.data.nodeId);
+    if (known && (await updateNodeReadAhead(workspace, mutation.data, known)))
+      return MutationStatus.OK;
   }
   const nodeId =
     mutation.type === 'document.update'

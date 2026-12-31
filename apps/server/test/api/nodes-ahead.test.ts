@@ -1,0 +1,279 @@
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+
+import {
+  generateId,
+  getNodeModel,
+  IdType,
+  MutationStatus,
+  type NodeAttributes,
+  type RecordAttributes,
+  type SpaceAttributes,
+} from '@colanode/core';
+import { encodeState, YDoc } from '@colanode/crdt';
+import { database } from '@colanode/server/data/database';
+import { config } from '@colanode/server/lib/config';
+import { createNode, updateNode } from '@colanode/server/lib/nodes';
+import { NodesAhead } from '@colanode/server/lib/nodes-ahead';
+
+import { buildTestApp } from '../helpers/app';
+import {
+  buildAuthHeader,
+  createAccount,
+  createDevice,
+  createUser,
+  createWorkspace,
+} from '../helpers/seed';
+
+const app = buildTestApp();
+const chat = config.chat.enabled;
+beforeAll(async () => {
+  await app.ready();
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  config.chat.enabled = chat;
+});
+afterAll(() => app.close());
+
+const setUp = async (count: number, inside?: NodeAttributes['type']) => {
+  const account = await createAccount();
+  const otherAccount = await createAccount();
+  const workspace = await createWorkspace({ createdBy: account.id });
+  const scope = { workspaceId: workspace.id };
+  const owner = await createUser({ ...scope, account, role: 'owner' });
+  const person = await createUser({
+    ...scope,
+    account: otherAccount,
+    role: 'collaborator',
+  });
+  const { token } = await createDevice({ accountId: otherAccount.id });
+  const add = async (
+    type: IdType,
+    attributes: NodeAttributes,
+    rootId?: string
+  ) => {
+    const nodeId = generateId(type);
+    const input = { ...scope, userId: owner.id, nodeId, attributes };
+    expect(await createNode({ ...input, rootId: rootId ?? nodeId })).toBe(true);
+    return nodeId;
+  };
+  const spaceId = await add(IdType.Space, {
+    type: 'space',
+    name: 'Studio',
+    visibility: 'private',
+    collaborators: { [owner.id]: 'admin', [person.id]: 'editor' },
+  });
+  let parentId = spaceId;
+  if (inside === 'channel')
+    parentId = await add(
+      IdType.Channel,
+      { type: 'channel', name: 'Talk', parentId: spaceId },
+      spaceId
+    );
+  const databaseId = await add(
+    IdType.Database,
+    { type: 'database', name: 'Orders', parentId, fields: {} },
+    spaceId
+  );
+  const rowIds: string[] = [];
+  for (let n = 0; n < count; n++)
+    rowIds.push(
+      await add(
+        IdType.Record,
+        {
+          type: 'record',
+          name: `Row ${n}`,
+          parentId: databaseId,
+          databaseId,
+          fields: {},
+        },
+        spaceId
+      )
+    );
+
+  const rename = async (nodeId: string, name: string) => {
+    const doc = new YDoc();
+    for (const { data } of await updatesOf(nodeId)) doc.applyUpdate(data);
+    const attributes = doc.getObject<RecordAttributes>();
+    const data = doc.update(getNodeModel(attributes.type).attributesSchema, {
+      ...attributes,
+      name,
+    })!;
+    const createdAt = new Date().toISOString();
+    return {
+      id: generateId(IdType.Mutation),
+      createdAt,
+      type: 'node.update',
+      data: {
+        nodeId,
+        updateId: generateId(IdType.Update),
+        createdAt,
+        data: encodeState(data),
+      },
+    };
+  };
+  const send = async (mutations: object[]) => {
+    const response = await app.inject({
+      method: 'POST',
+      url: `/client/v1/workspaces/${workspace.id}/mutations`,
+      headers: buildAuthHeader(token),
+      payload: { mutations },
+    });
+    expect(response.statusCode).toBe(200);
+    return response
+      .json<{ results: { status: number }[] }>()
+      .results.map(({ status }) => status);
+  };
+  const setRole = (role: 'editor' | 'viewer' | null) =>
+    updateNode({
+      ...scope,
+      userId: owner.id,
+      nodeId: spaceId,
+      updater: (attributes) => {
+        const space = attributes as SpaceAttributes;
+        if (role) space.collaborators[person.id] = role;
+        else delete space.collaborators[person.id];
+        return space;
+      },
+    });
+  return { scope, owner, spaceId, databaseId, rowIds, rename, send, setRole };
+};
+
+const updatesOf = (nodeId: string) =>
+  database
+    .selectFrom('node_updates')
+    .select(['id', 'data'])
+    .where('node_id', '=', nodeId)
+    .execute();
+
+const nameOf = async (nodeId: string) => {
+  const { attributes } = await database
+    .selectFrom('nodes')
+    .select('attributes')
+    .where('id', '=', nodeId)
+    .executeTakeFirstOrThrow();
+  const doc = new YDoc();
+  for (const { data } of await updatesOf(nodeId)) doc.applyUpdate(data);
+  // What devices build from the updates and what the server answers with.
+  expect(doc.getObject()).toEqual(attributes);
+  return (attributes as RecordAttributes).name;
+};
+
+/** Does something once the nodes are read, before the first is written. */
+const afterReading = (act?: () => Promise<unknown>) => {
+  const next = NodesAhead.prototype.next;
+  const found: boolean[] = [];
+  vi.spyOn(NodesAhead.prototype, 'next').mockImplementation(async function (
+    this: NodesAhead,
+    nodeId
+  ) {
+    const node = await next.call(this, nodeId);
+    if (!found.length) await act?.();
+    found.push(node !== undefined);
+    return node;
+  });
+  return found;
+};
+
+it('saves the rows of a request that were read together', async () => {
+  const { rowIds, rename, send } = await setUp(60);
+  const mutations = await Promise.all(
+    rowIds.map((id, n) => rename(id, `New ${n}`))
+  );
+  const found = afterReading();
+  expect(await send(mutations)).toEqual(rowIds.map(() => MutationStatus.OK));
+  expect(found).toEqual(rowIds.map(() => true));
+  expect(await Promise.all(rowIds.map(nameOf))).toEqual(
+    rowIds.map((_, n) => `New ${n}`)
+  );
+
+  // Sent again, as the answer got lost.
+  expect(await send(mutations)).toEqual(rowIds.map(() => MutationStatus.OK));
+  expect(await updatesOf(rowIds[0]!)).toHaveLength(2);
+});
+
+it.each(['viewer', null] as const)(
+  'refuses rows when the person became %s after they were read',
+  async (role) => {
+    const { rowIds, rename, send, setRole } = await setUp(3);
+    const mutations = await Promise.all(rowIds.map((id) => rename(id, 'No')));
+    const found = afterReading(() => setRole(role));
+    expect(await send(mutations)).toEqual(
+      rowIds.map(() => MutationStatus.FORBIDDEN)
+    );
+    expect(found).toEqual([true, true, true]);
+    expect(await nameOf(rowIds[2]!)).toBe('Row 2');
+    expect(await updatesOf(rowIds[2]!)).toHaveLength(1);
+  }
+);
+
+it('refuses nothing on what was read before the person got access', async () => {
+  const { rowIds, rename, send, setRole } = await setUp(2);
+  await setRole('viewer');
+  const mutations = await Promise.all(rowIds.map((id) => rename(id, 'Yes')));
+  afterReading(() => setRole('editor'));
+  expect(await send(mutations)).toEqual([MutationStatus.OK, MutationStatus.OK]);
+  expect(await nameOf(rowIds[1]!)).toBe('Yes');
+});
+
+it('keeps what others change after the rows were read', async () => {
+  const { scope, owner, databaseId, rowIds, rename, send } = await setUp(3);
+  const mutations = await Promise.all(rowIds.map((id) => rename(id, 'Mine')));
+  afterReading(async () => {
+    await updateNode({
+      ...scope,
+      userId: owner.id,
+      nodeId: rowIds[1]!,
+      updater: (attributes) => ({
+        ...(attributes as RecordAttributes),
+        fields: { note: { type: 'text', value: 'Theirs' } },
+      }),
+    });
+    await database.deleteFrom('nodes').where('id', '=', rowIds[2]!).execute();
+  });
+  expect(await send(mutations)).toEqual([
+    MutationStatus.OK,
+    MutationStatus.OK,
+    MutationStatus.NOT_FOUND,
+  ]);
+  expect(await nameOf(rowIds[1]!)).toBe('Mine');
+  const row = await database
+    .selectFrom('nodes')
+    .select(['attributes', 'parent_id'])
+    .where('id', '=', rowIds[1]!)
+    .executeTakeFirstOrThrow();
+  expect(row.parent_id).toBe(databaseId);
+  expect(row.attributes).toMatchObject({
+    fields: { note: { value: 'Theirs' } },
+  });
+});
+
+it('reads again what the same request has changed', async () => {
+  const { databaseId, rowIds, rename, send } = await setUp(2);
+  const mutations = [
+    await rename(rowIds[0]!, 'First'),
+    await rename(rowIds[0]!, 'Second'),
+    await rename(databaseId, 'Sales'),
+    await rename(rowIds[1]!, 'Below'),
+  ];
+  const found = afterReading();
+  expect(await send(mutations)).toEqual(mutations.map(() => MutationStatus.OK));
+  expect(found).toEqual([true, false, true, false]);
+  expect(await updatesOf(rowIds[0]!)).toHaveLength(3);
+  await nameOf(rowIds[0]!);
+  expect(await nameOf(databaseId)).toBe('Sales');
+  expect(await nameOf(rowIds[1]!)).toBe('Below');
+});
+
+it('does not read rows within a conversation ahead while chat is off', async () => {
+  const { rowIds, rename, send } = await setUp(2, 'channel');
+  const mutations = await Promise.all(rowIds.map((id) => rename(id, 'No')));
+  config.chat.enabled = false;
+  const found = afterReading();
+  expect(await send(mutations)).toEqual([
+    MutationStatus.FORBIDDEN,
+    MutationStatus.FORBIDDEN,
+  ]);
+  expect(found).toEqual([false, false]);
+  expect(await nameOf(rowIds[0]!)).toBe('Row 0');
+});
