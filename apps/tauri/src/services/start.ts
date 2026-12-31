@@ -35,6 +35,9 @@ const FAILURE = 'library.failure';
 const FIRST_COPY_AFTER = 60_000;
 const COPY_CHECK_EVERY = 3_600_000;
 
+/** A server that a person added in the app that opens servers. */
+export type KnownServer = { id: string; origin: string };
+
 export type LibraryApp = {
   libraries: LibraryService;
   /** The one that is open, or why the last one could not be opened. */
@@ -50,6 +53,10 @@ export type LibraryApp = {
   /** Asks for an exported file. Null when the person changed their mind. */
   chooseLibrary: () => Promise<string | null>;
   restore: (source: string, replace: boolean) => Promise<LibraryManifest>;
+  /** Null when the app that opens servers is not installed. */
+  listServers: () => Promise<KnownServer[] | null>;
+  /** Opens it in that app. Without an id, the list of servers there. */
+  openServer: (id?: string) => Promise<void>;
 };
 
 export const startApp = async (): Promise<LibraryApp> => {
@@ -139,6 +146,11 @@ export const startApp = async (): Promise<LibraryApp> => {
     enter: reload,
     chooseLibrary: () => invoke<string | null>('choose_library'),
     restore: (source, replace) => libraries.restore(source, replace),
+    listServers: async () =>
+      (await invoke<boolean>('server_app_exists'))
+        ? invoke<KnownServer[]>('servers_list')
+        : null,
+    openServer: (id) => invoke('server_open', { id: id ?? null }),
   };
 };
 

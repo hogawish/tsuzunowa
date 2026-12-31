@@ -1,10 +1,11 @@
-//! What the page cannot do itself when it hands pages over to the app that
-//! opens a server.
+//! The app that opens a server: which servers it knows, how it is started, and
+//! what the page cannot do itself when it hands pages over to it.
 use std::fs::{self, File};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
 use windows::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
@@ -69,14 +70,48 @@ pub fn server_app() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-pub fn open_server_app(id: &str) -> Outcome<()> {
+/// What to start the other app for.
+pub enum Open<'a> {
+    /// Its list, where servers are added and removed.
+    List,
+    Server(&'a str),
+    Move(&'a str),
+}
+
+pub fn open_server_app(what: Open) -> Outcome<()> {
+    let args = match what {
+        Open::List => None,
+        Open::Server(id) => Some(["--server", id]),
+        Open::Move(id) => Some(["--move", id]),
+    };
     let is_plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
-    if id.is_empty() || !id.chars().all(is_plain) {
-        return Err(Failure::new("refused", "This is not the id of a move."));
+    if args.is_some_and(|[_, id]| id.is_empty() || !id.chars().all(is_plain)) {
+        return Err(Failure::new("refused", "This is not an id."));
     }
     let app = server_app().ok_or_else(|| Failure::new("not_found", "It is not installed."))?;
-    Command::new(app).args(["--move", id]).spawn()?;
+    Command::new(app).args(args.iter().flatten()).spawn()?;
     Ok(())
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+pub struct Server {
+    id: String,
+    origin: String,
+}
+
+#[derive(Deserialize)]
+struct Servers {
+    servers: Vec<Server>,
+}
+
+/// The servers a person added in the other app. Only that app writes the list,
+/// and it says so itself when the list cannot be read.
+pub fn servers(folder: &Path) -> Vec<Server> {
+    fs::read(folder.join("servers.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Servers>(&bytes).ok())
+        .map(|list| list.servers)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -120,7 +155,25 @@ mod tests {
     #[test]
     fn starts_nothing_for_an_id_that_is_none() {
         for id in ["", "../a", "A", "a b", "--x"] {
-            assert_eq!(open_server_app(id).unwrap_err().code, "refused", "{id}");
+            for what in [Open::Move(id), Open::Server(id)] {
+                assert_eq!(open_server_app(what).unwrap_err().code, "refused", "{id}");
+            }
         }
+    }
+
+    #[test]
+    fn reads_the_servers_of_the_other_app() {
+        let folder = std::env::temp_dir().join(format!("tsuzunowa-known-{}", std::process::id()));
+        assert!(servers(&folder).is_empty());
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("servers.json");
+        fs::write(&path, "{").unwrap();
+        assert!(servers(&folder).is_empty());
+        let list = r#"{"servers":[{"id":"a1","origin":"https://a.example.com"}],"removed":["b"]}"#;
+        fs::write(&path, list).unwrap();
+        let known = servers(&folder);
+        assert_eq!(known.len(), 1);
+        assert_eq!(known[0].origin, "https://a.example.com");
+        fs::remove_dir_all(folder).unwrap();
     }
 }

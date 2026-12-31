@@ -171,11 +171,11 @@ impl Moves {
         }
         let workspace = &received["workspaceId"];
         let nodes = received["nodes"].as_object();
-        if !workspace.as_str().is_some_and(is_id)
+        if !workspace.as_str().is_some_and(is_node_id)
             || !nodes.is_some_and(|nodes| {
                 nodes
                     .iter()
-                    .all(|(from, to)| is_id(from) && to.as_str().is_some_and(is_id))
+                    .all(|(from, to)| is_node_id(from) && to.as_str().is_some_and(is_node_id))
             })
         {
             return Err("It is not said where the pages are.".into());
@@ -219,6 +219,10 @@ impl Moves {
             return Ok(Answer::Value(moves.collect()));
         }
         let id = asked["id"].as_str().unwrap_or_default();
+        // The library deletes the folder of one it cancelled.
+        if op == "isCancelled" && !self.place(id)?.exists() {
+            return Ok(Answer::Value(json!(true)));
+        }
         if self.target(id)?.as_deref() != Some(origin) {
             return Err("There is no such move.".into());
         }
@@ -248,6 +252,12 @@ impl Moves {
         };
         Ok(Answer::Value(value))
     }
+}
+
+/// What the library takes for one. It puts them into links.
+fn is_node_id(id: &str) -> bool {
+    let is_plain = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
+    (1..=64).contains(&id.len()) && id.bytes().all(is_plain)
 }
 
 fn read_part(path: &Path, asked: &Value) -> Result<Vec<u8>, String> {
@@ -384,6 +394,11 @@ mod tests {
         assert_eq!(moves.for_server(HERE).len(), 1);
         ask(&moves, json!({ "op": "clean", "id": "one" })).unwrap();
         assert!(!moves.folder.join("one").exists());
+
+        assert_eq!(
+            ask(&moves, json!({ "op": "isCancelled", "id": "one" })).unwrap(),
+            true
+        );
 
         // Nothing makes the folder again.
         assert!(ask(&moves, write).is_err());

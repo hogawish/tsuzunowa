@@ -6,26 +6,31 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const FILE = /^(licen[cs]e|copying|unlicense|copyright|notice)([-_.].*)?$/i;
-const own = 'tsuzunowa';
+const own = ['tsuzunowa', 'tsuzunowa-server'];
 const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const clean = (text) => text.replace(/\r\n?/g, '\n').trim();
 
-const { packages } = JSON.parse(
-  execFileSync(
-    'cargo',
-    [
-      'metadata',
-      '--locked',
-      '--format-version=1',
-      '--filter-platform=x86_64-pc-windows-msvc',
-      `--manifest-path=${join(import.meta.dirname, 'src-tauri/Cargo.toml')}`,
-    ],
-    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
-  )
-);
+const readPackages = (folder) =>
+  JSON.parse(
+    execFileSync(
+      'cargo',
+      [
+        'metadata',
+        '--locked',
+        '--format-version=1',
+        '--filter-platform=x86_64-pc-windows-msvc',
+        `--manifest-path=${join(import.meta.dirname, folder, 'Cargo.toml')}`,
+      ],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
+    )
+  ).packages;
 
-const crates = packages
-  .filter(({ name }) => name !== own)
+// The two programs have most of their parts in common.
+const packages = new Map(
+  ['src-tauri', 'server'].flatMap(readPackages).map((part) => [part.id, part])
+);
+const crates = [...packages.values()]
+  .filter(({ name }) => !own.includes(name))
   .map((crate) => {
     const folder = dirname(crate.manifest_path);
     const files = readdirSync(folder, { withFileTypes: true })

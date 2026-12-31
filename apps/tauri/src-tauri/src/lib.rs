@@ -17,6 +17,7 @@ use tauri::{Manager, State, Url, WebviewWindow};
 use database::{Answer, Databases, Param};
 use dialog::Ask;
 use failure::{Failure, Outcome};
+use handoff::{Open, Server};
 use places::Places;
 
 #[tauri::command]
@@ -130,7 +131,19 @@ fn server_app_exists() -> bool {
 
 #[tauri::command]
 fn server_app_open(id: String) -> Outcome<()> {
-    handoff::open_server_app(&id)
+    handoff::open_server_app(Open::Move(&id))
+}
+
+#[tauri::command(async)]
+fn servers_list(app: tauri::AppHandle) -> Outcome<Vec<Server>> {
+    let folder = find_servers_folder(&app).map_err(|error| Failure::new("io", error))?;
+    Ok(handoff::servers(&folder))
+}
+
+/// Opens a server of that list, or the list itself.
+#[tauri::command]
+fn server_open(id: Option<String>) -> Outcome<()> {
+    handoff::open_server_app(id.as_deref().map_or(Open::List, Open::Server))
 }
 
 /// Paths are not always ASCII, which is all that a header can carry.
@@ -277,6 +290,15 @@ fn find_data_folder(app: &tauri::App) -> tauri::Result<PathBuf> {
     Ok(app.path().config_dir()?.join("Tsuzunowa"))
 }
 
+/// Where the app that opens a server keeps its list.
+fn find_servers_folder(app: &tauri::AppHandle) -> tauri::Result<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(folder) = std::env::var_os("TSUZUNOWA_TEST_DATA") {
+        return Ok(PathBuf::from(folder).with_file_name("servers"));
+    }
+    Ok(app.path().config_dir()?.join("Tsuzunowa Servers"))
+}
+
 /// Out of reach of the page. What is lost with it can be chosen again.
 fn find_settings_folder(app: &tauri::App) -> tauri::Result<PathBuf> {
     #[cfg(debug_assertions)]
@@ -361,6 +383,8 @@ pub fn run() {
             file_hash,
             server_app_exists,
             server_app_open,
+            servers_list,
+            server_open,
             choose_save,
             choose_library,
             choose_folder,

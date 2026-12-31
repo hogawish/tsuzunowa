@@ -33,7 +33,7 @@ pub fn browser_args(origin: Option<&Url>) -> String {
          --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE {OWN_HOST}, EXCLUDE ipc.localhost, EXCLUDE {host}\""
     );
     #[cfg(debug_assertions)]
-    if let Ok(more) = std::env::var("TSUZUNOWA_TEST_ARGS") {
+    if let Ok(more) = std::env::var("TSUZUNOWA_TEST_SERVER_ARGS") {
         return format!("{args} {more}");
     }
     args

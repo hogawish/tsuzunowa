@@ -72,3 +72,41 @@ the person who moves the page.
   when a copy of the library is restored on another device.
 - When an earlier copy of the library is restored that knows nothing of a move,
   the move is cancelled.
+
+## What the server app does
+
+- It is told which move by `--move <id>`. With one server in its list it takes
+  that one, and with several it asks. Then it writes `target.json`, once.
+- The page of that server gets `window.tsuzunowaMoves`. No other page does, and
+  it reaches no move to another server. In a browser it is not there.
+
+```ts
+type Moves = {
+  /** Not finished yet, or cancelled with something left to remove. */
+  list(): Promise<{ id: string; name: string; size: number; sha256: string }[]>;
+  /** Calls when another one comes. The answer stops that. */
+  onArrive(call: () => void): () => void;
+  /** Part of pages.zip, up to 8 MB. */
+  readFile(id: string, offset: number, length: number): Promise<ArrayBuffer>;
+  readProgress(id: string): Promise<string | null>;
+  /** Up to 16 MB. Fails once the move has ended. */
+  writeProgress(id: string, text: string): Promise<void>;
+  /** Also when the folder is gone. */
+  isCancelled(id: string): Promise<boolean>;
+  /** Answers how it ended, which may be that it was cancelled before. */
+  finish(
+    id: string,
+    received: {
+      sha256: string;
+      workspaceId: string;
+      nodes: Record<string, string>;
+    }
+  ): Promise<'received' | 'cancelled'>;
+  cancel(id: string): Promise<'received' | 'cancelled'>;
+  /** After a cancelled one was removed from the server. Deletes the folder. */
+  clean(id: string): Promise<void>;
+};
+```
+
+- `progress.json` has to be there before anything is written to the server. The
+  library deletes the folder of a cancelled move without one.

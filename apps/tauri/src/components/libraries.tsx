@@ -1,4 +1,4 @@
-import { FolderInput, LibraryBig, Plus } from 'lucide-react';
+import { FolderInput, Globe, LibraryBig, Plus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import {
@@ -7,7 +7,7 @@ import {
   LibraryErrorCode,
   LibraryManifest,
 } from '@colanode/client/services';
-import { LibraryApp } from '@colanode/tauri/services/start';
+import { KnownServer, LibraryApp } from '@colanode/tauri/services/start';
 import { LibraryBackups } from '@colanode/ui/components/libraries/library-backups';
 import {
   AlertDialog,
@@ -46,6 +46,7 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
   // A file whose library is on this PC already.
   const [known, setKnown] = useState<string>();
   const [backups, setBackups] = useState<LibraryBackup[]>([]);
+  const [servers, setServers] = useState<KnownServer[] | null>(null);
 
   useEffect(() => {
     app.libraries.list().then((found) => {
@@ -53,6 +54,14 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
     }, setFailure);
     if (app.failedId)
       app.libraries.listBackups(app.failedId).then(setBackups, () => {});
+  }, [app]);
+
+  useEffect(() => {
+    // Servers are added in another app, and a person comes back from there.
+    const look = () => void app.listServers().then(setServers, () => {});
+    look();
+    window.addEventListener('focus', look);
+    return () => window.removeEventListener('focus', look);
   }, [app]);
 
   const enter = async (find: () => Promise<string | null>) => {
@@ -160,6 +169,7 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
           <FolderInput />
           Restore from an exported file…
         </Button>
+        {servers && <Servers servers={servers} open={app.openServer} />}
       </div>
       <AlertDialog
         open={!!known}
@@ -193,5 +203,49 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
         </AlertDialogContent>
       </AlertDialog>
     </main>
+  );
+};
+
+/** Shared workspaces, which another app opens. */
+const Servers = ({
+  servers,
+  open,
+}: {
+  servers: KnownServer[];
+  open: LibraryApp['openServer'];
+}) => {
+  const [failed, setFailed] = useState(false);
+  const start = (id?: string) => {
+    setFailed(false);
+    open(id).catch((error) => {
+      console.error('Could not open the server.', error);
+      setFailed(true);
+    });
+  };
+  return (
+    <section
+      aria-label="Shared workspaces"
+      className="flex flex-col gap-1 border-t pt-6"
+    >
+      {servers.map(({ id, origin }) => (
+        <Button
+          key={id}
+          variant="outline"
+          className="w-full justify-start"
+          onClick={() => start(id)}
+        >
+          <Globe />
+          <span className="truncate">{origin.replace('https://', '')}</span>
+        </Button>
+      ))}
+      <Button variant="ghost" onClick={() => start()}>
+        {servers.length > 0 ? 'Edit servers…' : 'Open a shared workspace…'}
+      </Button>
+      {failed && (
+        <p role="alert" className="text-sm text-destructive">
+          The server could not be opened. Please try again.
+        </p>
+      )}
+    </section>
   );
 };

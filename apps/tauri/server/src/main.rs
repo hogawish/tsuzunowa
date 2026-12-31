@@ -157,6 +157,9 @@ fn folders() -> Result<(PathBuf, PathBuf, PathBuf), String> {
     #[cfg(debug_assertions)]
     if let Some(folder) = std::env::var_os("TSUZUNOWA_TEST_DATA") {
         let folder = PathBuf::from(folder);
+        // The test of the other app sets it, and it would win over the folders
+        // of the windows here. No other thread is there yet.
+        unsafe { std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER") };
         let own = folder.with_file_name("servers");
         return Ok((folder, own.clone(), own.join("data")));
     }
