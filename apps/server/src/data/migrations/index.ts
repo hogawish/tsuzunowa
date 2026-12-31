@@ -80,6 +80,7 @@ import { keepContentReviews } from './00092-keep-content-reviews';
 import { createSpaceDownloadLimits } from './00093-create-space-download-limits';
 import { createServerOperatorVisits } from './00094-create-server-operator-visits';
 import { createWorkspaceRequests } from './00097-create-workspace-requests';
+import { createWorkspaceMoves } from './00098-create-workspace-moves';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -167,4 +168,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00093_create_space_download_limits': createSpaceDownloadLimits,
   '00094_create_server_operator_visits': createServerOperatorVisits,
   '00097_create_workspace_requests': createWorkspaceRequests,
+  '00098_create_workspace_moves': createWorkspaceMoves,
 };

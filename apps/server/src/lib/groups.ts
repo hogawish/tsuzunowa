@@ -9,6 +9,7 @@ import {
   type NodeAttributes,
   UserStatus,
   WorkspaceStatus,
+  openWorkspaceStatuses,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
@@ -122,7 +123,7 @@ export const getRootSyncAccess = async (
     .where('users.workspace_id', '=', workspaceId)
     .where('users.status', '=', UserStatus.Active)
     .where('users.role', '!=', 'none')
-    .where('workspaces.status', '=', WorkspaceStatus.Active)
+    .where('workspaces.status', 'in', openWorkspaceStatuses)
     .executeTakeFirst();
   if (!member) return false;
   const root = await db
@@ -232,7 +233,7 @@ const findDocumentSyncReaders = (
     .where('user.id', 'in', userIds)
     .where('user.status', '=', UserStatus.Active)
     .where('user.role', '!=', 'none')
-    .where('workspace.status', '=', WorkspaceStatus.Active)
+    .where('workspace.status', 'in', openWorkspaceStatuses)
     .execute();
 
 type DocumentSyncCheck = {

@@ -105,7 +105,10 @@ export const findOnlyOwnedWorkspaces = async (
     .where('owner.account_id', 'in', accountIds)
     .where('owner.role', '=', 'owner')
     .where('owner.status', '=', UserStatus.Active)
-    .where('workspace.status', '!=', WorkspaceStatus.Inactive)
+    .where('workspace.status', 'not in', [
+      WorkspaceStatus.Inactive,
+      WorkspaceStatus.Moving,
+    ])
     // Workspaces made before kinds existed have none and may be shared.
     .where('workspace.kind', 'is distinct from', 'personal')
     .where((eb) =>

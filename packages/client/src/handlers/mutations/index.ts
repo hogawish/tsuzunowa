@@ -4,9 +4,9 @@ import { MutationMap } from '@colanode/client/mutations';
 import { AppService } from '@colanode/client/services';
 
 import { AccountApprovalMutationHandler } from './accounts/account-approval';
-import { AccountSuspensionMutationHandler } from './accounts/account-suspension';
 import { AccountLogoutMutationHandler } from './accounts/account-logout';
 import { AccountPasswordChangeMutationHandler } from './accounts/account-password-change';
+import { AccountSuspensionMutationHandler } from './accounts/account-suspension';
 import { AccountUpdateMutationHandler } from './accounts/account-update';
 import { AccountVerificationMutationHandler } from './accounts/account-verification';
 import { AgentKeyMutationHandler } from './accounts/agent-key';
@@ -27,6 +27,7 @@ import {
 } from './accounts/server-operators';
 import { ServerStorageMutationHandler } from './accounts/server-storage';
 import { WorkspaceCreationGrantMutationHandler } from './accounts/workspace-creation-grant';
+import { WorkspaceMoveMutationHandler } from './accounts/workspace-moves';
 import {
   WorkspaceRequestDecisionMutationHandler,
   WorkspaceRequestMutationHandler,
@@ -163,6 +164,7 @@ export const buildMutationHandlerMap = (
     'account.password.change': new AccountPasswordChangeMutationHandler(app),
     'account.approval': new AccountApprovalMutationHandler(app),
     'workspace.request': new WorkspaceRequestMutationHandler(app),
+    'workspace.move': new WorkspaceMoveMutationHandler(app),
     'workspace.request.decide': new WorkspaceRequestDecisionMutationHandler(
       app
     ),

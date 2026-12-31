@@ -1,8 +1,11 @@
+import type { Transaction } from 'kysely';
+
 import {
   AccountStatus,
   IdType,
   generateId,
   WorkspaceCreateInput,
+  type WorkspaceKind,
   WorkspaceOutput,
   WorkspaceStatus,
   UserStatus,
@@ -11,8 +14,9 @@ import { database } from '@colanode/server/data/database';
 import {
   SelectAccount,
   type DatabaseSchema,
+  type SelectUser,
+  type SelectWorkspace,
 } from '@colanode/server/data/schema';
-import type { Transaction } from 'kysely';
 import {
   generateInitialMessageBlocks,
   generateWelcomePageBlocks,
@@ -25,6 +29,75 @@ import {
 import { createDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { createNode, persistNodeCreation } from '@colanode/server/lib/nodes';
+
+/** Adds a workspace with nobody in it but its owner. */
+export const insertOwnedWorkspace = async (
+  tx: Transaction<DatabaseSchema>,
+  account: SelectAccount,
+  {
+    id,
+    userId,
+    ...input
+  }: WorkspaceCreateInput & {
+    id: string;
+    userId: string;
+    kind: WorkspaceKind;
+    status: WorkspaceStatus;
+  }
+) => {
+  const date = new Date();
+  const workspace = await tx
+    .insertInto('workspaces')
+    .values({
+      id,
+      kind: input.kind,
+      name: input.name,
+      description: input.description,
+      avatar: input.avatar,
+      created_at: date,
+      created_by: account.id,
+      status: input.status,
+      max_file_size: config.workspace.maxFileSize,
+    })
+    .returningAll()
+    .executeTakeFirstOrThrow();
+  const user = await tx
+    .insertInto('users')
+    .values({
+      id: userId,
+      account_id: account.id,
+      workspace_id: id,
+      role: 'owner',
+      name: account.name,
+      email: account.email,
+      avatar: account.avatar,
+      created_at: date,
+      created_by: account.id,
+      status: UserStatus.Active,
+      max_file_size: '0',
+      storage_limit: '0',
+    })
+    .returningAll()
+    .executeTakeFirstOrThrow();
+  return { workspace, user };
+};
+
+export const toWorkspaceOutput = (
+  workspace: SelectWorkspace,
+  user: SelectUser
+): WorkspaceOutput => ({
+  id: workspace.id,
+  kind: workspace.kind ?? undefined,
+  name: workspace.name,
+  description: workspace.description,
+  avatar: workspace.avatar,
+  status: workspace.status,
+  user: {
+    id: user.id,
+    accountId: user.account_id,
+    role: user.role,
+  },
+});
 
 export const createWorkspace = async (
   account: SelectAccount,
@@ -46,7 +119,6 @@ export const createWorkspace = async (
   } = {}
 ): Promise<WorkspaceOutput | 'personal-limit' | null> => {
   const kind = onSignIn ? 'personal' : (input.kind ?? 'team');
-  const date = new Date();
   const workspaceId = generateId(IdType.Workspace);
   const userId = generateId(IdType.User);
   const spaceId = generateId(IdType.Space);
@@ -83,6 +155,16 @@ export const createWorkspace = async (
         .where('account_id', '=', account.id)
         .where('status', '=', UserStatus.Active)
         .where('role', '!=', 'none')
+        // One that is still being moved in is not there for anybody yet.
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom('workspaces')
+              .select('workspaces.id')
+              .whereRef('workspaces.id', '=', 'users.workspace_id')
+              .where('workspaces.status', '!=', WorkspaceStatus.Moving)
+          )
+        )
         .selectAll()
         .executeTakeFirst();
       if (user) {
@@ -104,40 +186,15 @@ export const createWorkspace = async (
       return null;
     }
 
-    const workspace = await tx
-      .insertInto('workspaces')
-      .values({
-        id: workspaceId,
-        kind,
-        name: input.name,
-        description: input.description,
-        avatar: input.avatar,
-        created_at: date,
-        created_by: account.id,
-        status: WorkspaceStatus.Active,
-        max_file_size: config.workspace.maxFileSize,
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
-
-    const user = await tx
-      .insertInto('users')
-      .values({
-        id: userId,
-        account_id: account.id,
-        workspace_id: workspaceId,
-        role: 'owner',
-        name: account.name,
-        email: account.email,
-        avatar: account.avatar,
-        created_at: date,
-        created_by: account.id,
-        status: UserStatus.Active,
-        max_file_size: '0',
-        storage_limit: '0',
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    const { workspace, user } = await insertOwnedWorkspace(tx, account, {
+      id: workspaceId,
+      userId,
+      kind,
+      name: input.name,
+      description: input.description,
+      avatar: input.avatar,
+      status: WorkspaceStatus.Active,
+    });
     if (onCreated) {
       initialSpaceResult = await persistNodeCreation(tx, initialSpace);
       if (!initialSpaceResult)
@@ -148,19 +205,7 @@ export const createWorkspace = async (
   });
   if (membership === null || typeof membership === 'string') return membership;
   const { workspace, user, created } = membership;
-  const output: WorkspaceOutput = {
-    id: workspace.id,
-    kind: workspace.kind ?? undefined,
-    name: workspace.name,
-    description: workspace.description,
-    avatar: workspace.avatar,
-    status: workspace.status,
-    user: {
-      id: user.id,
-      accountId: user.account_id,
-      role: user.role,
-    },
-  };
+  const output = toWorkspaceOutput(workspace, user);
   if (!created) return output;
 
   let createSpaceOutput: boolean;

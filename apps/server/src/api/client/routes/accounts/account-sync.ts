@@ -6,6 +6,7 @@ import {
   WorkspaceRole,
   ApiErrorCode,
   UserStatus,
+  WorkspaceStatus,
   accountSyncOutputSchema,
   apiErrorOutputSchema,
   canSeeEmailAddresses,
@@ -71,6 +72,7 @@ export const accountSyncRoute: FastifyPluginCallbackZod = (
       }
 
       const workspaceOutputs: WorkspaceOutput[] = [];
+      const moving: string[] = [];
       const users = await database
         .selectFrom('users')
         .leftJoin('accounts as inviters', (join) =>
@@ -97,6 +99,11 @@ export const accountSyncRoute: FastifyPluginCallbackZod = (
           const workspace = workspaces.find((w) => w.id === user.workspace_id);
 
           if (!workspace) {
+            continue;
+          }
+          // Only the device it is moved from has a use for it now.
+          if (workspace.status === WorkspaceStatus.Moving) {
+            moving.push(user.id);
             continue;
           }
 
@@ -129,6 +136,7 @@ export const accountSyncRoute: FastifyPluginCallbackZod = (
           avatar: account.avatar,
         },
         workspaces: workspaceOutputs,
+        ...(moving.length > 0 && { moving }),
       };
 
       return output;

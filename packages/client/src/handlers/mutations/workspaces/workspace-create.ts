@@ -1,12 +1,11 @@
-import { eventBus } from '@colanode/client/lib/event-bus';
 import { parseApiError } from '@colanode/client/lib/ky';
-import { mapWorkspace } from '@colanode/client/lib/mappers';
 import { MutationHandler } from '@colanode/client/lib/types';
 import { MutationError, MutationErrorCode } from '@colanode/client/mutations';
 import {
   WorkspaceCreateMutationInput,
   WorkspaceCreateMutationOutput,
 } from '@colanode/client/mutations/workspaces/workspace-create';
+import { addWorkspaceToDevice } from '@colanode/client/services/accounts/account-workspace';
 import { AppService } from '@colanode/client/services/app-service';
 import { WorkspaceCreateInput, WorkspaceOutput } from '@colanode/core';
 
@@ -43,27 +42,7 @@ export class WorkspaceCreateMutationHandler implements MutationHandler<Workspace
         })
         .json<WorkspaceOutput>();
 
-      // An account sync that is still waiting does not know this workspace.
-      this.app.accountSessions.confirmWorkspace(response.user.id);
-
-      const createdWorkspace = await this.app.database
-        .insertInto('workspaces')
-        .returningAll()
-        .values({
-          user_id: response.user.id,
-          workspace_id: response.id,
-          account_id: response.user.accountId,
-          name: response.name,
-          description: response.description,
-          avatar: response.avatar,
-          role: response.user.role,
-          max_file_size: response.maxFileSize,
-          created_at: new Date().toISOString(),
-          status: response.status,
-          kind: response.kind,
-        })
-        .onConflict((cb) => cb.doNothing())
-        .executeTakeFirst();
+      const createdWorkspace = await addWorkspaceToDevice(this.app, response);
 
       if (!createdWorkspace) {
         throw new MutationError(
@@ -71,14 +50,6 @@ export class WorkspaceCreateMutationHandler implements MutationHandler<Workspace
           'Something went wrong updating the workspace. Please try again later.'
         );
       }
-
-      await this.app.initWorkspace(createdWorkspace);
-
-      const workspace = mapWorkspace(createdWorkspace);
-      eventBus.publish({
-        type: 'workspace.created',
-        workspace: workspace,
-      });
 
       return {
         id: createdWorkspace.workspace_id,

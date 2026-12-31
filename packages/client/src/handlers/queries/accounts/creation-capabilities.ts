@@ -4,11 +4,13 @@ import { z } from 'zod/v4';
 import { WorkspaceQueryHandlerBase } from '@colanode/client/handlers/queries/workspace-query-handler-base';
 import type { QueryHandler } from '@colanode/client/lib/types';
 import type { CreationCapabilityQueryInput } from '@colanode/client/queries';
+import { workspaceMovePermissionSchema } from '@colanode/core';
 
 const workspaceOutput = z.object({
   createWorkspace: z.boolean(),
   manageWorkspaceCreation: z.boolean().optional(),
   requestWorkspace: z.boolean().optional(),
+  moveWorkspace: workspaceMovePermissionSchema.optional(),
   personalWorkspace: z
     .object({
       used: z.int().nonnegative(),

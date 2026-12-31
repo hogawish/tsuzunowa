@@ -8,6 +8,7 @@ import {
   type WorkspaceRequest,
   type WorkspaceRequestInput,
   type WorkspaceRequestPage,
+  WorkspaceStatus,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
@@ -15,6 +16,7 @@ import { canDelegateManagement } from '@colanode/server/lib/agent-management';
 import { config } from '@colanode/server/lib/config';
 import { canCreateWorkspace } from '@colanode/server/lib/creation-policy';
 import { isServerOperator } from '@colanode/server/lib/server-operators';
+import { cleanDeletedWorkspace } from '@colanode/server/lib/workspace-deletion';
 import { createWorkspace } from '@colanode/server/lib/workspaces';
 
 type Row = Selectable<DatabaseSchema['workspace_requests']>;
@@ -159,23 +161,57 @@ const lockRequest = (tx: Tx, id: string) =>
     .forUpdate()
     .executeTakeFirst();
 
-export const withdrawWorkspaceRequest = (
+/**
+ * Ends a request. When it is being moved in, what is here of it goes too, and
+ * the workspace stays on the device it comes from.
+ */
+const endRequest = async (
+  tx: Tx,
+  row: Row,
+  end: { state: 'withdrawn' | 'revoked'; ended_by: string; reason?: string }
+) => {
+  const workspaceId = row.state === 'moving' ? row.workspace_id : null;
+  if (workspaceId)
+    await tx
+      .deleteFrom('workspaces')
+      .where('id', '=', workspaceId)
+      .where('status', '=', WorkspaceStatus.Moving)
+      .execute();
+  await tx
+    .updateTable('workspace_requests')
+    .set({
+      ...end,
+      ended_at: new Date(),
+      ...(workspaceId && { workspace_id: null }),
+    })
+    .where('id', '=', row.id)
+    .execute();
+  return { workspaceId };
+};
+
+const cleanAfter = async <T extends string>(
+  result: { workspaceId: string | null } | T
+): Promise<T | null> => {
+  if (typeof result === 'string') return result;
+  if (result.workspaceId) await cleanDeletedWorkspace(result.workspaceId);
+  return null;
+};
+
+export const withdrawWorkspaceRequest = async (
   accountId: string,
   id: string
-): Promise<'withdrawn' | WorkspaceRequestRefusal> =>
-  database.transaction().execute(async (tx) => {
+): Promise<'withdrawn' | WorkspaceRequestRefusal> => {
+  const result = await database.transaction().execute(async (tx) => {
     const row = await lockRequest(tx, id);
     // The request of somebody else is not told apart from one that never was.
     if (!row || row.account_id !== accountId) return 'missing';
     if (row.state === 'withdrawn') return 'withdrawn';
-    if (row.state !== 'waiting' && row.state !== 'approved') return 'changed';
-    await tx
-      .updateTable('workspace_requests')
-      .set({ state: 'withdrawn', ended_by: accountId, ended_at: new Date() })
-      .where('id', '=', id)
-      .execute();
-    return 'withdrawn';
+    if (!['waiting', 'approved', 'moving'].includes(row.state))
+      return 'changed';
+    return endRequest(tx, row, { state: 'withdrawn', ended_by: accountId });
   });
+  return (await cleanAfter(result)) ?? 'withdrawn';
+};
 
 const isAdministrator = (tx: Tx, accountId: string) =>
   canDelegateManagement(tx, accountId, null);
@@ -358,30 +394,22 @@ export const returnWorkspaceRequest = (
     return 'returned';
   });
 
-/** Takes back an approval that was not used yet. */
-export const revokeWorkspaceRequest = (
+/** Takes back an approval, and stops the move that uses it. */
+export const revokeWorkspaceRequest = async (
   actorId: string,
   id: string,
   reason: string
-): Promise<'revoked' | WorkspaceRequestRefusal> =>
-  database.transaction().execute(async (tx) => {
+): Promise<'revoked' | WorkspaceRequestRefusal> => {
+  const result = await database.transaction().execute(async (tx) => {
     if (!areWorkspaceRequestsEnabled()) return 'disabled';
     if (!(await isAdministrator(tx, actorId))) return 'denied';
     const row = await lockRequest(tx, id);
     if (!row) return 'missing';
-    if (row.state !== 'approved') return 'changed';
-    await tx
-      .updateTable('workspace_requests')
-      .set({
-        state: 'revoked',
-        reason,
-        ended_by: actorId,
-        ended_at: new Date(),
-      })
-      .where('id', '=', id)
-      .execute();
-    return 'revoked';
+    if (row.state !== 'approved' && row.state !== 'moving') return 'changed';
+    return endRequest(tx, row, { state: 'revoked', reason, ended_by: actorId });
   });
+  return (await cleanAfter(result)) ?? 'revoked';
+};
 
 /**
  * The approval a workspace on a device is moved in with, locked until the

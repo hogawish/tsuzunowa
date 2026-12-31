@@ -9,6 +9,7 @@ import {
   type WorkspaceKind,
   type WorkspaceRole,
   WorkspaceStatus,
+  openWorkspaceStatuses,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
@@ -156,10 +157,11 @@ const readSpacePolicyMember = (
     .select([
       'workspaces.space_creation_admins_only as adminsOnly',
       'workspaces.space_creation_selected as selected',
+      'workspaces.status',
       'users.role',
     ])
     .where('workspaces.id', '=', id)
-    .where('workspaces.status', '=', WorkspaceStatus.Active)
+    .where('workspaces.status', 'in', openWorkspaceStatuses)
     .where('users.id', '=', user.id)
     .where('users.account_id', '=', user.accountId)
     .where('users.status', '=', UserStatus.Active);
@@ -217,6 +219,8 @@ export const canCreateSpace = async (
     trx ? 'creation' : undefined
   );
   if (!member) return false;
+  // Its spaces come with it. Who may add others is asked once it is open.
+  if (member.status === WorkspaceStatus.Moving) return true;
   // A statement of its own: after waiting for the lock above, it sees who was
   // removed in the meantime.
   const chosen = await (trx ?? database)

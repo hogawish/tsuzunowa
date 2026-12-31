@@ -246,7 +246,8 @@ export const WorkspaceRequests = ({ accountId }: { accountId: string }) => {
                       {request.reason && <p>{request.reason}</p>}
                       <Contents request={request} />
                     </div>
-                    {request.state === 'approved' &&
+                    {(request.state === 'approved' ||
+                      request.state === 'moving') &&
                       explaining !== request.id && (
                         <Button
                           size="sm"
@@ -254,13 +255,13 @@ export const WorkspaceRequests = ({ accountId }: { accountId: string }) => {
                           disabled={isPending}
                           onClick={() => setExplaining(request.id)}
                         >
-                          Take back
+                          {takeBack(request)}
                         </Button>
                       )}
                   </div>
                   {explaining === request.id && (
                     <ReasonForm
-                      label="Take back"
+                      label={takeBack(request)}
                       isPending={isPending}
                       onSend={(reason) =>
                         decide(request.id, { action: 'revoke', reason })
@@ -282,6 +283,10 @@ export const WorkspaceRequests = ({ accountId }: { accountId: string }) => {
     </section>
   );
 };
+
+/** What has arrived of one that is moving in goes with the approval. */
+const takeBack = ({ state }: AdministeredWorkspaceRequest) =>
+  state === 'moving' ? 'Stop' : 'Take back';
 
 const Pages = ({
   after,

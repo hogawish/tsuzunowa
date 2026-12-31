@@ -28,6 +28,7 @@ import {
   nodeTypeHasCollaborators,
   preserveFileUploadDigest,
   UpdateNodeMutationData,
+  WorkspaceStatus,
 } from '@colanode/core';
 import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
@@ -619,6 +620,12 @@ export const createNodeFromMutation = async (
   if (!model.canCreate(canCreateNodeContext)) {
     return MutationStatus.FORBIDDEN;
   }
+
+  if (
+    workspace.status === WorkspaceStatus.Moving &&
+    !workspace.moveAllowance?.(attributes)
+  )
+    return MutationStatus.FORBIDDEN;
 
   // A row made on a device that had not seen a change of a column's type.
   const late = await adaptLateAttributes(null, attributes, tree);

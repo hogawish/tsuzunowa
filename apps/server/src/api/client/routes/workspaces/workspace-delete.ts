@@ -7,8 +7,7 @@ import {
   workspaceOutputSchema,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
-import { eventBus } from '@colanode/server/lib/event-bus';
-import { jobService } from '@colanode/server/services/job-service';
+import { cleanDeletedWorkspace } from '@colanode/server/lib/workspace-deletion';
 
 export const workspaceDeleteRoute: FastifyPluginCallbackZod = (
   instance,
@@ -50,22 +49,6 @@ export const workspaceDeleteRoute: FastifyPluginCallbackZod = (
             .executeTakeFirst()
         );
 
-      await jobService.addJob(
-        {
-          type: 'workspace.clean',
-          workspaceId: workspaceId,
-        },
-        {
-          jobId: `workspace.clean.${workspaceId}`,
-          attempts: 5,
-          backoff: {
-            type: 'exponential',
-            delay: 1000,
-          },
-          delay: 1000,
-        }
-      );
-
       if (!workspace) {
         return reply.code(404).send({
           code: ApiErrorCode.WorkspaceNotFound,
@@ -73,10 +56,7 @@ export const workspaceDeleteRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      eventBus.publish({
-        type: 'workspace.deleted',
-        workspaceId: workspaceId,
-      });
+      await cleanDeletedWorkspace(workspaceId);
 
       return {
         id: workspace.id,

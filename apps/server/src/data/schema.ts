@@ -498,7 +498,22 @@ interface WorkspaceRequestTable {
   ended_by: ColumnType<string | null, never, string>;
   ended_at: ColumnType<Date | null, never, Date>;
   expires_at: ColumnType<Date | null, never, Date>;
-  workspace_id: ColumnType<string | null, never, string>;
+  workspace_id: ColumnType<string | null, never, string | null>;
+}
+
+/** A workspace that came from a device. Hidden until `opened_at` is set. */
+interface WorkspaceMoveTable {
+  workspace_id: ColumnType<string, string, never>;
+  account_id: ColumnType<string, string, never>;
+  /** The number of the move on the device. */
+  move_id: ColumnType<string, string, never>;
+  source_id: ColumnType<string, string, never>;
+  request_id: ColumnType<string | null, string | null, never>;
+  /** Null when nobody had to approve it. */
+  allowed_items: ColumnType<string | null, string | null, never>;
+  allowed_bytes: ColumnType<string | null, string | null, never>;
+  started_at: ColumnType<Date, Date, never>;
+  opened_at: ColumnType<Date | null, never, Date>;
 }
 
 interface ServerOperatorTable {
@@ -987,6 +1002,7 @@ export interface DatabaseSchema {
   server_setup: ServerSetupTable;
   workspace_creation_audit: WorkspaceCreationAuditTable;
   workspace_requests: WorkspaceRequestTable;
+  workspace_moves: WorkspaceMoveTable;
   workspace_space_creators: WorkspaceSpaceCreatorTable;
   space_download_limits: SpaceDownloadLimitTable;
   accounts: AccountTable;

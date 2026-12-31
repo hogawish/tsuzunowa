@@ -6,9 +6,9 @@ import {
   ApiErrorCode,
   FileStatus,
   fileAttributesSchema,
-  WorkspaceStatus,
   type FileAttributes,
   type FileNode,
+  openWorkspaceStatuses,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
@@ -188,7 +188,8 @@ export const reserveFixedUpload = async (
       .forUpdate()
       .executeTakeFirst();
     if (
-      workspace?.status !== WorkspaceStatus.Active ||
+      !workspace ||
+      !openWorkspaceStatuses.includes(workspace.status) ||
       (workspace.kind === 'personal') !== personal
     )
       throw unavailableUpload();

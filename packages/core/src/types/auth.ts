@@ -57,6 +57,8 @@ export type LoginOutput = z.infer<typeof loginOutputSchema>;
 export const accountSyncOutputSchema = z.object({
   account: accountOutputSchema,
   workspaces: z.array(workspaceOutputSchema),
+  /** Of the workspaces that are still being moved in, the ids of the user. */
+  moving: z.array(z.string()).optional(),
   token: z.string().optional(),
 });
 

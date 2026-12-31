@@ -15,6 +15,7 @@ import {
   generateId,
   LoginVerifyOutput,
   trimString,
+  WorkspaceStatus,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type {
@@ -155,6 +156,7 @@ export async function buildLoginSuccessOutput(
     const workspaces = await database
       .selectFrom('workspaces')
       .where('id', 'in', workspaceIds)
+      .where('status', '!=', WorkspaceStatus.Moving)
       .selectAll()
       .execute();
 

@@ -7,6 +7,7 @@ export * from './accounts/workspace-creation-grant';
 export * from './accounts/agent-key';
 export * from './accounts/account-approval';
 export * from './accounts/workspace-requests';
+export * from './accounts/workspace-moves';
 export * from './accounts/account-suspension';
 export * from './accounts/account-verification';
 export * from './accounts/ip-restriction';

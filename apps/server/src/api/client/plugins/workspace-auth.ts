@@ -6,6 +6,7 @@ import {
   UserStatus,
   WorkspaceRole,
   WorkspaceStatus,
+  openWorkspaceStatuses,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
@@ -31,9 +32,30 @@ export const canEnterWorkspace = (member: {
   user_role: string;
   user_status: UserStatus;
 }) =>
-  member.status === WorkspaceStatus.Active &&
+  openWorkspaceStatuses.includes(member.status) &&
   member.user_role !== 'none' &&
   member.user_status === UserStatus.Active;
+
+/**
+ * What a device sends while it moves a workspace in. Whatever else would change
+ * something, such as an invitation, waits until the workspace is open.
+ */
+const moveWrites = [
+  '/mutations',
+  '/files',
+  '/node-ahead',
+  '/node-catch-up',
+  '/node-states',
+  '/database-ahead',
+  '/file-ahead',
+];
+const belongsToMove = (method: string, url = '') => {
+  if (method === 'GET' || method === 'HEAD') return true;
+  const path = url.split('/:workspaceId')[1] ?? '';
+  return moveWrites.some(
+    (allowed) => path === allowed || path.startsWith(`${allowed}/`)
+  );
+};
 
 const workspaceAuthenticatorCallback: FastifyPluginCallback = (
   fastify,
@@ -76,6 +98,15 @@ const workspaceAuthenticatorCallback: FastifyPluginCallback = (
         message: 'You do not have access to this workspace.',
       });
     }
+
+    if (
+      workspace.status === WorkspaceStatus.Moving &&
+      !belongsToMove(request.method, request.routeOptions.url)
+    )
+      return reply.code(409).send({
+        code: ApiErrorCode.BadRequest,
+        message: 'This workspace is still being moved here.',
+      });
 
     const context: WorkspaceContext = {
       id: workspace.workspace_id,

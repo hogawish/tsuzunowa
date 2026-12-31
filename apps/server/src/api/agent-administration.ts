@@ -10,6 +10,7 @@ import {
   hasWorkspaceRole,
   spaceAttributesSchema,
   type SpaceAttributes,
+  WorkspaceStatus,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import { isRaisedWhileSuspended } from '@colanode/server/lib/account-suspension';
@@ -149,6 +150,7 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
         tx
           .selectFrom('workspaces')
           .select(['id', 'name', 'status'])
+          .where('status', '!=', WorkspaceStatus.Moving)
           .orderBy('id')
           .execute()
     );

@@ -83,7 +83,10 @@ export const countSpacesOnlyManagedByAccounts = async (
     .where('users.status', '=', UserStatus.Active)
     .where('users.role', '!=', 'none')
     .where('accounts.status', '=', AccountStatus.Active)
-    .where('workspaces.status', '!=', WorkspaceStatus.Inactive)
+    .where('workspaces.status', 'not in', [
+      WorkspaceStatus.Inactive,
+      WorkspaceStatus.Moving,
+    ])
     // Workspaces made before kinds existed have none and may be shared.
     .where('workspaces.kind', 'is distinct from', 'personal')
     .execute();

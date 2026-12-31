@@ -22,6 +22,7 @@ import {
   LoginSuccessOutput,
   createDebugger,
   Message,
+  WorkspaceStatus,
 } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:account');
@@ -439,6 +440,7 @@ export class AccountService {
                 avatar: workspace.avatar,
                 role: workspace.user.role,
                 kind: workspace.kind,
+                status: workspace.status,
               })
               .where('user_id', '=', workspace.user.id)
               .where('account_id', '=', this.account.id)
@@ -473,12 +475,16 @@ export class AccountService {
           }
         }
 
-        const serverUserIds = new Set(
-          response.workspaces.map((w) => w.user.id)
-        );
+        // One that is still being moved in stays on the device that does it.
+        // The answer to a sign-in does not name it, and the next sync does.
+        const serverUserIds = new Set([
+          ...response.workspaces.map((w) => w.user.id),
+          ...(response.moving ?? []),
+        ]);
         const deletedWorkspaces = currentWorkspaces.filter(
           (workspace) =>
             !serverUserIds.has(workspace.user_id) &&
+            !(session && workspace.status === WorkspaceStatus.Moving) &&
             sessions.canRemoveWorkspace(workspace.user_id, revision)
         );
 

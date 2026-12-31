@@ -5,11 +5,11 @@ import {
   hasNodeRole,
   richTextContentSchema,
   UserStatus,
-  WorkspaceStatus,
   type Block,
   type GroupRole,
   type GroupRoles,
   type RichTextContent,
+  openWorkspaceStatuses,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
@@ -70,7 +70,7 @@ export const getBodyReadScope = async (
     .where('users.workspace_id', '=', workspaceId)
     .where('users.status', '=', UserStatus.Active)
     .where('users.role', '!=', 'none')
-    .where('workspaces.status', '=', WorkspaceStatus.Active)
+    .where('workspaces.status', 'in', openWorkspaceStatuses)
     .executeTakeFirst();
   if (!member) return null;
 

@@ -1,3 +1,5 @@
+import type { WorkspaceMovePermission } from '@colanode/core';
+
 export type CreationCapabilityQueryInput = {
   type: 'creation.capability';
   accountId: string;
@@ -10,6 +12,8 @@ export type WorkspaceCreationCapability = {
   createWorkspace: boolean;
   /** The server takes requests from people who may not create one. */
   requestWorkspace?: boolean;
+  /** Whether a workspace on a device can be moved to the server. */
+  moveWorkspace?: WorkspaceMovePermission;
   personalWorkspace?: { used: number; limit: number };
 };
 

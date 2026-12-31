@@ -40,13 +40,33 @@ kept, and contain no title or text of any page.
 
 ## Requests for a workspace on a device
 
-The API and the table also take a request for a workspace that is on a device
-now, with how many pages and rows, attachments and bytes it holds. No screen
-sends one yet, and moving it is not part of this change.
+A person who moves a workspace from a device here asks on the card of that move.
+The form also says how many pages and rows, attachments and bytes it holds.
+Administrators see that and no page of it.
 
 Approving such a request creates nothing. It is a permission for the person who
 asked, for 30 days, to move in what was asked for and up to 20% more, or 200
 pages and rows and 100 MiB more, whichever is larger. An administrator can take
-it back, with a reason, until it is used. `lockUsableApproval` is the only way to
-use one. It refuses an approval that was taken back, withdrawn, is too old, or
-belongs to someone else.
+it back, with a reason, until it is used, and stop the move after that.
+`lockUsableApproval` is the only way to use one. It refuses an approval that was
+taken back, withdrawn, is too old, or belongs to someone else.
+
+Server administrators need no approval. Everybody else on a managed server does,
+also with workspace creation access. With `"all"` or `"allowlist"`, whoever may
+create workspaces moves one in without asking, and others cannot.
+
+## While a workspace moves in
+
+- `POST /client/v1/accounts/workspace-moves` makes the workspace with the status
+  `Moving`. Asking again with the same `moveId` gives the same one. With
+  `resume` it never makes another: 404 says that the move was stopped.
+- Only its owner can reach it, and only over the routes the move writes to. It is
+  in no list, no administrator page, and in `moving` instead of `workspaces` in
+  the account sync, so an app that does not know it leaves it out.
+- The server counts the spaces, pages and rows and the bytes that arrive, and
+  takes no more than was approved. A move without an approval has no such limit.
+- `…/:moveId/open` makes it an ordinary workspace, once the device has checked
+  that all of it arrived. `…/:moveId/cancel` deletes it as a whole, and the
+  approval can be used again. An opened one cannot be cancelled.
+- A move nobody goes on with stays hidden until its owner cancels it or an
+  administrator stops it. Nothing deletes it by itself.

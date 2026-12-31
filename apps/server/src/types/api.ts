@@ -1,4 +1,5 @@
 import {
+  type NodeAttributes,
   type WorkspaceKind,
   WorkspaceRole,
   WorkspaceStatus,
@@ -14,6 +15,8 @@ export type WorkspaceContext = {
   maxFileSize?: string | null;
   kind?: WorkspaceKind | null;
   status: WorkspaceStatus;
+  /** What may still be added while it is being moved in. */
+  moveAllowance?: (attributes: NodeAttributes) => boolean;
   user: {
     id: string;
     accountId: string;

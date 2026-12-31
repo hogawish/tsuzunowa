@@ -30,8 +30,13 @@ import {
 } from './format';
 import { createFixedId } from './ids';
 import { readBlockIcon } from './mapping';
-import type { LibraryMove, LibraryMoves, MoveProgress } from './moves';
-import { planTransfer, type PlannedItem } from './plan';
+import type {
+  LibraryMove,
+  LibraryMoves,
+  MoveProgress,
+  WorkspaceMoveProgress,
+} from './moves';
+import { planTransfer, type PlannedItem, type PlannedSpace } from './plan';
 import type { TransferArchive } from './read';
 
 export type MoveStatus =
@@ -60,6 +65,23 @@ const titleOf = (name: string) => `“${name || 'Untitled'}”`;
 const reasonOf = (cause: unknown) =>
   cause instanceof Error && cause.message ? cause.message : 'Unknown reason.';
 
+type SpaceStep = PlannedSpace & {
+  isSpace: true;
+  views: [];
+  files: [];
+  buildBody: null;
+};
+type Step = PlannedItem | SpaceStep;
+
+const spaceStep = (space: PlannedSpace): SpaceStep => ({
+  ...space,
+  isSpace: true,
+  views: [],
+  files: [],
+  buildBody: null,
+});
+const isSpace = (step: Step): step is SpaceStep => 'isSpace' in step;
+
 /** Decides everything about a move that is not in its file. */
 export const planMove = (
   manifest: TransferManifest,
@@ -68,11 +90,16 @@ export const planMove = (
     parentId,
     workspaceId,
     people,
-  }: Pick<MoveProgress, 'parentId' | 'workspaceId' | 'people'>
+    ownerId,
+  }: Pick<MoveProgress, 'parentId' | 'workspaceId' | 'people'> & {
+    /** Who gets the spaces of a whole workspace. */
+    ownerId?: string;
+  }
 ) => {
   const newId = createFixedId(`${moveId}:${workspaceId}`, manifest.exportedAt);
   const plan = planTransfer(manifest, {
     parentId,
+    ownerId,
     workspaceId,
     people: new Map(Object.entries(people)),
     // The library shares no page with a server.
@@ -80,11 +107,16 @@ export const planMove = (
     newId,
     sourceHasNoAddress: true,
   });
-  return { ...plan, fileId: (id: string) => newId(IdType.File, id) };
+  return {
+    ...plan,
+    // Spaces are written like everything else, before what is in them.
+    steps: [...plan.spaces.map(spaceStep), ...plan.items],
+    fileId: (id: string) => newId(IdType.File, id),
+  };
 };
 type MovePlan = ReturnType<typeof planMove>;
 
-const plannedIds = (item: PlannedItem, plan: MovePlan) => [
+const plannedIds = (item: Step, plan: MovePlan) => [
   item.id,
   ...item.views.map((view) => view.id),
   ...item.files.map((file) => plan.fileId(file.id)),
@@ -125,14 +157,23 @@ export const beginMove = (
 // the server is asked about at most this many texts that were never begun.
 const NOTED_AHEAD = 50;
 
-type Move = {
+type Context<T> = {
   moves: LibraryMoves;
-  move: LibraryMove;
+  move: Pick<LibraryMove, 'id' | 'sha256'>;
   accountId: string;
-  progress: MoveProgress;
+  progress: T;
   signal?: AbortSignal;
   onStatus?: (status: MoveStatus) => void;
 };
+type Move = Context<MoveProgress>;
+type StartedWorkspace = WorkspaceMoveProgress & {
+  workspaceId: string;
+  userId: string;
+};
+type WholeMove = Context<StartedWorkspace>;
+type AnyMove = Context<
+  Pick<MoveProgress, 'userId' | 'workspaceId' | 'icons' | 'begun'>
+>;
 
 const run = async <T>(
   result: Promise<
@@ -147,7 +188,7 @@ const run = async <T>(
 
 /** What an item is stored as, once the ids of its uploads are known. */
 const finalContent = (
-  item: PlannedItem,
+  item: Step,
   plan: MovePlan,
   icons: Readonly<Record<string, string>>
 ) => {
@@ -165,7 +206,7 @@ const finalContent = (
     attributes = (icon ? { ...rest, avatar: icon } : rest) as NodeAttributes;
   }
   const cover =
-    item.source.kind === 'record' && item.source.coverFileId
+    'coverFileId' in item.source && item.source.coverFileId
       ? fileIds.get(item.source.coverFileId)
       : undefined;
   if (cover && attributes.type === 'record')
@@ -187,7 +228,7 @@ const encodeBody = (blocks: Record<string, Block>) =>
 
 /** Uploads the icons once, and notes the ids they got. */
 const uploadIcons = async (
-  { moves, move, accountId, progress, signal }: Move,
+  { moves, move, accountId, progress, signal }: AnyMove,
   archive: TransferArchive
 ) => {
   for (const icon of archive.manifest.icons) {
@@ -237,7 +278,10 @@ const hasBody = async (userId: string, documentId: string) => {
  * Finds what the pages are in on this device. When only the server has it, the
  * device has not caught up, and nothing may be decided from what it lacks.
  */
-const expectRoot = async ({ userId, root }: MoveProgress) => {
+const expectRoot = async ({
+  userId,
+  root,
+}: Pick<MoveProgress, 'userId' | 'root'>) => {
   const [local] = await findLocalNodes(userId, [root.id]);
   if (local) return local;
   const answer = await window.colanode.executeMutation({
@@ -259,7 +303,7 @@ const expectRoot = async ({ userId, root }: MoveProgress) => {
 
 /** Writes what is not there yet. Returns false when the move was cancelled. */
 const writeItems = async (
-  context: Move,
+  context: AnyMove,
   archive: TransferArchive,
   plan: MovePlan
 ): Promise<boolean> => {
@@ -268,12 +312,22 @@ const writeItems = async (
   await uploadIcons(context, archive);
 
   const here = new Map(
-    (await listNodes(userId, progress.ids)).map((node) => [node.id, node])
+    (
+      await listNodes(
+        userId,
+        plan.steps.flatMap((item) => plannedIds(item, plan))
+      )
+    ).map((node) => [node.id, node])
   );
   // This device can have lost what was written before, while the server has it.
   const begunBefore = progress.begun;
-  const begun = plan.items.slice(0, begunBefore);
-  if (begunBefore > 0) await expectRoot(progress);
+  const begun = plan.steps.slice(0, begunBefore);
+  const first = begun.find((item) => !isSpace(item));
+  if (first)
+    await expectRoot({
+      userId,
+      root: { id: first.id, name: first.source.name },
+    });
   const lost = begun
     .flatMap((item) => plannedIds(item, plan))
     .filter((id) => !here.has(id));
@@ -309,8 +363,8 @@ const writeItems = async (
     return upload !== undefined && upload !== UploadStatus.Failed;
   };
 
-  const total = plan.items.length;
-  for (const [position, item] of plan.items.entries()) {
+  const total = plan.steps.length;
+  for (const [position, item] of plan.steps.entries()) {
     onStatus?.({ step: 'writing', done: position, total });
     signal?.throwIfAborted();
     if (await moves.isCancelled(move.id)) return false;
@@ -372,7 +426,7 @@ const writeItems = async (
 
 /** Waits until this device has nothing left to send. */
 const untilSent = async (
-  { moves, move, accountId, progress, signal }: Move,
+  { moves, move, accountId, progress, signal }: AnyMove,
   files: ReadonlyMap<string, string>,
   stopWhenCancelled = true
 ): Promise<boolean> => {
@@ -508,9 +562,10 @@ const compareItem = (
 
 /** Reads everything from the server again and holds it against the file. */
 const checkItems = async (
-  { moves, move, accountId, progress, signal, onStatus }: Move,
+  { moves, move, accountId, progress, signal, onStatus }: AnyMove,
   archive: TransferArchive,
-  plan: MovePlan
+  plan: MovePlan,
+  parentId: string | null
 ): Promise<boolean> => {
   const { userId } = progress;
   const problems: string[] = [];
@@ -525,12 +580,39 @@ const checkItems = async (
   for (const item of plan.items)
     children.set(item.parentId, [...(children.get(item.parentId) ?? []), item]);
 
-  const root = plan.items[0]!;
-  const [local] = await listNodes(userId, [root.id]);
-  if (!local)
-    throw problem(`${titleOf(root.source.name)} is not in the workspace.`);
-  if ((local as { parentId?: string }).parentId !== progress.parentId)
-    problems.push(`${titleOf(root.source.name)} was moved to another place.`);
+  // What the server refused is gone from this device too by now.
+  const spaceIds = new Set(plan.spaces.map((space) => space.id));
+  const tops = plan.items.filter((item) =>
+    parentId === null ? spaceIds.has(item.parentId) : item === plan.items[0]
+  );
+  const here = new Map(
+    (
+      await listNodes(userId, [...spaceIds, ...tops.map((item) => item.id)])
+    ).map((node) => [node.id, node])
+  );
+  const absent = [...plan.spaces, ...tops].filter((item) => !here.has(item.id));
+  if (absent.length > 0)
+    throw new MoveProblemError(
+      absent.map(
+        (item) => `${titleOf(item.source.name)} is not in the workspace.`
+      )
+    );
+  for (const item of tops)
+    if (
+      (here.get(item.id) as { parentId?: string }).parentId !==
+      (parentId ?? item.parentId)
+    )
+      problems.push(`${titleOf(item.source.name)} was moved to another place.`);
+  for (const space of plan.steps.filter(isSpace)) {
+    const expected = finalContent(space, plan, progress.icons).attributes;
+    const found = here.get(space.id) as unknown as Record<string, unknown>;
+    if (
+      !Object.entries(plain(storedAttributes(expected)) as object).every(
+        ([key, value]) => same(value, found[key])
+      )
+    )
+      problems.push(`Space ${titleOf(space.source.name)} is different there.`);
+  }
 
   const missing = new Set<string>();
   for (const [position, item] of plan.items.entries()) {
@@ -624,28 +706,71 @@ export const carryOutMove = async (
   context: Move,
   archive: TransferArchive
 ): Promise<'received' | 'cancelled'> => {
-  const { moves, move, progress, onStatus } = context;
+  const { move, progress } = context;
   const plan = planMove(archive.manifest, move.id, progress);
+  if (await complete(context, archive, plan, progress.parentId))
+    return 'received';
+  await removeMove(context);
+  return 'cancelled';
+};
+
+/** Writes, checks and reports. Returns false when the move was cancelled. */
+const complete = async (
+  context: AnyMove,
+  archive: TransferArchive,
+  plan: MovePlan,
+  parentId: string | null
+): Promise<boolean> => {
+  const { moves, move, progress, onStatus } = context;
   const files = new Map(
     archive.manifest.files.map((file) => [plan.fileId(file.id), file.name])
   );
-  const complete = async () => {
-    if (!(await writeItems(context, archive, plan))) return false;
-    onStatus?.({ step: 'sending' });
-    if (!(await untilSent(context, files))) return false;
-    return checkItems(context, archive, plan);
-  };
-  if (await complete()) {
-    const nodes = Object.fromEntries(
-      plan.items.map((item) => [item.source.id, item.id])
+  if (!(await writeItems(context, archive, plan))) return false;
+  onStatus?.({ step: 'sending' });
+  if (!(await untilSent(context, files))) return false;
+  if (!(await checkItems(context, archive, plan, parentId))) return false;
+  const result = await moves.finish(move.id, {
+    sha256: move.sha256,
+    workspaceId: progress.workspaceId,
+    nodes: Object.fromEntries(
+      plan.steps.map((item) => [item.source.id, item.id])
+    ),
+  });
+  return result === 'received';
+};
+
+/**
+ * The same for a whole workspace, into the hidden one the server has made for
+ * it. What was cancelled is not taken back here: the server removes all of it.
+ */
+export const carryOutWorkspaceMove = async (
+  context: WholeMove,
+  archive: TransferArchive,
+  maxFileSize: number | null
+): Promise<'received' | 'cancelled'> => {
+  const { moves, move, progress } = context;
+  const { manifest } = archive;
+  const tooLarge = maxFileSize
+    ? manifest.files.filter((file) => file.size > maxFileSize)
+    : [];
+  if (tooLarge.length > 0)
+    throw new MoveProblemError(
+      tooLarge.map(
+        (file) =>
+          `Attachment ${titleOf(file.name)} is ${formatMegabytes(file.size)}. This server takes no file over ${formatMegabytes(maxFileSize!)}.`
+      )
     );
-    const result = await moves.finish(move.id, {
-      sha256: move.sha256,
-      workspaceId: progress.workspaceId,
-      nodes,
-    });
-    if (result === 'received') return result;
+  if (!progress.people) {
+    progress.people = movedPeople(manifest.people, progress.userId, []);
+    await moves.writeProgress(move.id, JSON.stringify(progress));
   }
-  await removeMove(context);
-  return 'cancelled';
+  const plan = planMove(manifest, move.id, {
+    parentId: '',
+    ownerId: progress.userId,
+    workspaceId: progress.workspaceId,
+    people: progress.people,
+  });
+  return (await complete(context, archive, plan, null))
+    ? 'received'
+    : 'cancelled';
 };
