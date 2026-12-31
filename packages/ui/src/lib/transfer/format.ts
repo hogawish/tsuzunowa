@@ -46,6 +46,9 @@ export const transferNoteCodes = [
   'inline-view-unused',
   'formatting-left-out',
   'body-adjusted',
+  'source-layout-flattened',
+  'source-content-omitted',
+  'source-link-unresolved',
 ] as const;
 export type TransferNoteCode = (typeof transferNoteCodes)[number];
 
