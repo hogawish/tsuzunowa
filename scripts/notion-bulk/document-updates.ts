@@ -1,4 +1,5 @@
 import {
+  BODY_FORM,
   generateId,
   IdType,
   richTextContentSchema,
@@ -25,6 +26,7 @@ export function bodyMutation(
       updateId: generateId(IdType.Update),
       createdAt,
       data: encodeState(update),
+      form: BODY_FORM,
     },
   };
 }

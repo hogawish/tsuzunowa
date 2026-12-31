@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import {
+  BODY_FORM,
   generateId,
   getNodeModel,
   IdType,
@@ -162,7 +163,10 @@ const setUp = async (fields: FieldAttributes[] = []) => {
             .select('data')
             .where('document_id', '=', id)
             .execute();
-    return new YDoc(rows.map(({ data }) => data));
+    return new YDoc(
+      rows.map(({ data }) => data),
+      table === 'document_updates' ? id : undefined
+    );
   };
   const send = async (person: Person, mutation: object) => {
     const response = await request(person, 'mutations', {
@@ -240,6 +244,7 @@ const setUp = async (fields: FieldAttributes[] = []) => {
             updateId: generateId(IdType.Update),
             createdAt,
             data: encodeState(data),
+            form: BODY_FORM,
           },
         })
       ).toBe(MutationStatus.OK);
@@ -694,6 +699,38 @@ it('keeps what others write while a body is restored', async () => {
     'offline',
     ...['0', '1', '2', '3'],
   ]);
+});
+
+it('restores beside two boxes that were moved into each other', async () => {
+  const t = await setUp();
+  await t.createBody();
+  await t.write(t.editor, (blocks) => {
+    for (const id of ['c', 'd']) {
+      blocks[id] = {
+        id,
+        type: 'blockquote',
+        parentId: t.recordId,
+        index: `a${id}`,
+      };
+      blocks[`in-${id}`] = line(`in-${id}`, id, `b${id}`, `in ${id}`);
+    }
+  });
+  const moves = [
+    await t.prepareBody(t.editor, (blocks) => {
+      blocks.c!.parentId = 'd';
+    }),
+    await t.prepareBody(t.owner, (blocks) => {
+      blocks.d!.parentId = 'c';
+    }),
+  ];
+  for (const send of moves) await send();
+  await t.passTime();
+  await t.write(t.owner, (blocks) => {
+    blocks.one!.content = [{ type: 'text', text: 'rewritten' }];
+  });
+  const [entry] = await t.bodies();
+  expect((await t.restoreBody(entry!)).statusCode).toBe(200);
+  expect(await t.body()).toEqual(['first', 'second', '', '', 'in c', 'in d']);
 });
 
 it('does not write into a locked page', async () => {

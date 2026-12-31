@@ -136,7 +136,7 @@ const setup = async () => {
   };
   const documents = async (cursor = '0', archives?: true) => {
     const input: SyncDocumentUpdatesInput = {
-      type: 'document.updates',
+      type: 'document.updates.text',
       rootId: space,
       archives,
     };

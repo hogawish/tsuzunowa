@@ -196,7 +196,7 @@ export type UpdateDocumentState = Updateable<DocumentStateTable>;
 interface DocumentUpdateTable {
   id: ColumnType<string, string, never>;
   document_id: ColumnType<string, string, never>;
-  data: ColumnType<Uint8Array, Uint8Array, never>;
+  data: ColumnType<Uint8Array, Uint8Array, Uint8Array>;
   created_at: ColumnType<string, string, never>;
 }
 

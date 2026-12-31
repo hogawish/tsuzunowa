@@ -53,12 +53,17 @@ export class MutationService {
   }
 
   public async schedulePending(): Promise<void> {
+    if (await this.hasPending()) await this.scheduleSync();
+  }
+
+  private async hasPending(): Promise<boolean> {
     const pending = await this.workspace.database
       .selectFrom('mutations')
       .select('id')
+      .where('retries', '<', REFUSALS_LIMIT)
       .limit(1)
       .executeTakeFirst();
-    if (pending) await this.scheduleSync();
+    return !!pending;
   }
 
   public async sync(): Promise<boolean> {
@@ -86,6 +91,8 @@ export class MutationService {
     }
 
     const isWaiting = !(await this.workspace.nodes.settleNodeEdits());
+    // A server from before this app could not read a body that it changed.
+    const { takesBodies } = this.workspace.account.server;
     const pendingMutations = await this.workspace.database
       .selectFrom('mutations')
       .selectAll()
@@ -94,11 +101,15 @@ export class MutationService {
       .where('retries', '<', REFUSALS_LIMIT)
       // One that still waits for the state of its node. Others go ahead.
       .where('type', '!=', 'node.edit')
+      .$if(!takesBodies, (query) =>
+        query.where('type', '!=', 'document.update')
+      )
       .orderBy('id', 'asc')
       .limit(READ_SIZE)
       .execute();
 
     if (pendingMutations.length === 0) {
+      if (!takesBodies && (await this.hasPending())) return 'retry';
       return isWaiting ? 'retry' : 'complete';
     }
 
