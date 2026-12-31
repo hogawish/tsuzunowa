@@ -60,7 +60,7 @@ export const addPartialSyncConsent: Migration = {
       EXECUTE FUNCTION clear_partial_sync_consent()`.execute(db);
     await sql`CREATE TRIGGER clear_group_partial_sync_consent
       AFTER UPDATE OF include_everything ON workspace_group_grants FOR EACH ROW
-      WHEN (OLD.include_everything AND NOT NEW.include_everything)
+      WHEN (NOT NEW.include_everything)
       EXECUTE FUNCTION clear_partial_sync_consent()`.execute(db);
     await sql`CREATE TRIGGER clear_moved_partial_sync_consent
       AFTER UPDATE OF root_id ON nodes FOR EACH ROW

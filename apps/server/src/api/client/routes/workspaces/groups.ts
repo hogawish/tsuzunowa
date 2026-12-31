@@ -4,6 +4,7 @@ import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
 import {
+  AccountStatus,
   ApiErrorCode,
   extractNodeRole,
   groupActionSchema,
@@ -12,6 +13,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
+import { config } from '@colanode/server/lib/config';
 import {
   getUserGroupGrants,
   publishGroupChanges,
@@ -24,6 +26,7 @@ import {
 } from '@colanode/server/lib/page-share-folder-scope';
 import {
   canReachEverything,
+  readPartialShareRoot,
   reachRefusals,
   setPageReach,
 } from '@colanode/server/lib/page-share-reach';
@@ -130,10 +133,24 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           .execute(),
       ]);
       const { targetId } = request.params;
+      const confirmed = config.partialPageSync
+        ? await database
+            .selectFrom('group_partial_sync_consents')
+            .select('group_id')
+            .distinct()
+            .where('page_id', '=', targetId)
+            .execute()
+        : [];
+      const confirmedGroups = new Set(
+        confirmed.map(({ group_id }) => group_id)
+      );
       const listed = [];
       for (const grant of grants)
         listed.push({
           ...grant,
+          ...(config.partialPageSync && {
+            partialSync: confirmedGroups.has(grant.groupId),
+          }),
           seesSpace: await canReachEverything(workspaceId, targetId, {
             kind: 'group',
             groupId: grant.groupId,
@@ -183,6 +200,72 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           .send({ message: 'Access management is unavailable.' });
       if (action.action === 'grant.set' && !action.role) {
         const { targetId, groupId, includeEverything } = action;
+        if (action.confirmPartialSync !== undefined) {
+          const confirmedRole = action.confirmPartialSync;
+          const applied =
+            config.partialPageSync &&
+            includeEverything === true &&
+            (await database.transaction().execute(async (trx) => {
+              const rootId = await readPartialShareRoot(
+                trx,
+                workspaceId,
+                request.account,
+                targetId
+              );
+              if (!rootId) return false;
+              const existing = await trx
+                .selectFrom('workspace_group_grants')
+                .select('group_id')
+                .where('workspace_id', '=', workspaceId)
+                .where('group_id', '=', groupId)
+                .where('target_id', '=', targetId)
+                .where('role', '=', confirmedRole)
+                .forUpdate()
+                .executeTakeFirst();
+              if (!existing) return false;
+              const members = await trx
+                .selectFrom('workspace_group_members as member')
+                .innerJoin('users as user', 'user.id', 'member.user_id')
+                .innerJoin(
+                  'accounts as account',
+                  'account.id',
+                  'user.account_id'
+                )
+                .select('member.user_id')
+                .where('member.workspace_id', '=', workspaceId)
+                .where('member.group_id', '=', groupId)
+                .where('user.workspace_id', '=', workspaceId)
+                .where('user.status', '=', UserStatus.Active)
+                .where('user.role', '!=', 'none')
+                .where('account.status', '=', AccountStatus.Active)
+                .forShare('member')
+                .execute();
+              if (!members.length) return false;
+              await trx
+                .insertInto('group_partial_sync_consents')
+                .values(
+                  members.map(({ user_id }) => ({
+                    group_id: groupId,
+                    user_id,
+                    page_id: targetId,
+                    root_id: rootId,
+                  }))
+                )
+                .onConflict((conflict) =>
+                  conflict
+                    .columns(['group_id', 'user_id', 'page_id'])
+                    .doNothing()
+                )
+                .execute();
+              return true;
+            }));
+          if (!applied)
+            return reply.code(404).send({
+              message: 'Group sharing is unavailable or the role has changed.',
+            });
+          publishGroupChanges(workspaceId, []);
+          return { groupId };
+        }
         if (includeEverything === undefined)
           return reply.code(400).send({ message: 'Nothing to change.' });
         const reach = await database

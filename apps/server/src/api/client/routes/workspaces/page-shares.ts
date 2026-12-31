@@ -37,7 +37,7 @@ import {
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { config } from '@colanode/server/lib/config';
-import { readRepairUser } from '@colanode/server/lib/notion-repair-context';
+import { getPartialSyncScope } from '@colanode/server/lib/partial-sync';
 import { transferToNotion } from '@colanode/server/lib/notion-transfer';
 import { getPageTree, readPageAccess } from '@colanode/server/lib/page-access';
 import {
@@ -54,6 +54,7 @@ import {
 } from '@colanode/server/lib/page-share-folder-scope';
 import {
   canReachEverything,
+  readPartialShareRoot,
   reachRefusals,
   readSpaceReaders,
   setPageReach,
@@ -86,6 +87,23 @@ import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
 import { includesSuspendedMember } from '@colanode/server/lib/suspended-members';
 
 const params = z.object({ workspaceId: z.string(), pageId: z.string() });
+
+const partialFolderDatabaseIds = (
+  nodes: { id: string; parent_id: string | null; type: string }[],
+  pageId: string
+) => {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return nodes
+    .filter(({ type, parent_id }) => {
+      if (type !== 'database') return false;
+      let parent = parent_id ? byId.get(parent_id) : undefined;
+      while (parent?.type === 'folder') {
+        parent = parent.parent_id ? byId.get(parent.parent_id) : undefined;
+      }
+      return parent?.id === pageId;
+    })
+    .map(({ id }) => id);
+};
 
 const getPageLocation = (
   tree: Node[],
@@ -140,7 +158,11 @@ const placeFile = (id: string, block: Block) => {
   };
 };
 
-const readDatabase = async (db: SelectNode, userId: string) => {
+const readDatabase = async (
+  db: SelectNode,
+  userId: string,
+  partialIds?: Set<string>
+) => {
   const children = await database
     .selectFrom('nodes')
     .selectAll()
@@ -149,6 +171,7 @@ const readDatabase = async (db: SelectNode, userId: string) => {
     .where('type', 'in', ['database_view', 'record'])
     .execute();
   const nodes = children
+    .filter(({ id }) => !partialIds || partialIds.has(id))
     .filter(
       ({ attributes }) =>
         attributes.type === 'database_view' ||
@@ -190,6 +213,7 @@ const readDatabase = async (db: SelectNode, userId: string) => {
     for (const row of rows) {
       const file = mapNode(row);
       if (
+        (!partialIds || partialIds.has(file.id)) &&
         file.type === 'file' &&
         file.subtype === 'image' &&
         file.status === FileStatus.Ready &&
@@ -201,7 +225,8 @@ const readDatabase = async (db: SelectNode, userId: string) => {
   }
   const node = mapNode(db);
   const items = [...nodes, ...selectedFiles];
-  if (node.type !== 'database') return { database: node, nodes: items };
+  if (partialIds || node.type !== 'database')
+    return { database: node, nodes: items };
   const { fields, results } = await readResults(
     database,
     node,
@@ -359,12 +384,19 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     const { role, directShares, folderShares, shareRole } =
       await readPageAccess(tree, user.id, user.groupRoles);
     const shares = [...directShares, ...folderShares];
-    const folderOnly = !role && !directShares.length && folderShares.length > 0;
-    if (page?.type !== 'page' || (!role && !shareRole)) {
-      return reply
+    const unavailable = () =>
+      reply
         .code(404)
         .send({ code: ApiErrorCode.NotFound, message: 'Page is unavailable.' });
-    }
+    if (page?.type !== 'page') return unavailable();
+    const scope = role
+      ? null
+      : await getPartialSyncScope(request.workspace, page.rootId);
+    const partial = scope?.nodes.some(({ id }) => id === pageId) ? scope : null;
+    const partialIds = partial && new Set(partial.nodes.map(({ id }) => id));
+    const folderOnly =
+      !partial && !role && !directShares.length && folderShares.length > 0;
+    if (!role && !shareRole && !partial) return unavailable();
 
     const [document, children] = await Promise.all([
       database
@@ -404,6 +436,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     const folderPaths: Record<string, { id: string; name: string }[]> = {};
     const content = richTextContentSchema.safeParse(document?.content);
     for (const { id, attributes, created_by } of children) {
+      if (partialIds && !partialIds.has(id)) continue;
       if (attributes.type === 'page') {
         const { name, avatar } = attributes;
         pages.push({ id, name, ...(avatar ? { avatar } : {}) });
@@ -423,7 +456,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         files.push({ id, name, mimeType, subtype, canDownload });
       }
     }
-    if (shares.some((share) => share.include_folder_descendants)) {
+    if (partial || shares.some((share) => share.include_folder_descendants)) {
       const scope = await readFolderScopePages(
         workspaceId,
         pageId,
@@ -434,7 +467,10 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       for (const child of scope.pages) {
         if (
           !child.path.length ||
-          child.path.some((node) => node.type !== 'folder')
+          child.path.some((node) => node.type !== 'folder') ||
+          (partialIds &&
+            (!partialIds.has(child.id) ||
+              child.path.some(({ id }) => !partialIds.has(id))))
         )
           continue;
         pages.push({ id: child.id, name: child.name });
@@ -442,6 +478,28 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           id,
           name,
         }));
+      }
+    }
+    if (partial) {
+      const listed = new Set(databases.map(({ id }) => id));
+      const ids = partialFolderDatabaseIds(partial.nodes, pageId).filter(
+        (id) => !listed.has(id)
+      );
+      if (ids.length) {
+        const additional = await database
+          .selectFrom('nodes')
+          .select(['id', 'attributes'])
+          .where('workspace_id', '=', workspaceId)
+          .where('root_id', '=', page.rootId)
+          .where('id', 'in', ids)
+          .where('type', '=', 'database')
+          .orderBy('id')
+          .execute();
+        for (const { id, attributes } of additional) {
+          if (attributes.type !== 'database') continue;
+          const { name, avatar } = attributes;
+          databases.push({ id, name, ...(avatar ? { avatar } : {}) });
+        }
       }
     }
     const body = content.data ? sharedPageBody(content.data) : null;
@@ -487,9 +545,22 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
               : []
           )
         : [];
-    return {
+    const response = {
       name: page.name,
-      location: getPageLocation(tree, user.id, shares, user.groupRoles),
+      ...(partial && { partialSync: true as const }),
+      location: partialIds
+        ? {
+            spaceName: null,
+            ancestorNames: tree
+              .slice(0, -1)
+              .flatMap((node) =>
+                partialIds.has(node.id) &&
+                (node.type === 'page' || node.type === 'folder')
+                  ? [node.name]
+                  : []
+              ),
+          }
+        : getPageLocation(tree, user.id, shares, user.groupRoles),
       groupSources: (await getUserGroupGrants(workspaceId, user.id))
         .filter(
           (grant) =>
@@ -528,6 +599,14 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       filePlacements,
       files,
     };
+    if (
+      partial &&
+      (await getPartialSyncScope(request.workspace, page.rootId))
+        ?.generation !== partial.generation
+    ) {
+      return unavailable();
+    }
+    return response;
   });
 
   instance.post(
@@ -849,7 +928,23 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           code: ApiErrorCode.NotFound,
           message: 'Database is unavailable.',
         });
-      if (!role && !shareRole) return unavailable();
+      const page = tree.at(-1);
+      const scope =
+        !role && page?.type === 'page'
+          ? await getPartialSyncScope(request.workspace, page.rootId)
+          : null;
+      const partial = scope?.nodes.some(({ id }) => id === pageId)
+        ? scope
+        : null;
+      const ids = partial
+        ? new Set(partial.nodes.map(({ id }) => id))
+        : undefined;
+      if (
+        (!role && !shareRole && !partial) ||
+        (partial &&
+          !partialFolderDatabaseIds(partial.nodes, pageId).includes(databaseId))
+      )
+        return unavailable();
 
       const ownedNodes = database
         .selectFrom('nodes')
@@ -857,12 +952,21 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         .where('workspace_id', '=', workspaceId);
       const db = await ownedNodes
         .where('id', '=', databaseId)
-        .where('parent_id', '=', pageId)
+        .$if(!partial, (query) => query.where('parent_id', '=', pageId))
         .where('type', '=', 'database')
         .executeTakeFirst();
       if (!db || db.attributes.type !== 'database') return unavailable();
 
-      return readDatabase(db, user.id);
+      const snapshot = await readDatabase(db, user.id, ids);
+      if (
+        partial &&
+        page &&
+        (await getPartialSyncScope(request.workspace, page.rootId))
+          ?.generation !== partial.generation
+      ) {
+        return unavailable();
+      }
+      return partial ? { ...snapshot, partialSync: true as const } : snapshot;
     }
   );
 
@@ -1039,33 +1143,13 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           request.body.includeFolderDescendants === undefined &&
           pageRole === undefined &&
           (await database.transaction().execute(async (trx) => {
-            const actor = await readRepairUser(
+            const rootId = await readPartialShareRoot(
               trx,
               workspaceId,
               request.account,
-              true
+              pageId
             );
-            if (!actor) return false;
-            const rows = await fetchNodeTree(pageId, trx, true);
-            const root = rows[0];
-            const page = rows.at(-1);
-            if (
-              root?.type !== 'space' ||
-              page?.id !== pageId ||
-              page.type !== 'page' ||
-              rows.some(
-                (row, index) =>
-                  row.workspace_id !== workspaceId ||
-                  row.root_id !== root.id ||
-                  row.parent_id !== (rows[index - 1]?.id ?? null)
-              )
-            )
-              return false;
-            if (
-              extractNodeRole(rows.map(mapNode), actor.id, actor.groupRoles) !==
-              'admin'
-            )
-              return false;
+            if (!rootId) return false;
             const recipient = await trx
               .selectFrom('users')
               .innerJoin('accounts', 'accounts.id', 'users.account_id')
@@ -1079,7 +1163,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
             if (!recipient) return false;
             const changed = await trx
               .updateTable('page_shares')
-              .set({ partial_sync_root_id: root.id })
+              .set({ partial_sync_root_id: rootId })
               .where('page_id', '=', pageId)
               .where('viewer_id', '=', viewerId)
               .where('role', '=', confirmedRole)

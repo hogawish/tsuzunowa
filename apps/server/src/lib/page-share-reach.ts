@@ -2,12 +2,44 @@ import type { Kysely, Transaction } from 'kysely';
 
 import {
   extractNodeCollaborators,
+  extractNodeRole,
   type Node,
   type PageShareSubject,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
+import { readRepairUser } from '@colanode/server/lib/notion-repair-context';
 import { includesSuspendedMember } from '@colanode/server/lib/suspended-members';
+import type { AccountContext } from '@colanode/server/types/api';
+
+export const readPartialShareRoot = async (
+  trx: Transaction<DatabaseSchema>,
+  workspaceId: string,
+  account: AccountContext,
+  pageId: string
+) => {
+  const actor = await readRepairUser(trx, workspaceId, account, true);
+  if (!actor) return null;
+  const path = await fetchNodeTree(pageId, trx, true);
+  const root = path[0];
+  const page = path.at(-1);
+  if (root?.type !== 'space' || page?.id !== pageId || page.type !== 'page')
+    return null;
+  if (
+    path.some(
+      (row, index) =>
+        row.workspace_id !== workspaceId ||
+        row.root_id !== root.id ||
+        row.parent_id !== (path[index - 1]?.id ?? null)
+    )
+  )
+    return null;
+  return extractNodeRole(path.map(mapNode), actor.id, actor.groupRoles) ===
+    'admin'
+    ? root.id
+    : null;
+};
 
 /** Everybody in the workspace who can see the space that this page is in. */
 export const readSpaceReaders = async (

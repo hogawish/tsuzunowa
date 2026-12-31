@@ -164,29 +164,35 @@ const SharedDatabaseView = ({
 
   useEffect(() => {
     let active = true;
+    let timer: number | undefined;
     setResult(undefined);
-    void window.colanode
-      .executeMutation({
-        type: 'page.share',
-        userId,
-        pageId,
-        ...(linked
-          ? { action: 'read-linked-database' as const, blockId: databaseId }
-          : { action: 'read-database' as const, databaseId }),
-      })
-      .then((response) => {
-        if (!active) return;
-        setResult(
-          response.success && response.output.action === 'read-database'
-            ? response.output.database
-            : null
-        );
-      })
-      .catch(() => {
-        if (active) setResult(null);
-      });
+    const refresh = (): Promise<void> =>
+      window.colanode
+        .executeMutation({
+          type: 'page.share',
+          userId,
+          pageId,
+          ...(linked
+            ? { action: 'read-linked-database' as const, blockId: databaseId }
+            : { action: 'read-database' as const, databaseId }),
+        })
+        .then((response) => {
+          if (!active) return;
+          const next =
+            response.success && response.output.action === 'read-database'
+              ? response.output.database
+              : null;
+          setResult(next);
+          if (next?.partialSync)
+            timer = window.setTimeout(() => void refresh(), 15_000);
+        })
+        .catch(() => {
+          if (active) setResult(null);
+        });
+    void refresh();
     return () => {
       active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [userId, pageId, databaseId, linked, attempt]);
 

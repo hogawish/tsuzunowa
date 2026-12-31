@@ -4,6 +4,7 @@ import { z } from 'zod/v4';
 import {
   listPartialSyncRoots,
   readPartialSync,
+  searchPartialSyncTitles,
 } from '@colanode/server/lib/partial-sync';
 
 const revision = z
@@ -17,6 +18,33 @@ export const partialSyncRoute: FastifyPluginCallbackZod = (app, _, done) => {
     reply.header('Cache-Control', 'private, no-store');
     return { roots: await listPartialSyncRoots(request.workspace) };
   });
+
+  app.post(
+    '/partial-sync/v1/search',
+    {
+      schema: {
+        body: z.object({
+          rootId: z.string().min(1).max(30),
+          query: z
+            .string()
+            .trim()
+            .min(1)
+            .max(120)
+            .refine((value) => value.isWellFormed() && !value.includes('\0')),
+        }),
+      },
+    },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      return {
+        results: await searchPartialSyncTitles(
+          request.workspace,
+          request.body.rootId,
+          request.body.query
+        ),
+      };
+    }
+  );
 
   app.post(
     '/partial-sync/v1',

@@ -25,6 +25,7 @@ export type SharedFilePlacement = SharedPlacement & {
   imageWidth?: string;
 };
 export type SharedDatabase = {
+  partialSync?: true;
   database: DatabaseNode;
   nodes: (DatabaseViewNode | RecordNode | FileNode)[];
   initialViewId?: string;
@@ -38,6 +39,7 @@ export type SharedFile = NamedItem & {
   canDownload?: boolean;
 };
 export type SharedPage = {
+  partialSync?: true;
   name: string;
   location?: SharedPageLocation;
   content: RichTextContent | null;

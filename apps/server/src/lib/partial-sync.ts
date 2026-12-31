@@ -140,6 +140,45 @@ const snapshot = () =>
     .setIsolationLevel('repeatable read')
     .setAccessMode('read only');
 
+export const getPartialSyncScope = (
+  workspace: WorkspaceContext,
+  rootId: string
+) =>
+  config.partialPageSync
+    ? snapshot().execute((db) => readPartialSyncScope(db, workspace, rootId))
+    : Promise.resolve(null);
+
+export const searchPartialSyncTitles = async (
+  workspace: WorkspaceContext,
+  rootId: string,
+  query: string
+) => {
+  if (!config.partialPageSync) return [];
+  const matches = await snapshot().execute(async (db) => {
+    const scope = await readPartialSyncScope(db, workspace, rootId);
+    if (!scope) return null;
+    const ids = scope.nodes.map(({ id }) => id);
+    const { rows } = await sql<{
+      id: string;
+      kind: 'page' | 'database' | 'record';
+      name: string;
+    }>`
+      SELECT id, type AS kind, attributes->>'name' AS name
+      FROM nodes
+      WHERE workspace_id = ${workspace.id} AND root_id = ${rootId}
+        AND id = ANY(${ids}::varchar[])
+        AND type IN ('page', 'database', 'record')
+        AND strpos(lower(attributes->>'name'), lower(${query}::text)) > 0
+      ORDER BY NOT starts_with(lower(attributes->>'name'), lower(${query}::text)),
+        attributes->>'name', id LIMIT 25
+    `.execute(db);
+    return { generation: scope.generation, rows };
+  });
+  if (!matches?.rows.length) return [];
+  const scope = await getPartialSyncScope(workspace, rootId);
+  return scope?.generation === matches.generation ? matches.rows : [];
+};
+
 export const listPartialSyncRoots = async (workspace: WorkspaceContext) => {
   if (!config.partialPageSync) return [];
   const candidates = await snapshot().execute(async (db) => {

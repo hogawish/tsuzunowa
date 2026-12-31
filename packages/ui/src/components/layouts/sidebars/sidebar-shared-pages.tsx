@@ -29,6 +29,8 @@ const SharedPageBranch = ({
     queryKey: ['shared-page-children', userId, page.id],
     enabled: expanded,
     retry: false,
+    refetchInterval: (query) =>
+      query.state.data?.partialSync ? 15_000 : false,
     queryFn: async () => {
       const result = await window.colanode.executeMutation({
         type: 'page.share',
@@ -40,6 +42,7 @@ const SharedPageBranch = ({
         throw new Error('Could not load child pages.');
       }
       return {
+        partialSync: result.output.page.partialSync,
         pages: result.output.page.pages,
         folderPaths: result.output.page.folderPaths,
         databases: result.output.page.databases ?? [],

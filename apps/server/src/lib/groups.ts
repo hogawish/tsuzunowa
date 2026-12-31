@@ -155,9 +155,8 @@ export const readUserGrants = async (
       .filter(
         (grant) =>
           grant.type === 'page' &&
-          grant.include_everything &&
           (confirmedGroupPages?.has(`${grant.group_id}/${grant.target_id}`) ??
-            true)
+            grant.include_everything)
       )
       .map(({ target_id, role, group_id, name }) => ({
         page_id: target_id,

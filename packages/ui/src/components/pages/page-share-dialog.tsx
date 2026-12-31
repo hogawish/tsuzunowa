@@ -56,6 +56,7 @@ export const PageShareDialog = ({ pageId, onClose }: PageShareDialogProps) => {
 const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
   const workspace = useWorkspace();
   const { userId, workspaceId, accountId } = workspace;
+  const page = workspace.collections.nodes.get(pageId);
   // Somebody who is not shown addresses chooses people by name.
   const choosesByName = !canSeeEmailAddresses(workspace.role);
   const [members, setMembers] = useState<User[]>([]);
@@ -339,9 +340,16 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
                 {viewer.seesSpace || viewer.partialSync !== undefined ? (
                   <EverythingBelowAccess
                     name={viewer.email || viewer.name}
+                    pageName={
+                      !viewer.seesSpace && viewer.partialSync !== undefined
+                        ? page?.type === 'page'
+                          ? page.name
+                          : 'this page'
+                        : undefined
+                    }
                     role={viewer.role}
                     enabled={
-                      viewer.includeEverything === true ||
+                      (viewer.seesSpace && viewer.includeEverything === true) ||
                       viewer.partialSync === true
                     }
                     disabled={busy}

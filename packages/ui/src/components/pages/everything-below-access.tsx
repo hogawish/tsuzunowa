@@ -5,12 +5,14 @@ import { Button } from '@colanode/ui/components/ui/button';
 /** For people who can see the space already: how far a page share reaches. */
 export const EverythingBelowAccess = ({
   name,
+  pageName,
   role,
   enabled,
   disabled,
   save,
 }: {
   name: string;
+  pageName?: string;
   role: GroupRole;
   enabled: boolean;
   disabled: boolean;
@@ -32,8 +34,9 @@ export const EverythingBelowAccess = ({
     </div>
     {!enabled && (
       <p className="text-muted-foreground">
-        Turn on to give “{shareRoleNames[role]}” on folders, databases and rows
-        below this page too, including what is added later.
+        {pageName
+          ? `Give ${name} “${shareRoleNames[role]}” on everything below “${pageName}”, including what is added later.`
+          : `Turn on to give “${shareRoleNames[role]}” on folders, databases and rows below this page too, including what is added later.`}
       </p>
     )}
   </div>

@@ -20,6 +20,7 @@ export const GroupAccess = ({
   page?: boolean;
 }) => {
   const workspace = useWorkspace();
+  const target = workspace.collections.nodes.get(targetId);
   const query = useQuery(
     { type: 'group.target', userId: workspace.userId, targetId },
     { retry: false }
@@ -110,46 +111,63 @@ export const GroupAccess = ({
                     Remove
                   </Button>
                 </div>
-                {page && grant.seesSpace && (
-                  <EverythingBelowAccess
-                    name={grant.name}
-                    role={grant.role}
-                    enabled={grant.includeEverything === true}
-                    disabled={busy || query.isError || query.isFetching}
-                    save={(includeEverything) =>
-                      void apply({
-                        action: 'grant.set',
+                {page &&
+                  (grant.seesSpace || grant.partialSync !== undefined) && (
+                    <EverythingBelowAccess
+                      name={grant.name}
+                      pageName={
+                        !grant.seesSpace && grant.partialSync !== undefined
+                          ? target?.type === 'page'
+                            ? target.name
+                            : 'this page'
+                          : undefined
+                      }
+                      role={grant.role}
+                      enabled={
+                        (grant.seesSpace && grant.includeEverything === true) ||
+                        grant.partialSync === true
+                      }
+                      disabled={busy || query.isError || query.isFetching}
+                      save={(includeEverything) =>
+                        void apply({
+                          action: 'grant.set',
+                          targetId,
+                          groupId: grant.groupId,
+                          includeEverything,
+                          ...(!grant.seesSpace &&
+                            includeEverything && {
+                              confirmPartialSync: grant.role,
+                            }),
+                        })
+                      }
+                    />
+                  )}
+                {page &&
+                  !grant.seesSpace &&
+                  grant.partialSync === undefined && (
+                    <FolderPageAccess
+                      key={JSON.stringify([
+                        workspace.userId,
                         targetId,
-                        groupId: grant.groupId,
-                        includeEverything,
-                      })
-                    }
-                  />
-                )}
-                {page && !grant.seesSpace && (
-                  <FolderPageAccess
-                    key={JSON.stringify([
-                      workspace.userId,
-                      targetId,
-                      grant.role,
-                      grant.includeFolderDescendants,
-                    ])}
-                    pageId={targetId}
-                    subject={{ kind: 'group', groupId: grant.groupId }}
-                    name={grant.name}
-                    enabled={grant.includeFolderDescendants === true}
-                    disabled={busy || query.isError || query.isFetching}
-                    save={(includeFolderDescendants, previewToken) =>
-                      apply({
-                        action: 'grant.set',
-                        targetId,
-                        groupId: grant.groupId,
-                        includeFolderDescendants,
-                        ...(previewToken ? { previewToken } : {}),
-                      })
-                    }
-                  />
-                )}
+                        grant.role,
+                        grant.includeFolderDescendants,
+                      ])}
+                      pageId={targetId}
+                      subject={{ kind: 'group', groupId: grant.groupId }}
+                      name={grant.name}
+                      enabled={grant.includeFolderDescendants === true}
+                      disabled={busy || query.isError || query.isFetching}
+                      save={(includeFolderDescendants, previewToken) =>
+                        apply({
+                          action: 'grant.set',
+                          targetId,
+                          groupId: grant.groupId,
+                          includeFolderDescendants,
+                          ...(previewToken ? { previewToken } : {}),
+                        })
+                      }
+                    />
+                  )}
               </li>
             ))}
           </ul>

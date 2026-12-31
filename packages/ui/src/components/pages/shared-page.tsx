@@ -111,6 +111,12 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
     return () => window.eventBus.unsubscribe(subscription);
   }, [userId, refresh]);
 
+  useEffect(() => {
+    if (!page?.partialSync) return;
+    const timer = window.setInterval(() => void refresh(), 15_000);
+    return () => window.clearInterval(timer);
+  }, [page?.partialSync, refresh]);
+
   if (busy) return <p className="m-6 text-sm">Loading shared page…</p>;
   if (!page)
     return (

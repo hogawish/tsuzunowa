@@ -30,6 +30,7 @@ import {
   buildCreateNodeMutation,
   createAccount,
   createDevice,
+  createFileNode,
   createUser,
   createWorkspace,
 } from '../helpers/seed';
@@ -343,6 +344,18 @@ describe('a page share that reaches everything below', () => {
       const f = await setup();
       expect((await f.share(f.given, f.outside.id)).statusCode).toBe(200);
       const base = `/client/v1/workspaces/${f.workspaceId}`;
+      const pendingFile = (parentId: string) =>
+        createFileNode({
+          workspaceId: f.workspaceId,
+          userId: f.manager.id,
+          parentId,
+          rootId: f.space,
+          size: 1,
+        });
+      const [sharedFile, hiddenFile] = await Promise.all([
+        pendingFile(f.folder),
+        pendingFile(f.beside),
+      ]);
       const read = async (payload: object = {}) => {
         const response = await app.inject({
           method: 'POST',
@@ -391,6 +404,44 @@ describe('a page share that reaches everything below', () => {
       );
       expect(ids).not.toContain(f.besideTable);
       expect(ids).not.toContain(f.space);
+      expect(ids).toContain(sharedFile);
+      expect(ids).not.toContain(hiddenFile);
+      const fileAccess = (fileId: string) =>
+        app.inject({
+          url: `${base}/files/${fileId}/download-permission`,
+          headers: f.outside.headers,
+        });
+      expect((await fileAccess(sharedFile)).statusCode).toBe(400);
+      expect((await fileAccess(hiddenFile)).statusCode).toBe(404);
+      const titleSearch = async (query: string) =>
+        (
+          await app.inject({
+            method: 'POST',
+            url: `${base}/partial-sync/v1/search`,
+            headers: f.outside.headers,
+            payload: { rootId: f.space, query },
+          })
+        ).json();
+      expect(await titleSearch('page in a row')).toEqual({
+        results: [{ id: f.rowPage, kind: 'page', name: 'Page in a row' }],
+      });
+      expect(await titleSearch('Beside')).toEqual({ results: [] });
+      const openShared = (path: string) =>
+        app.inject({
+          url: `${base}/page-shares/${path}`,
+          headers: f.outside.headers,
+        });
+      const rowPage = await openShared(f.rowPage);
+      expect(rowPage.statusCode, rowPage.body).toBe(200);
+      expect(rowPage.json()).toMatchObject({
+        name: 'Page in a row',
+        canEdit: false,
+        location: { spaceName: null, ancestorNames: ['Given', 'Folder'] },
+      });
+      expect((await openShared(f.beside)).statusCode).toBe(404);
+      const treeDatabase = await openShared(`${f.given}/databases/${f.table}`);
+      expect(treeDatabase.statusCode, treeDatabase.body).toBe(200);
+      expect(treeDatabase.json().nodes).toMatchObject([{ id: f.record }]);
       const anchor = first.items.find(({ id }) => id === f.given)?.state;
       if (!anchor) throw new Error('Expected the shared page checkpoint');
       expect(new YDoc(decodeState(anchor)).getObject()).toMatchObject({
@@ -456,6 +507,12 @@ describe('a page share that reaches everything below', () => {
       });
       expect(reset.generation).not.toBe(first.generation);
       expect((await read()).items.map(({ id }) => id)).toEqual([f.given]);
+      expect((await openShared(f.rowPage)).statusCode).toBe(404);
+      expect((await fileAccess(sharedFile)).statusCode).toBe(404);
+      expect(await titleSearch('page in a row')).toEqual({ results: [] });
+      expect(
+        (await openShared(`${f.given}/databases/${f.table}`)).statusCode
+      ).toBe(404);
 
       await grant().set({ include_everything: false }).execute();
       expect(await read({ generation: reset.generation })).toEqual({
@@ -551,15 +608,17 @@ describe('a page share that reaches everything below', () => {
         }>().roots;
       };
       expect(await roots()).toEqual([]);
-      await database
-        .insertInto('group_partial_sync_consents')
-        .values({
-          group_id: groupId,
-          user_id: f.outside.id,
-          page_id: f.given,
-          root_id: f.space,
-        })
-        .execute();
+      expect(
+        (
+          await f.manage({
+            action: 'grant.set',
+            groupId,
+            targetId: f.given,
+            includeEverything: true,
+            confirmPartialSync: 'viewer',
+          })
+        ).statusCode
+      ).toBe(200);
       expect(await roots()).toMatchObject([
         { rootId: f.space, anchors: [f.given] },
       ]);
