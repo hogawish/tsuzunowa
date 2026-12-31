@@ -10,12 +10,13 @@ import { NodeSelection, Plugin } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { toast } from 'sonner';
 
-import { findNodePosById } from '@colanode/client/lib';
+import { findNodePosById, KEPT_ATTRS } from '@colanode/client/lib';
 import type { NodeDuplicateReport } from '@colanode/client/mutations';
 import type { LocalNode } from '@colanode/client/types';
 import { generateId, IdType } from '@colanode/core';
 import { blockHandleOwners } from '@colanode/ui/editor/menus/block-handle-owners';
 import { describeCopies, requestCopy } from '@colanode/ui/lib/duplicate-node';
+import { readKeptAttrs } from '@colanode/ui/lib/kept-attrs';
 import { moveNode } from '@colanode/ui/lib/move-node';
 import {
   hasSelectedText,
@@ -103,6 +104,11 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
     } | null = null;
     let repeating = false;
 
+    const readKept = (element: Element) =>
+      schema.nodes.page?.spec.attrs?.[KEPT_ATTRS] && {
+        [KEPT_ATTRS]: readKeptAttrs(element),
+      };
+
     const acceptPage = (
       element: HTMLElement,
       view: EditorView
@@ -126,16 +132,17 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
           ? 'move'
           : 'copy';
       const id = action === 'copy' ? generateId(IdType.Page) : node.id;
+      const kept = readKept(element);
       accepted.pasted.set(element, {
         type: 'page',
         sourceId: node.id,
         originalParentId: node.originalParentId,
         name: node.name,
         id,
-        attrs: { id },
+        attrs: { id, ...kept },
         action,
       });
-      return { id };
+      return { id, ...kept };
     };
 
     const acceptDatabase = (
@@ -164,9 +171,10 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
         (cutFrom === documentId && (!parentId || !!node.linked));
       const attrs =
         returns && !isView && isHome
-          ? ownBlock(databaseId, inline)
+          ? { ...ownBlock(databaseId, inline), ...readKept(element) }
           : {
               ...linkedView(databaseId, viewId),
+              ...(returns && { ...readKept(element) }),
               ...(returns && isView && { id: node.id }),
             };
       const moves = returns && !isView && !isHome && !node.linked;
