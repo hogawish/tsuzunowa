@@ -3,18 +3,22 @@ import { useRef } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { LocalRecordNode } from '@colanode/client/types';
+import { AppContext } from '@colanode/ui/contexts/app';
 import { DatabaseContext } from '@colanode/ui/contexts/database';
 import { DatabaseViewContext } from '@colanode/ui/contexts/database-view';
 import { DatabaseViewsContext } from '@colanode/ui/contexts/database-views';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
-import { useRowClipboard } from '@colanode/ui/hooks/use-row-clipboard';
+import {
+  MAX_PASTED_ROWS,
+  useRowClipboard,
+} from '@colanode/ui/hooks/use-row-clipboard';
 
 import { fireClipboard, TestClipboard } from '../helpers/clipboard';
 
 const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
   toast: {
-    loading: vi.fn(() => 'toast'),
+    loading: vi.fn((..._args: unknown[]) => 'toast'),
     success: vi.fn(),
     warning: vi.fn(),
     error: vi.fn(),
@@ -54,29 +58,33 @@ type Options = {
   update?: () => unknown;
 };
 const element = (id: string, options: Options = {}) => (
-  <WorkspaceContext.Provider
-    value={
-      {
-        userId: options.userId ?? 'human',
-        workspaceId: 'examplewc',
-        collections: { nodes: { update: options.update } },
-      } as never
-    }
-  >
-    <DatabaseContext.Provider
-      value={{ id, canCreateRecord: options.canCreateRecord ?? true } as never}
+  <AppContext.Provider value={{ type: 'web' }}>
+    <WorkspaceContext.Provider
+      value={
+        {
+          userId: options.userId ?? 'human',
+          workspaceId: 'examplewc',
+          collections: { nodes: { update: options.update } },
+        } as never
+      }
     >
-      <DatabaseViewsContext.Provider
-        value={{ inline: options.inline ?? false } as never}
+      <DatabaseContext.Provider
+        value={
+          { id, canCreateRecord: options.canCreateRecord ?? true } as never
+        }
       >
-        <DatabaseViewContext.Provider
-          value={{ id: 'view', recordIds: options.recordIds } as never}
+        <DatabaseViewsContext.Provider
+          value={{ inline: options.inline ?? false } as never}
         >
-          <Table id={id} selected={options.selected ?? []} />
-        </DatabaseViewContext.Provider>
-      </DatabaseViewsContext.Provider>
-    </DatabaseContext.Provider>
-  </WorkspaceContext.Provider>
+          <DatabaseViewContext.Provider
+            value={{ id: 'view', recordIds: options.recordIds } as never}
+          >
+            <Table id={id} selected={options.selected ?? []} />
+          </DatabaseViewContext.Provider>
+        </DatabaseViewsContext.Provider>
+      </DatabaseContext.Provider>
+    </WorkspaceContext.Provider>
+  </AppContext.Provider>
 );
 const report = (nodeId: string, values = {}) => ({
   success: true,
@@ -94,7 +102,19 @@ const report = (nodeId: string, values = {}) => ({
   },
 });
 const idle = () => new Promise((resolve) => setTimeout(resolve, 20));
-const inputs = () => mocks.execute.mock.calls.map(([input]) => input);
+const inputs = () =>
+  mocks.execute.mock.calls
+    .map(([input]) => input)
+    .filter((input) => input.type !== 'node.duplicate.prepare');
+const readAhead = () =>
+  mocks.execute.mock.calls
+    .map(([input]) => input)
+    .filter((input) => input.type === 'node.duplicate.prepare');
+const makeRows = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    id: `r${index}`,
+    name: `Row ${index}`,
+  })) as LocalRecordNode[];
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -103,7 +123,7 @@ beforeEach(() => {
     .mockImplementation(async (input) =>
       input.type === 'node.duplicate'
         ? report(input.duplicateId)
-        : { success: true, output: {} }
+        : { success: true, output: { waitFor: 0 } }
     );
   Object.assign(window, { colanode: { executeMutation: mocks.execute } });
 });
@@ -239,15 +259,14 @@ it('refuses too many rows, and a second paste while one is running', async () =>
         answer = () => resolve(report(input.duplicateId));
       })
   );
-  const many = Array.from({ length: 101 }, (_, index) => ({
-    id: `r${index}`,
-    name: `Row ${index}`,
-  })) as LocalRecordNode[];
-  const view = render(element('shots', { selected: many }));
+  const view = render(
+    element('shots', { selected: makeRows(MAX_PASTED_ROWS + 1) })
+  );
   const clipboard = new TestClipboard();
   fireClipboard(document.body, 'copy', clipboard);
   fireClipboard(document.body, 'paste', clipboard);
   expect(mocks.toast.error).toHaveBeenCalledOnce();
+  expect(mocks.toast.error.mock.calls[0]![0]).toContain('Nothing was pasted.');
   expect(mocks.execute).not.toHaveBeenCalled();
 
   view.rerender(element('shots', { selected: [rows[0]!] }));
@@ -260,6 +279,61 @@ it('refuses too many rows, and a second paste while one is running', async () =>
   expect(mocks.execute).toHaveBeenCalledOnce();
   answer();
   await idle();
+});
+
+it('reads ahead for many rows, and names those that could not be copied', async () => {
+  mocks.execute.mockImplementation(async (input) => {
+    if (input.type !== 'node.duplicate')
+      return { success: true, output: { waitFor: 0 } };
+    return input.nodeId === 'r7'
+      ? { success: false, error: { message: 'You cannot see it.' } }
+      : report(input.duplicateId);
+  });
+  render(element('shots', { selected: makeRows(120) }));
+  const clipboard = new TestClipboard();
+  fireClipboard(document.body, 'copy', clipboard);
+  fireClipboard(document.body, 'paste', clipboard);
+  await waitFor(() => expect(mocks.toast.warning).toHaveBeenCalledOnce());
+  expect(readAhead().map((input) => input.nodeIds.length)).toEqual([
+    50, 50, 20,
+  ]);
+  expect(inputs()).toHaveLength(120);
+
+  const [title, options] = mocks.toast.warning.mock.calls[0]!;
+  expect(title).toBe('Duplicated 119 of 120 rows');
+  expect(options.duration).toBe(Infinity);
+  const notice = render(options.description);
+  expect(notice.container.textContent).toContain('You cannot see it. (1)');
+  expect(notice.container.textContent).toContain('Row 7');
+});
+
+it('stops when asked to, and asks before the tab closes only while it runs', async () => {
+  const leaves = () =>
+    window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  let copied = 0;
+  mocks.execute.mockImplementation(async (input) => {
+    if (input.type !== 'node.duplicate')
+      return { success: true, output: { waitFor: 0 } };
+    if (++copied === 10) {
+      expect(leaves()).toBe(false);
+      const [, options] = mocks.toast.loading.mock.calls.at(-1) as [
+        string,
+        { action: { onClick: (event: Event) => void } },
+      ];
+      options.action.onClick(new Event('click'));
+    }
+    return report(input.duplicateId);
+  });
+  render(element('shots', { selected: makeRows(60) }));
+  const clipboard = new TestClipboard();
+  fireClipboard(document.body, 'copy', clipboard);
+  fireClipboard(document.body, 'paste', clipboard);
+  await waitFor(() => expect(mocks.toast.warning).toHaveBeenCalledOnce());
+  expect(mocks.toast.warning.mock.calls[0]![0]).toBe(
+    'Duplicated 10 of 60 rows'
+  );
+  expect(copied).toBe(10);
+  expect(leaves()).toBe(true);
 });
 
 it('does not cut rows', () => {

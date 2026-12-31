@@ -1,10 +1,16 @@
 import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
-import { ApiErrorCode, apiErrorOutputSchema } from '@colanode/core';
+import {
+  ApiErrorCode,
+  apiErrorOutputSchema,
+  bodySnapshotsInputSchema,
+  bodySnapshotsOutputSchema,
+} from '@colanode/core';
 import {
   readBodyPresence,
   readBodySnapshot,
+  readBodySnapshots,
 } from '@colanode/server/lib/body-reads';
 import {
   searchBodies,
@@ -117,6 +123,20 @@ export const bodyRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
       }
       return snapshot;
     }
+  );
+
+  instance.post(
+    '/snapshots',
+    {
+      schema: {
+        params: workspaceParams,
+        body: bodySnapshotsInputSchema,
+        response: { 200: bodySnapshotsOutputSchema },
+      },
+    },
+    async (request) => ({
+      snapshots: await readBodySnapshots(request.workspace, request.body.ids),
+    })
   );
 
   instance.post(

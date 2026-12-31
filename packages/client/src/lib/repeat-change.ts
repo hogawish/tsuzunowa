@@ -25,6 +25,7 @@ const repeats: Partial<Record<MutationInput['type'], Repeat>> = {
   'metadata.delete': 'freely',
   'metadata.update': 'freely',
   'node.ahead.fetch': 'freely',
+  'node.duplicate.prepare': 'freely',
   'node.interaction.opened': 'freely',
   'node.interaction.seen': 'freely',
   'server.sync': 'freely',

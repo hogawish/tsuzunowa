@@ -65,6 +65,7 @@ import { NodeCollaboratorUpdateMutationHandler } from './nodes/node-collaborator
 import { NodeCreateMutationHandler } from './nodes/node-create';
 import { NodeDeleteMutationHandler } from './nodes/node-delete';
 import { NodeDuplicateMutationHandler } from './nodes/node-duplicate';
+import { NodeDuplicatePrepareMutationHandler } from './nodes/node-duplicate-prepare';
 import { NodeInteractionOpenedMutationHandler } from './nodes/node-interaction-opened';
 import { NodeInteractionSeenMutationHandler } from './nodes/node-interaction-seen';
 import { NodeMoveMutationHandler } from './nodes/node-move';
@@ -113,6 +114,7 @@ export const buildMutationHandlerMap = (
     'undone.changes.clear': new UndoneChangesClearMutationHandler(app),
     'node.create': new NodeCreateMutationHandler(app),
     'node.duplicate': new NodeDuplicateMutationHandler(app),
+    'node.duplicate.prepare': new NodeDuplicatePrepareMutationHandler(app),
     'node.update': new NodeUpdateMutationHandler(app),
     'node.move': new NodeMoveMutationHandler(app),
     'field.change': new FieldChangeMutationHandler(app),

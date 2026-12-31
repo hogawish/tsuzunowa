@@ -304,6 +304,12 @@ Apps that can read the text of a block as one shared text ask for bodies as
 `document.updates.text` and `document.scoped.updates.text`. Under the names in
 the table, older apps get only the changes that they can read.
 
+Bodies can also be read without a stream: one at a time from
+`bodies/:documentId/snapshot`, or up to 50 in one request from
+`bodies/snapshots`. Pasting many rows uses the second one, so that it does not
+use up the requests a device may make in a minute. The routes are in
+[`bodies.ts`](../apps/server/src/api/client/routes/workspaces/bodies.ts).
+
 ## How data is stored
 
 ```mermaid
