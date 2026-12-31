@@ -52,6 +52,7 @@ const repeats: Partial<Record<MutationInput['type'], Repeat>> = {
   'node.reaction.delete': 'if-unfinished',
   'node.update': 'if-unfinished',
   'record.field.set': 'if-unfinished',
+  'record.fields.set': 'if-unfinished',
   'space.child.archive': 'if-unfinished',
   'space.child.reorder': 'if-unfinished',
   'table.order.update': 'if-unfinished',

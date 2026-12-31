@@ -76,6 +76,8 @@ export const startRowWork = (verb: string, total: number, isWeb: boolean) => {
   };
 };
 
+export type RowWork = ReturnType<typeof startRowWork>;
+
 /**
  * Says what became of the rows. A notice that names rows which were left as
  * they are stays until it is closed.

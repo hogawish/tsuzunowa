@@ -272,6 +272,11 @@ sequenceDiagram
   [`repeat-change.ts`](../packages/client/src/lib/repeat-change.ts). What was
   done is noted in `finished_changes`, so that it is not done twice. A new kind
   of change counts as one that is not repeated until it is listed there.
+- **Changing one field of many rows is written a hundred rows at a time.** Each
+  row still gets an update of its own, and
+  [`record-bulk-service.ts`](../packages/client/src/services/workspaces/record-bulk-service.ts)
+  puts them in one transaction, because a browser waits for the disk at the end
+  of each.
 
 | Step                           | Files                                                                                                                                                                                                            |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

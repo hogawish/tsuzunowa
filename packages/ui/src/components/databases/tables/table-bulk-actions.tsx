@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import type { RecordFieldsChange } from '@colanode/client/mutations';
 import type { MatchingRecord } from '@colanode/client/queries';
 import type { LocalRecordNode } from '@colanode/client/types';
 import { extractNodeRole, hasNodeRole } from '@colanode/core';
@@ -17,13 +18,24 @@ import {
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
 import { Input } from '@colanode/ui/components/ui/input';
+import { useApp } from '@colanode/ui/contexts/app';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   bulkEditableField,
-  bulkFieldValue,
+  bulkFieldChange,
+  deleteRecords,
+  type RowResult,
+  setRecordFields,
 } from '@colanode/ui/lib/record-bulk';
+import {
+  countRows,
+  readReason,
+  reportRowWork,
+  type RowWork,
+  startRowWork,
+} from '@colanode/ui/lib/row-work';
 import { offerUndo } from '@colanode/ui/lib/trash';
 
 /** A row that was selected without being read has no values here. */
@@ -55,12 +67,14 @@ export const TableBulkActions = ({
 }) => {
   const workspace = useWorkspace();
   const database = useDatabase();
+  const isWeb = useApp().type === 'web';
   const isKept = !!useServer().attributes?.trashDays;
   const [dialog, setDialog] = useState<'edit' | 'delete' | null>(null);
   const [fieldId, setFieldId] = useState('');
   const [value, setValue] = useState('');
   const [clear, setClear] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [how, setHow] = useState<'set' | 'add' | 'remove'>('set');
+  const [busy, setBusy] = useState<false | 'edit' | 'delete' | 'export'>(false);
   const [error, setError] = useState('');
   const [showExport, setShowExport] = useState(false);
   const fields = database.fields.filter(bulkEditableField);
@@ -80,93 +94,94 @@ export const TableBulkActions = ({
       hasNodeRole(readRole(record), 'admin')
   );
 
-  const run = async (action: 'edit' | 'delete') => {
-    if (
-      busy ||
-      records.length === 0 ||
-      (action === 'edit' ? !canEdit : !canDelete)
-    )
-      return;
-    let targets: SelectedRow[] = [...records];
-    const completed = new Set<string>();
-    const failures: string[] = [];
-    setError('');
-    let nextValue;
+  const apply = () => {
+    if (busy || !field || !canEdit) return;
+    let change: RecordFieldsChange;
     try {
-      if (action === 'edit') {
-        if (!field) throw new Error('Choose a field.');
-        nextValue = bulkFieldValue(field, value, clear);
-      }
+      change = bulkFieldChange(field, value, clear ? 'clear' : how);
     } catch (error) {
-      setError(error instanceof Error ? error.message : 'Invalid value.');
+      setError(readReason(error, 'Invalid value.'));
       return;
     }
-    setBusy(true);
-    try {
-      if (refresh) targets = await refresh();
-    } catch {
-      setBusy(false);
-      setError('Could not read the selected rows. Nothing was changed.');
-      return;
-    }
-    for (const record of targets) {
-      try {
-        const result =
-          action === 'delete'
-            ? await window.colanode.executeMutation({
-                type: 'node.delete',
-                userId: workspace.userId,
-                nodeId: record.id,
-              })
-            : await window.colanode.executeMutation({
-                type: 'record.field.set',
-                userId: workspace.userId,
-                recordId: record.id,
-                databaseId: database.id,
-                fieldId,
-                ...('fields' in record && {
-                  before: record.fields[fieldId] ?? null,
-                }),
-                value: nextValue!,
-              });
-        if (!result.success) throw new Error(result.error.message);
-        completed.add(record.id);
-      } catch (error) {
-        failures.push(
-          `${record.name || 'Untitled'}: ${error instanceof Error ? error.message : 'Operation failed'}`
-        );
-      }
-    }
-    setBusy(false);
-    clearSelection(completed);
+    void run('edit', (records, work) =>
+      setRecordFields(
+        {
+          userId: workspace.userId,
+          databaseId: database.id,
+          fieldId: field.id,
+          change,
+        },
+        records,
+        work
+      )
+    );
+  };
+
+  const remove = () => {
+    if (busy || !canDelete) return;
+    void run('delete', (records, work) =>
+      deleteRecords(workspace.userId, records, work)
+    );
+  };
+
+  /** Goes on after the dialog is closed, and when this is not shown any more. */
+  const run = async (
+    action: 'edit' | 'delete',
+    change: (records: SelectedRow[], work: RowWork) => Promise<RowResult>
+  ) => {
+    if (records.length === 0) return;
     const isUndoable = action === 'delete' && isKept;
-    if (isUndoable && completed.size > 0)
-      offerUndo(
-        `Deleted ${completed.size} ${completed.size === 1 ? 'row' : 'rows'}`,
-        workspace.userId,
-        [...completed]
-      );
-    if (failures.length && isUndoable) {
-      toast.error(
-        `${failures.length} row(s) could not be deleted.\n${failures.slice(0, 3).join('\n')}`
-      );
-    } else if (failures.length) {
-      setError(
-        `${completed.size} succeeded; ${failures.length} failed.\n${failures.join('\n')}`
-      );
-      toast.error(`${failures.length} row(s) could not be changed.`);
-    } else if (!isUndoable) {
-      setDialog(null);
-      toast.success(
-        `${completed.size} row(s) ${action === 'delete' ? 'deleted' : 'updated'}.`
-      );
+    const verb = action === 'delete' ? 'Deleted' : 'Updated';
+    setBusy(action);
+    setDialog(null);
+    const work = startRowWork(
+      action === 'delete' ? 'Deleting' : 'Updating',
+      records.length,
+      isWeb
+    );
+    try {
+      const targets = refresh ? await refresh() : records;
+      const { completed, failures } = await change(targets, work);
+      const id = work.end();
+      clearSelection(completed);
+      const result = {
+        verb,
+        done: completed.size,
+        total: targets.length,
+        failures,
+        isStopped: work.isStopped,
+        notes:
+          targets.length < records.length
+            ? [
+                `${countRows(records.length - targets.length)} no longer matched.`,
+              ]
+            : [],
+      };
+      if (!isUndoable || completed.size === 0) {
+        reportRowWork({ id, ...result });
+        return;
+      }
+      toast.dismiss(id);
+      if (failures.length > 0) reportRowWork({ id: undefined, ...result });
+      offerUndo(`Deleted ${countRows(completed.size)}`, workspace.userId, [
+        ...completed,
+      ]);
+    } catch (error) {
+      toast.error('Could not read the selected rows. Nothing was changed.', {
+        id: work.end(),
+        action: undefined,
+        duration: 15_000,
+        description: readReason(error, ''),
+      });
+    } finally {
+      setBusy(false);
     }
   };
 
   const start = (action: 'edit' | 'delete') => {
     setError('');
     // What can be taken back needs no question first.
-    if (action === 'delete' && isKept && canDelete) void run(action);
+    if (action === 'delete' && isKept && canDelete) remove();
     else setDialog(action);
   };
   const startRef = useRef(start);
@@ -190,14 +205,16 @@ export const TableBulkActions = ({
         aria-label="Selected rows"
       >
         <span className="text-sm">
-          {busy && !dialog && !showExport
-            ? 'Deleting…'
-            : `${records.length.toLocaleString('en')} selected`}
+          {busy === 'edit'
+            ? 'Updating…'
+            : busy === 'delete'
+              ? 'Deleting…'
+              : `${records.length.toLocaleString('en')} selected`}
         </span>
         <Button
           size="sm"
           variant="outline"
-          disabled={busy || !canEdit || fields.length === 0}
+          disabled={!!busy || !canEdit || fields.length === 0}
           onClick={() => start('edit')}
         >
           Edit selected
@@ -205,20 +222,20 @@ export const TableBulkActions = ({
         <Button
           size="sm"
           variant="outline"
-          disabled={busy || !canDelete}
+          disabled={!!busy || !canDelete}
           onClick={() => start('delete')}
         >
           Delete selected
         </Button>
         <TableChosenRowsAction
           ids={records.map((record) => record.id)}
-          disabled={busy}
+          disabled={!!busy}
           onDone={() => clearSelection()}
         />
         <Button
           size="sm"
           variant="outline"
-          disabled={busy}
+          disabled={!!busy}
           onClick={() => setShowExport(true)}
         >
           Export selected
@@ -226,7 +243,7 @@ export const TableBulkActions = ({
         <Button
           size="sm"
           variant="ghost"
-          disabled={busy}
+          disabled={!!busy}
           onClick={() => clearSelection()}
         >
           Clear selection
@@ -237,7 +254,7 @@ export const TableBulkActions = ({
           <Button
             size="sm"
             variant="link"
-            disabled={busy}
+            disabled={!!busy}
             onClick={selectAll.onSelect}
           >
             {`Select all ${selectAll.count.toLocaleString('en')} ${selectAll.isNarrowed ? 'matching rows' : 'rows'}${selectAll.isPartial ? ' so far' : ''}`}
@@ -261,28 +278,21 @@ export const TableBulkActions = ({
             nodeId={database.id}
             rows={records.map((record) => record.id)}
             title={`${database.name || 'Untitled'} (${records.length} rows)`}
-            disabled={busy}
-            onBusy={setBusy}
+            disabled={!!busy}
+            onBusy={(busy) => setBusy(busy && 'export')}
           />
         </DialogContent>
       </Dialog>
       <Dialog
         open={dialog !== null}
         onOpenChange={(open) => {
-          if (!busy && !open) {
+          if (!open) {
             setDialog(null);
             setError('');
           }
         }}
       >
-        <DialogContent
-          onInteractOutside={(event) => {
-            if (busy) event.preventDefault();
-          }}
-          onEscapeKeyDown={(event) => {
-            if (busy) event.preventDefault();
-          }}
-        >
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>
               {dialog === 'delete'
@@ -292,7 +302,7 @@ export const TableBulkActions = ({
             <DialogDescription>
               {dialog === 'delete'
                 ? 'These records and their contents will be deleted. This cannot be undone from this table.'
-                : 'Set one field to the same value for every selected row. Other fields and page contents stay as they are.'}
+                : 'Change one field of every selected row. Other fields and page contents stay as they are.'}
             </DialogDescription>
           </DialogHeader>
           <div
@@ -316,11 +326,12 @@ export const TableBulkActions = ({
                   className="mt-1 h-9 w-full rounded border bg-background px-2"
                   aria-label="Field to edit"
                   value={fieldId}
-                  disabled={busy}
+                  disabled={!!busy}
                   onChange={(event) => {
                     setFieldId(event.target.value);
                     setValue('');
                     setClear(false);
+                    setHow('set');
                   }}
                 >
                   <option value="">Choose a field</option>
@@ -335,23 +346,45 @@ export const TableBulkActions = ({
                 <input
                   type="checkbox"
                   checked={clear}
-                  disabled={busy}
+                  disabled={!!busy}
                   onChange={(event) => setClear(event.target.checked)}
                 />
                 Clear this field
               </label>
+              {field?.type === 'multi_select' && !clear && (
+                <fieldset className="flex gap-4 text-sm">
+                  <legend className="sr-only">
+                    What to do with the values
+                  </legend>
+                  {(
+                    [
+                      ['set', 'Replace'],
+                      ['add', 'Add'],
+                      ['remove', 'Remove'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="flex items-center gap-2">
+                      <input
+                        type="radio"
+                        name="how"
+                        checked={how === key}
+                        onChange={() => setHow(key)}
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </fieldset>
+              )}
               {field &&
                 !clear &&
                 (field.type === 'select' || field.type === 'multi_select' ? (
                   <label className="text-sm">
-                    {field.type === 'multi_select'
-                      ? 'Values (replaces the existing selection)'
-                      : 'Value'}
+                    {field.type === 'multi_select' ? 'Values' : 'Value'}
                     <select
                       className="mt-1 w-full rounded border bg-background p-2"
                       aria-label="New value"
                       multiple={field.type === 'multi_select'}
-                      disabled={busy}
+                      disabled={!!busy}
                       value={
                         field.type === 'multi_select'
                           ? value
@@ -387,7 +420,7 @@ export const TableBulkActions = ({
                     className="h-9 rounded border bg-background px-2"
                     aria-label="New value"
                     value={value || 'false'}
-                    disabled={busy}
+                    disabled={!!busy}
                     onChange={(event) => setValue(event.target.value)}
                   >
                     <option value="false">Unchecked</option>
@@ -396,7 +429,7 @@ export const TableBulkActions = ({
                 ) : (
                   <Input
                     aria-label="New value"
-                    disabled={busy}
+                    disabled={!!busy}
                     value={value}
                     type={
                       field.type === 'number'
@@ -421,7 +454,7 @@ export const TableBulkActions = ({
           <DialogFooter>
             <Button
               variant="outline"
-              disabled={busy}
+              disabled={!!busy}
               onClick={() => setDialog(null)}
             >
               Cancel
@@ -429,17 +462,15 @@ export const TableBulkActions = ({
             <Button
               variant={dialog === 'delete' ? 'destructive' : 'default'}
               disabled={
-                busy ||
+                !!busy ||
                 records.length === 0 ||
                 (dialog === 'edit' ? !field || !canEdit : !canDelete)
               }
-              onClick={() => dialog && void run(dialog)}
+              onClick={dialog === 'delete' ? remove : apply}
             >
-              {busy
-                ? 'Working…'
-                : dialog === 'delete'
-                  ? `Delete ${records.length} rows`
-                  : `Apply to ${records.length} rows`}
+              {dialog === 'delete'
+                ? `Delete ${records.length} rows`
+                : `Apply to ${records.length} rows`}
             </Button>
           </DialogFooter>
         </DialogContent>

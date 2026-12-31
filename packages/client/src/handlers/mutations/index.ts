@@ -75,6 +75,7 @@ import { NodeTrashMutationHandler } from './nodes/node-trash';
 import { NodeUpdateMutationHandler } from './nodes/node-update';
 import { PageShareMutationHandler } from './nodes/page-share';
 import { RecordFieldSetMutationHandler } from './nodes/record-field-set';
+import { RecordFieldsSetMutationHandler } from './nodes/record-fields-set';
 import { TableOrderUpdateMutationHandler } from './nodes/table-order-update';
 import { ServerCreateMutationHandler } from './servers/server-create';
 import { ServerDeleteMutationHandler } from './servers/server-delete';
@@ -137,6 +138,7 @@ export const buildMutationHandlerMap = (
     'node.ahead.fetch': new NodeAheadFetchMutationHandler(app),
     'file.ahead.fetch': new FileAheadFetchMutationHandler(app),
     'record.field.set': new RecordFieldSetMutationHandler(app),
+    'record.fields.set': new RecordFieldsSetMutationHandler(app),
     'database.options.add': new DatabaseOptionsAddMutationHandler(app),
     'chat.create': new ChatCreateMutationHandler(app),
     'message.create': new MessageCreateMutationHandler(app),
