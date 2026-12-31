@@ -18,6 +18,8 @@ export type UndoneChange =
       after: DocumentContent;
     }
   /** The node went away with changes that had not reached the server. */
-  | { type: 'node.gone'; node: LocalNode; content: DocumentContent | null };
+  | { type: 'node.gone'; node: LocalNode; content: DocumentContent | null }
+  /** The person took back a deletion that the server had taken already. */
+  | { type: 'node.undelete'; node: LocalNode };
 
 export type StoredUndoneChange = { id: string; change: UndoneChange };

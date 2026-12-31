@@ -89,7 +89,12 @@ const isRefusedHere = (error: unknown): boolean =>
     error.originalResponse?.getBody() ?? ''
   );
 
+const isNotFound = (error: unknown): boolean =>
+  error instanceof DetailedError && error.originalResponse?.getStatus() === 404;
+
 const UPLOAD_RETRIES_LIMIT = 10;
+// To look again whether a file that was deleted is back.
+const RESTORED_CHECK_DELAY = ms('10 seconds');
 
 export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
   private readonly app: AppService;
@@ -126,7 +131,7 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
     }
 
     const file = await this.fetchNode(workspace, upload.file_id);
-    if (!file) {
+    if (!file && !account.server.keepsDeleted) {
       await this.deleteUpload(workspace, upload.file_id);
 
       return {
@@ -134,7 +139,7 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
       };
     }
 
-    const localFile = await this.fetchLocalFile(workspace, file.id);
+    const localFile = await this.fetchLocalFile(workspace, upload.file_id);
     if (!localFile) {
       await this.deleteUpload(workspace, upload.file_id);
 
@@ -142,6 +147,9 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
         type: 'cancel',
       };
     }
+
+    // It is sent once it is restored.
+    if (!file) return { type: 'retry', delay: RESTORED_CHECK_DELAY };
 
     if (!account.server.isAvailable) {
       return {
@@ -278,6 +286,20 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
         return { type: 'retry', delay: wait };
       }
 
+      // The server does not take it while it is deleted, which is no failure.
+      if (
+        account.server.keepsDeleted &&
+        !(await this.fetchNode(workspace, upload.file_id))
+      ) {
+        await this.updateUpload(workspace, upload.file_id, {
+          status: UploadStatus.Pending,
+          started_at: null,
+          error_code: null,
+          error_message: null,
+        });
+        return { type: 'retry', delay: RESTORED_CHECK_DELAY };
+      }
+
       const newRetries = upload.retries + 1;
 
       if (newRetries >= UPLOAD_RETRIES_LIMIT) {
@@ -305,7 +327,8 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
 
       return {
         type: 'retry',
-        delay: ms('1 minute'),
+        // The server can have deleted it before this device hears of that.
+        delay: isNotFound(error) ? RESTORED_CHECK_DELAY : ms('1 minute'),
       };
     }
   }
