@@ -6,6 +6,8 @@ export const deviceWorkspace = {
   one: 'Device workspace',
   many: 'Device workspaces',
   inText: 'device workspace',
+  /** On the label at the top of the window. */
+  label: 'Device',
 };
 
 export const serverWorkspace = {

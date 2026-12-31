@@ -39,7 +39,8 @@ const windowTitle = () =>
     .toString()
     .trim();
 const line = `[...document.querySelectorAll('[aria-hidden]')].some((e) =>
-  e.offsetHeight === 3 && e.offsetWidth === innerWidth && e.getBoundingClientRect().top === 0)`;
+  e.offsetHeight === 3 && e.offsetWidth === innerWidth && e.getBoundingClientRect().top === 0
+  && e.textContent === 'Device')`;
 
 const run = async () => {
   app = await startApp(folder, { port: 9341 });
@@ -66,6 +67,22 @@ const run = async () => {
   assert.match(windowTitle(), /^Device workspace .+ Tsuzunowa$/);
   await sleep(500);
   await picture('look-home');
+  // The label lies over the tabs when there are many, but not over their names,
+  // and does not keep anybody from clicking them.
+  for (let count = 0; count < 5; count++)
+    await app.click('button[title="Add new tab"]');
+  assert.deepEqual(
+    await app.evaluate(`(() => {
+      const label = [...document.querySelectorAll('[aria-hidden] > span')]
+        .find((e) => e.textContent === 'Device');
+      const { x, width, bottom } = label.getBoundingClientRect();
+      const below = document.elementFromPoint(x + width / 2, bottom - 2);
+      return [bottom, !!below.closest('.app-drag-region')];
+    })()`),
+    [14, true]
+  );
+  await sleep(500);
+  await picture('look-tabs');
   await app.click('button', 'Device workspace');
   await says('Copied every day. Last copy');
   await sleep(300);

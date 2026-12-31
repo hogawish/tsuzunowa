@@ -17,12 +17,19 @@ import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 /** The same in every theme, or it would not be a mark. */
 const COLOR = 'text-teal-700 dark:text-teal-400';
 
-/** At the top of the window while a workspace on this device is open. */
+/**
+ * At the top of the window while a workspace on this device is open. The label
+ * ends above the names of the tabs, and what is below it can still be clicked.
+ */
 export const DeviceWorkspaceLine = () => (
   <div
     aria-hidden
-    className="pointer-events-none fixed inset-x-0 top-0 z-[60] h-[3px] bg-teal-700 print:hidden dark:bg-teal-400"
-  />
+    className="pointer-events-none fixed inset-x-0 top-0 z-[60] flex h-[3px] justify-center bg-teal-700 print:hidden dark:bg-teal-400"
+  >
+    <span className="h-3.5 rounded-b-md bg-inherit px-2.5 text-[10px] leading-[13px] font-semibold text-white dark:text-teal-950">
+      {deviceWorkspace.label}
+    </span>
+  </div>
 );
 
 /** The name of this kind of workspace, as a heading. */
@@ -41,13 +48,14 @@ export const DeviceWorkspaceMark = () => {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
+        aria-label={deviceWorkspace.one}
+        title={deviceWorkspace.one}
         className={cn(
-          'flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-current px-1.5 text-xs leading-5 font-semibold whitespace-nowrap print:hidden',
+          'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-accent print:hidden',
           COLOR
         )}
       >
-        <Laptop className="size-3.5" />
-        {deviceWorkspace.one}
+        <Laptop className="size-4" />
       </PopoverTrigger>
       <PopoverContent align="start" className="w-80 space-y-2 text-sm">
         <p>Only you can open this workspace, and only on this device.</p>
