@@ -3,6 +3,7 @@ import { isEqual } from 'lodash-es';
 import { MutationErrorCode } from '@colanode/client/mutations';
 import { UploadStatus } from '@colanode/client/types';
 import {
+  BODY_FORM,
   FileStatus,
   getIdType,
   getNodeModel,
@@ -424,6 +425,7 @@ const writeItems = async (
               userId,
               documentId: item.id,
               update: encodeState(update),
+              form: BODY_FORM,
             })
           );
       }

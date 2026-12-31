@@ -166,9 +166,12 @@ it('puts a page in the trash only once it has arrived, and links to it', async (
   expect(await isHere(page)).toBe(false);
   expect(await isHere(inner)).toBe(false);
   expect(fs.existsSync(folder(handoff))).toBe(false);
-  const links = Object.values((await readBody(library, other))!.blocks).map(
-    ({ content }) => [content![0]!.text, content![0]!.marks![0]!.attrs!.href]
-  );
+  const links = Object.values((await readBody(library, other))!.blocks)
+    .sort((a, b) => (a.index < b.index ? -1 : 1))
+    .map(({ content }) => [
+      content![0]!.text,
+      content![0]!.marks![0]!.attrs!.href,
+    ]);
   expect(links).toEqual([
     ['See the plan', 'https://example.test/shared/newinner'],
     ['Plan', 'https://example.test/shared/newpage'],

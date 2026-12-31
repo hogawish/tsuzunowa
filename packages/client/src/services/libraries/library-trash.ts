@@ -14,6 +14,7 @@ import { LibraryDatabaseSchema } from '@colanode/client/services/libraries/libra
 import { LibraryFileService } from '@colanode/client/services/libraries/library-file-service';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
+  BODY_FORM,
   createDebugger,
   DocumentContent,
   extractBlocksMentions,
@@ -428,15 +429,20 @@ export class LibraryTrash {
         .where('document_id', '=', pageId)
         .orderBy('id', 'asc')
         .execute();
-      const ydoc = new YDoc([
-        ...(state ? [state.state] : []),
-        ...updates.map(({ data }) => data),
-      ]);
+      const ydoc = new YDoc(
+        [...(state ? [state.state] : []), ...updates.map(({ data }) => data)],
+        pageId
+      );
       const content = structuredClone(ydoc.getObject<RichTextContent>());
       if (!content.blocks) return;
       change(content);
       const update = ydoc.update(richTextContentSchema, content);
-      if (update) await this.workspace.documents.updateDocument(pageId, update);
+      if (update)
+        await this.workspace.documents.updateDocument(
+          pageId,
+          update,
+          BODY_FORM
+        );
     } catch (error) {
       // The nodes themselves are where they belong. Only the lines that show
       // them in the body of this page could not be changed.

@@ -7,6 +7,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { Kysely, SqliteDialect } from 'kysely';
 
 import {
+  BODY_FORM,
   generateId,
   IdType,
   type RichTextContent,
@@ -308,7 +309,8 @@ export const openEditor = async (library: LibraryWorkspace, pageId: string) => {
       ...(type === 'paragraph' && { content: [{ type: 'text', text }] }),
     };
     const update = ydoc.update(richTextContentSchema, content);
-    if (update) await library.documents.updateDocument(pageId, update);
+    if (update)
+      await library.documents.updateDocument(pageId, update, BODY_FORM);
   };
 };
 
