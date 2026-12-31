@@ -1,8 +1,13 @@
 import WebSocket from 'isomorphic-ws';
+import { HTTPError } from 'ky';
 
-import { BackoffCalculator } from '@colanode/client/lib/backoff-calculator';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { parseApiError } from '@colanode/client/lib/ky';
+import {
+  RECONNECT,
+  reconnectDelay,
+} from '@colanode/client/lib/reconnect-delay';
+import { readRetryAfter } from '@colanode/client/lib/retry-after';
 import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import {
@@ -16,44 +21,68 @@ import {
 
 const debug = createDebugger('desktop:service:account-socket');
 
+/** Why a lost connection should be tried sooner than planned. */
+export type ConnectionWakeReason = 'online' | 'shown' | 'edit';
+
 export class AccountSocket {
   private readonly account: AccountService;
 
   private socket: WebSocket | null;
-  private backoffCalculator: BackoffCalculator;
   private closingCount: number;
+  private failures = 0;
+  private lastTryAt = 0;
+  private openedAt = 0;
+  // The server asked for no new try before this time.
+  private notBefore = 0;
+  private nextTry: { at: number; timer: ReturnType<typeof setTimeout> } | null =
+    null;
+  // Changes when the connection is closed on purpose. What was still under way
+  // for the previous one is then dropped.
+  private generation = 0;
+  private trying = false;
   private readonly watchedUsers = new Set<string>();
   private negotiatedChatEnabled: boolean | undefined;
-  private connectingToken: string | null = null;
 
   constructor(account: AccountService) {
     this.account = account;
     this.socket = null;
-    this.backoffCalculator = new BackoffCalculator();
     this.closingCount = 0;
   }
 
-  public async init(): Promise<void> {
-    const token = this.account.token;
-    if (
-      !token ||
-      !this.account.server.isAvailable ||
-      this.connectingToken === token
-    ) {
+  /** Opens a connection if there is none, and plans the next try if it fails. */
+  private async connect(): Promise<void> {
+    this.cancelNextTry();
+    if (!this.account.token || this.trying || this.isOpenOrOpening()) return;
+    if (Date.now() < this.notBefore) {
+      this.planTry(this.notBefore);
       return;
     }
 
+    const generation = this.generation;
+    this.trying = true;
+    this.lastTryAt = Date.now();
+    try {
+      if (!this.account.server.isAvailable) {
+        const answers = await this.account.server
+          .sync({ retry: 0 })
+          .catch(() => false);
+        if (this.generation !== generation) return;
+        if (!answers) {
+          this.failed();
+          return;
+        }
+      }
+      await this.open(generation);
+    } finally {
+      if (this.generation === generation) this.trying = false;
+    }
+  }
+
+  private async open(generation: number): Promise<void> {
+    const token = this.account.token;
+    if (!token) return;
     debug(`Initializing socket connection for account ${this.account.id}`);
 
-    if (this.socket && this.isConnected()) {
-      return;
-    }
-
-    if (!this.backoffCalculator.canRetry()) {
-      return;
-    }
-
-    this.connectingToken = token;
     let response: SocketInitOutput;
     try {
       response = await this.account.client
@@ -61,26 +90,33 @@ export class AccountSocket {
         .json<SocketInitOutput>();
     } catch (error) {
       const { code } = await parseApiError(error);
+      if (this.generation !== generation) return;
       if (
         code === ApiErrorCode.SessionExpired ||
         code === ApiErrorCode.TokenInvalid
       ) {
         await this.account.requireReauthentication(token);
       } else if (this.account.token === token) {
-        this.backoffCalculator.increaseError();
         debug('Could not open socket connection', error);
+        this.failed(error);
       }
       return;
-    } finally {
-      if (this.connectingToken === token) this.connectingToken = null;
     }
-    if (this.account.token !== token) return;
+    if (this.generation !== generation || this.account.token !== token) return;
 
     const socket = new WebSocket(
       `${this.account.server.socketBaseUrl}/v1/sockets/${response.id}`
     );
     this.socket = socket;
     this.negotiatedChatEnabled = response.chatEnabled ?? true;
+    this.openedAt = 0;
+    const openLimit = setTimeout(() => {
+      if (this.socket !== socket) return;
+      debug(`Socket connection for account ${this.account.id} did not open`);
+      this.socket = null;
+      socket.close();
+      this.failed();
+    }, RECONNECT.open);
 
     socket.onmessage = async (event: WebSocket.MessageEvent) => {
       if (this.socket !== socket) return;
@@ -102,10 +138,12 @@ export class AccountSocket {
     };
 
     socket.onopen = () => {
+      clearTimeout(openLimit);
       if (this.socket !== socket) return;
       debug(`Socket connection for account ${this.account.id} opened`);
 
-      this.backoffCalculator.reset();
+      this.openedAt = Date.now();
+      this.cancelNextTry();
       this.watchedUsers.clear();
       eventBus.publish({
         type: 'account.connection.opened',
@@ -113,17 +151,13 @@ export class AccountSocket {
       });
     };
 
+    // A close always follows, and is where the next try is planned.
     socket.onerror = () => {
-      if (this.socket !== socket) return;
       debug(`Socket connection for account ${this.account.id} errored`);
-      this.backoffCalculator.increaseError();
-      eventBus.publish({
-        type: 'account.connection.closed',
-        accountId: this.account.id,
-      });
     };
 
     socket.onclose = (event: WebSocket.CloseEvent) => {
+      clearTimeout(openLimit);
       if (this.socket !== socket) return;
       if (event.code === SESSION_EXPIRED_SOCKET_CODE) {
         void this.account
@@ -132,12 +166,20 @@ export class AccountSocket {
         return;
       }
       debug(`Socket connection for account ${this.account.id} closed`);
-      this.backoffCalculator.increaseError();
       if (event.code === IP_NOT_ALLOWED_SOCKET_CODE) {
-        // Asks the server right away, which also tells the person why.
+        // Asks the server right away, which also tells the person why. Trying
+        // again from the same address does not help.
         void this.account.server
           .sync()
           .catch((error) => debug('Could not check the server', error));
+      } else if (
+        this.openedAt > 0 &&
+        Date.now() - this.openedAt >= RECONNECT.stable
+      ) {
+        this.failures = 0;
+        this.planTry(Date.now() + reconnectDelay(0));
+      } else {
+        this.failed();
       }
       eventBus.publish({
         type: 'account.connection.closed',
@@ -179,7 +221,88 @@ export class AccountSocket {
     return false;
   }
 
+  private isOpenOrOpening(): boolean {
+    return (
+      this.socket !== null &&
+      (this.socket.readyState === WebSocket.CONNECTING || this.isConnected())
+    );
+  }
+
+  private failed(error?: unknown): void {
+    this.failures += 1;
+    // The regular check of the server notices when this address is let in.
+    if (this.account.server.isRefused) return;
+    if (error instanceof HTTPError) {
+      const { status, headers } = error.response;
+      const wait =
+        readRetryAfter(headers) ??
+        (status === 429 ? RECONNECT.refused : undefined);
+      // Not exactly then, or the clients that were sent away together would
+      // come back together.
+      if (wait !== undefined)
+        this.notBefore = Date.now() + wait + reconnectDelay(0);
+    }
+    this.planTry(
+      Math.max(Date.now() + reconnectDelay(this.failures), this.notBefore)
+    );
+  }
+
+  /** Tries at this time, or sooner if that was planned already. */
+  private planTry(at: number): void {
+    if (this.nextTry && this.nextTry.at <= at) return;
+    this.cancelNextTry();
+    const timer = setTimeout(
+      () => {
+        this.nextTry = null;
+        this.tryNow();
+      },
+      Math.max(0, at - Date.now())
+    );
+    this.nextTry = { at, timer };
+  }
+
+  private cancelNextTry(): void {
+    if (this.nextTry) clearTimeout(this.nextTry.timer);
+    this.nextTry = null;
+  }
+
+  private tryNow(): void {
+    void this.connect().catch((error) =>
+      debug('Could not initialize socket', error)
+    );
+  }
+
+  /** Somebody needs the connection, or the network has just come back. */
+  public wake(reason: ConnectionWakeReason): void {
+    if (!this.account.token) return;
+    const now = Date.now();
+    if (reason === 'online') {
+      if (this.trying || this.isOpenOrOpening()) {
+        // Every open tab reports this.
+        const since = this.isConnected() ? this.openedAt : this.lastTryAt;
+        if (now - since < RECONNECT.gap) return;
+        // It may have died with the network without anybody being told.
+        this.close();
+        eventBus.publish({
+          type: 'account.connection.closed',
+          accountId: this.account.id,
+        });
+      }
+      this.failures = 0;
+      this.planTry(
+        Math.max(now, this.notBefore) + Math.random() * RECONNECT.online
+      );
+      return;
+    }
+    if (this.trying || this.isOpenOrOpening()) return;
+    if (reason === 'edit' && this.account.server.isRefused) return;
+    this.planTry(Math.max(now, this.notBefore, this.lastTryAt + RECONNECT.gap));
+  }
+
   public close(): void {
+    this.generation += 1;
+    this.trying = false;
+    this.cancelNextTry();
     if (this.socket) {
       debug(`Closing socket connection for account ${this.account.id}`);
       this.socket.close();
@@ -189,7 +312,8 @@ export class AccountSocket {
 
   public reconnect(): void {
     this.close();
-    this.backoffCalculator.reset();
+    this.failures = 0;
+    this.notBefore = 0;
     this.checkConnection();
   }
 
@@ -216,9 +340,7 @@ export class AccountSocket {
       }
 
       if (this.socket == null || this.socket.readyState === WebSocket.CLOSED) {
-        void this.init().catch((error) =>
-          debug('Could not initialize socket', error)
-        );
+        this.tryNow();
         return;
       }
 

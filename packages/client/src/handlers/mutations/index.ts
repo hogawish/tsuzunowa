@@ -10,6 +10,7 @@ import { AccountPasswordChangeMutationHandler } from './accounts/account-passwor
 import { AccountUpdateMutationHandler } from './accounts/account-update';
 import { AccountVerificationMutationHandler } from './accounts/account-verification';
 import { AgentKeyMutationHandler } from './accounts/agent-key';
+import { ConnectionWakeMutationHandler } from './accounts/connection-wake';
 import {
   IpRestrictionChangeMutationHandler,
   IpRestrictionFinishMutationHandler,
@@ -161,6 +162,7 @@ export const buildMutationHandlerMap = (
     'account.suspension': new AccountSuspensionMutationHandler(app),
     'account.verification-settings.change':
       new AccountVerificationMutationHandler(app),
+    'connection.wake': new ConnectionWakeMutationHandler(app),
     'ip-restriction.change': new IpRestrictionChangeMutationHandler(app),
     'ip-restriction.finish': new IpRestrictionFinishMutationHandler(app),
     'server.appearance.change': new ServerAppearanceMutationHandler(app),

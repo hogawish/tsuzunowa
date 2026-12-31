@@ -82,6 +82,11 @@ export class ServerService {
     return this.state.isAvailable;
   }
 
+  /** The server answers, but is not used from this address. */
+  public get isRefused() {
+    return !!this.state.refused;
+  }
+
   public isFeatureSupported(feature: FeatureKey) {
     return isFeatureSupported(feature, this.version);
   }
@@ -109,16 +114,17 @@ export class ServerService {
   private syncRequest = 0;
   private lastSyncResponse = 0;
 
-  public async sync(): Promise<boolean> {
+  public async sync(options?: Pick<Options, 'retry'>): Promise<boolean> {
     const request = ++this.syncRequest;
     let refused: ServerState['refused'] = null;
-    const config = await ServerService.fetchServerConfig(this.configUrl).catch(
-      (error: unknown) => {
-        if (!(error instanceof AddressRefusedError)) throw error;
-        refused = { address: error.address };
-        return null;
-      }
-    );
+    const config = await ServerService.fetchServerConfig(
+      this.configUrl,
+      options
+    ).catch((error: unknown) => {
+      if (!(error instanceof AddressRefusedError)) throw error;
+      refused = { address: error.address };
+      return null;
+    });
     if (config) {
       // A pre-save poll can finish after the operator's refresh.
       const late = request < this.lastSyncResponse;

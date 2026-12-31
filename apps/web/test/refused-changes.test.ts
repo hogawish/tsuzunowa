@@ -113,6 +113,7 @@ const setup = async () => {
     fetchesNodeStates: false,
     canReadCachedNode: async () => true,
     account: {
+      socket: { wake: () => undefined },
       id: 'account',
       token: 'token',
       server: { isAvailable: true },
