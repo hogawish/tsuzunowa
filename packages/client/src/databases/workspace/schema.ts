@@ -204,9 +204,12 @@ export type SelectDocumentUpdate = Selectable<DocumentUpdateTable>;
 export type CreateDocumentUpdate = Insertable<DocumentUpdateTable>;
 export type UpdateDocumentUpdate = Updateable<DocumentUpdateTable>;
 
+/** `node.edit` never leaves this device. See `lib/node-edits.ts`. */
+type QueuedType = MutationType | 'node.edit';
+
 interface MutationTable {
   id: ColumnType<string, string, never>;
-  type: ColumnType<MutationType, MutationType, never>;
+  type: ColumnType<QueuedType, QueuedType, 'node.update'>;
   data: ColumnType<string, string, string>;
   created_at: ColumnType<string, string, never>;
   retries: ColumnType<number, number, number>;

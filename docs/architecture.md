@@ -231,6 +231,10 @@ sequenceDiagram
   happens after ten refusals, and the person is told. If text appears and then
   disappears, suspect a missing permission or invalid data. Connection failures
   and internal server errors do not count: the change stays in the queue.
+- **An edit never waits for the server.** The state that an update is written on
+  is not on the device for most nodes. Without it, the values before and after the
+  edit are queued as a `node.edit`, which stays on the device. Once the state can
+  be fetched, the edit becomes a `node.update` in the same place of the queue.
 - **A value that gave way to someone else's can be kept on the device.** The
   `kept_values` table holds what the person entered, by node and by column or
   title. The value everyone sees is not affected. A small mark beside it lets the
