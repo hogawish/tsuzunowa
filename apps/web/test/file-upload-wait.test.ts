@@ -16,7 +16,10 @@ const { DatabaseSync } = createRequire(import.meta.url)(
   'node:sqlite'
 ) as typeof import('node:sqlite');
 
-const answer = vi.hoisted(() => ({ error: null as Error | null }));
+const answer = vi.hoisted(() => ({
+  error: null as Error | null,
+  before: null as (() => Promise<unknown>) | null,
+}));
 vi.mock('tus-js-client', async (original) => ({
   ...(await original<typeof import('tus-js-client')>()),
   Upload: class {
@@ -25,7 +28,8 @@ vi.mock('tus-js-client', async (original) => ({
       private readonly options: UploadOptions
     ) {}
     findPreviousUploads = async () => [];
-    start() {
+    async start() {
+      await answer.before?.();
       if (answer.error) this.options.onError?.(answer.error as DetailedError);
       else this.options.onSuccess?.({} as never);
     }
@@ -210,6 +214,27 @@ it('sends a file to the end that was deleted meanwhile', async () => {
   expect(await run()).toEqual({ type: 'success' });
   expect(await uploads()).toEqual([]);
   expect(forgetSentFile).toHaveBeenCalledWith('photo');
+  await database.destroy();
+});
+
+it('does not give up on one that is restored while it is refused', async () => {
+  const { database, server, addNode, forgetSentFile, run, read } =
+    await setup();
+  server.keepsDeleted = true;
+  await database.updateTable('uploads').set({ retries: 0 }).execute();
+  await database.deleteFrom('nodes').execute();
+  // Once there is room again, it is sent.
+  answer.error = refusal('workspace_storage_limit_exceeded', undefined, 413);
+  expect(await run()).toMatchObject({ type: 'retry' });
+
+  answer.error = refusal('file_not_found', undefined, 404);
+  answer.before = addNode;
+  expect(await run()).toMatchObject({ type: 'retry' });
+  answer.before = null;
+  expect(forgetSentFile).not.toHaveBeenCalled();
+  answer.error = null;
+  expect(await run()).toEqual({ type: 'success' });
+  expect((await read()).status).toBe(UploadStatus.Completed);
   await database.destroy();
 });
 
