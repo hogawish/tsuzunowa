@@ -304,7 +304,10 @@ const writeBody = async (
     .where('document_id', '=', parent.id)
     .orderBy('revision')
     .execute();
-  const ydoc = new YDoc(updates.map(({ data }) => data));
+  const ydoc = new YDoc(
+    updates.map(({ data }) => data),
+    parent.id
+  );
   const content = cloneDeep(ydoc.getObject<DocumentContent>());
   content.blocks ??= {};
   if (!change(content.blocks)) return false;

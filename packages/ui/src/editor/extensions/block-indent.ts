@@ -17,7 +17,11 @@ import { dropPoint } from '@tiptap/pm/transform';
 import type { EditorView } from '@tiptap/pm/view';
 
 import { EditorNodeTypes, MAX_BLOCK_INDENT } from '@colanode/core';
-import { isMoveOnlyDrag } from '@colanode/ui/editor/drag-block';
+import {
+  aimedAt,
+  isMoveOnlyDrag,
+  showNotMoved,
+} from '@colanode/ui/editor/drag-block';
 import { findTargetRun } from '@colanode/ui/editor/extensions/toggle';
 import {
   type BlockRun,
@@ -128,20 +132,43 @@ const levelAt = (
   return sameContainer && above >= level ? Math.max(level, below) : below;
 };
 
+/** The stock move, to a place that is known instead of under the pointer. */
+const dropWhole = (view: EditorView, insertAt: number) => {
+  const { state } = view;
+  const { node } = state.selection as NodeSelection;
+  const tr = state.tr.deleteSelection();
+  const pos = tr.mapping.map(insertAt);
+  const without = tr.doc;
+  tr.replaceRangeWith(pos, pos, node);
+  if (tr.doc.eq(without)) {
+    showNotMoved();
+    return;
+  }
+  if (tr.doc.resolve(pos).nodeAfter?.sameMarkup(node))
+    tr.setSelection(NodeSelection.create(tr.doc, pos));
+  view.focus();
+  view.dispatch(tr.setMeta('uiEvent', 'drop'));
+};
+
 const dropBlock = (view: EditorView, event: DragEvent) => {
   const { state } = view;
   const { selection, doc } = state;
-  if (!(selection instanceof NodeSelection) || !canIndent(selection.node))
-    return false;
+  if (!(selection instanceof NodeSelection)) return false;
+  const aimed = aimedAt(view);
   // Moves that involve no nested block keep the stock behaviour.
-  if (!hasIndent(doc)) return false;
+  if (aimed === null && (!canIndent(selection.node) || !hasIndent(doc)))
+    return false;
+  if (aimed !== null && !canIndent(selection.node)) {
+    dropWhole(view, aimed);
+    return true;
+  }
 
   const from = selection.from;
   const to = nestedBlockEnd(doc, from);
   const slice = doc.slice(from, to);
   const mouse = view.posAtCoords({ left: event.clientX, top: event.clientY });
   if (!mouse) return true;
-  const insertAt = dropPoint(doc, mouse.pos, slice) ?? mouse.pos;
+  const insertAt = aimed ?? dropPoint(doc, mouse.pos, slice) ?? mouse.pos;
   if (insertAt >= from && insertAt <= to) return true;
 
   const $insert = doc.resolve(insertAt);
@@ -149,8 +176,10 @@ const dropBlock = (view: EditorView, event: DragEvent) => {
   if (
     $insert.parent.inlineContent ||
     !$insert.parent.canReplace(index, index, slice.content)
-  )
+  ) {
+    if (aimed !== null) showNotMoved();
     return true;
+  }
 
   const content = rebaseIndent(
     slice.content,

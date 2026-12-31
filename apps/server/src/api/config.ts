@@ -1,6 +1,7 @@
 import { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 
 import {
+  BODY_FORM,
   browserStoragePolicySchema,
   build,
   ServerConfig,
@@ -60,6 +61,7 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
         filesOnOpen: true,
         archives: true,
         trashDays: config.trash.days || undefined,
+        bodyForm: BODY_FORM,
         nodeCheck: true,
         integrations: config.integrations?.bridge
           ? { bridge: { baseUrl: config.integrations.bridge.baseUrl } }

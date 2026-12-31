@@ -11,6 +11,7 @@ import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   type Block,
+  BODY_FORM,
   generateId,
   IdType,
   type NodeCatchUpInput,
@@ -194,7 +195,8 @@ const setup = async (foreignKeys: boolean) => {
         .executeTakeFirstOrThrow();
       await documents.updateDocument(
         id,
-        new YDoc(state).update(richTextContentSchema, content(id, 'Unsent'))!
+        new YDoc(state).update(richTextContentSchema, content(id, 'Unsent'))!,
+        BODY_FORM
       );
     },
     /** What an earlier version did to a deletion that followed an edit. */

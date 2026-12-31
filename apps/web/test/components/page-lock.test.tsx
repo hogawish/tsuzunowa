@@ -164,6 +164,7 @@ it('saves what was typed when the page is locked in the middle', async () => {
   act(() => {
     editor.view.dispatch(editor.state.tr.insertText('half a sentence'));
   });
+  title().focus();
   fireEvent.change(title(), { target: { value: 'New rules' } });
   expect(saves()).toHaveLength(0);
   set(locked);
@@ -191,6 +192,7 @@ it('lets a composition end before it stops the typing', async () => {
     .spyOn(editor.view, 'composing', 'get')
     .mockReturnValue(true);
   fireEvent.compositionStart(title());
+  title().focus();
   fireEvent.change(title(), { target: { value: 'き' } });
   act(() => {
     editor.view.dispatch(editor.state.tr.insertText('か'));

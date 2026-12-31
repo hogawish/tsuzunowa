@@ -176,6 +176,8 @@ export const updateDocumentMutationDataSchema = z.object({
   updateId: z.string(),
   data: z.string(),
   createdAt: z.string(),
+  /** What the app that made this edit can work with. See `BODY_FORM`. */
+  form: z.number().int().nonnegative().optional(),
 });
 
 export type UpdateDocumentMutationData = z.infer<

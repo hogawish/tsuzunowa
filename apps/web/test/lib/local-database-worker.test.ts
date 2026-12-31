@@ -616,3 +616,69 @@ it('does not ask the server again for what it may have done', async () => {
   ).rejects.toThrow('result of this change is unknown');
   expect(mocks.executeMutation).not.toHaveBeenCalled();
 });
+
+const page = (name: string) =>
+  ({ type: 'page', name, parentId: 'space' }) as const;
+const rename = {
+  type: 'node.update',
+  userId: 'me',
+  nodeId: 'page',
+  before: page('Old'),
+  attributes: page('New'),
+} as const;
+const askedAt = '2026-12-01T00:00:00.000Z';
+
+it('leaves what somebody else changed since a change was first asked for', async () => {
+  mocks.executeMutation.mockRejectedValue(new Error('stopped'));
+  const { api } = await own();
+  const ask = (id: string, input: Parameters<typeof api.executeMutation>[0]) =>
+    api
+      .executeMutation(input, { id, repeated: id !== 'first', askedAt })
+      .catch(() => {});
+  await ask('first', rename);
+  await ask('again', rename);
+  const later = '2026-12-02T00:00:00.000Z';
+  await ask('noted', { ...rename, unlessChangedSince: later });
+  // Without what it was before, nothing could be compared.
+  const { before: _, ...blind } = rename;
+  await ask('blind', blind);
+  expect(mocks.executeMutation.mock.calls.map(([input]) => input)).toEqual([
+    rename,
+    { ...rename, unlessChangedSince: askedAt },
+    { ...rename, unlessChangedSince: later },
+    blind,
+  ]);
+});
+
+it('tells the next owner when a change was first asked for', async () => {
+  const { api, receive, messages } = await followLeader();
+  void api.executeMutation(rename, { id: 'one', askedAt });
+  for (const [last, next] of [
+    ['first', 'second'],
+    ['second', 'third'],
+  ] as const) {
+    receive({ data: { type: 'window.closed', windowId: last } });
+    receive({
+      data: { type: 'init_result', leaderId: next, result: 'success' },
+    });
+  }
+  expect(sentChanges(messages)).toMatchObject([
+    { leaderId: 'first', askedAt },
+    { leaderId: 'second', askedAt, repeated: true },
+    { leaderId: 'third', askedAt, repeated: true },
+  ]);
+});
+
+it('knows when a change was first asked for when it is the next owner', async () => {
+  const output = { success: true, output: null };
+  mocks.executeMutation.mockResolvedValue(output);
+  const { api, receive, takeOwnership } = await followLeader();
+  const changed = api.executeMutation(rename, { id: 'one', askedAt });
+  receive({ data: { type: 'window.closed', windowId: 'first' } });
+  void takeOwnership();
+  await expect(changed).resolves.toBe(output);
+  expect(mocks.executeMutation).toHaveBeenCalledExactlyOnceWith({
+    ...rename,
+    unlessChangedSince: askedAt,
+  });
+});

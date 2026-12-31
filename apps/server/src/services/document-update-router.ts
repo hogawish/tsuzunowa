@@ -1,4 +1,9 @@
-import { getIdType, IdType, type SynchronizerInput } from '@colanode/core';
+import {
+  getIdType,
+  IdType,
+  isOpenDocumentInput,
+  type SynchronizerInput,
+} from '@colanode/core';
 import type { DocumentUpdateWindows } from '@colanode/server/synchronizers/document-updates';
 import type { DocumentUpdateCreatedEvent } from '@colanode/server/types/events';
 
@@ -16,11 +21,19 @@ export class DocumentUpdateRouter {
     wake: Wake
   ): (() => void) | undefined {
     let key: string;
-    if (input.type === 'document.scoped.updates') {
-      key = JSON.stringify([workspaceId, input.rootId, input.type, input.documentId]);
+    if (isOpenDocumentInput(input)) {
+      key = JSON.stringify([
+        workspaceId,
+        input.rootId,
+        'document.scoped.updates',
+        input.documentId,
+      ]);
     } else if (
-      input.type === 'document.updates' || input.type === 'record.activity'
+      input.type === 'document.updates' ||
+      input.type === 'document.updates.text'
     ) {
+      key = JSON.stringify([workspaceId, input.rootId, 'document.updates']);
+    } else if (input.type === 'record.activity') {
       key = JSON.stringify([workspaceId, input.rootId, input.type]);
     } else {
       return undefined;
@@ -38,7 +51,12 @@ export class DocumentUpdateRouter {
   public async publish(event: DocumentUpdateCreatedEvent): Promise<void> {
     const { workspaceId, rootId, documentId } = event;
     const keys = [
-      JSON.stringify([workspaceId, rootId, 'document.scoped.updates', documentId]),
+      JSON.stringify([
+        workspaceId,
+        rootId,
+        'document.scoped.updates',
+        documentId,
+      ]),
       JSON.stringify([workspaceId, rootId, 'document.updates']),
     ];
     if (getIdType(documentId) === IdType.Record)

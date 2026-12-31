@@ -364,6 +364,7 @@ export class AppService {
       filesOnOpen: config.filesOnOpen,
       archives: config.archives,
       trashDays: config.trashDays,
+      bodyForm: config.bodyForm,
       nodeCheck: config.nodeCheck,
       chatEnabled: config.chatEnabled,
       appearance: serverAppearanceSchema.safeParse(config.appearance).data,
