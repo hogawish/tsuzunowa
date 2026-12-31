@@ -318,6 +318,7 @@ These are the main server tables:
 | `document_updates` | Changes to bodies, as Yjs updates                                                   |
 | `collaborations`   | Who can open which Space or chat                                                    |
 | `page_shares`      | Who a single page is shared with                                                    |
+| `deleted_nodes`    | Deleted nodes that can still be restored                                            |
 | `uploads`          | Information about attached files. The files are in the storage, by default a volume |
 
 **The server keeps both the current state and the changes.** Merging all changes
@@ -332,6 +333,13 @@ not confirmed yet, so that they can be undone. Confirmed changes are merged into
 
 Reactions and read markers are plain rows and do not use Yjs. Messages and files
 are nodes, so their properties do.
+
+With `trash.days` in the configuration above 0, the server keeps what is deleted
+in a Space for that long, except chat messages. The node and all below it move
+from `nodes` to `deleted_nodes`, and `node_deletions` says who deleted it, when,
+and from where. Their changes, bodies, and files stay in the tables above, but no
+device is sent them. A restore moves the rows back and gives them new revisions,
+so that every device receives them again.
 
 - Server: [`schema.ts`](../apps/server/src/data/schema.ts) lists all tables, and
   [`migrations/`](../apps/server/src/data/migrations/) shows how they came about.
