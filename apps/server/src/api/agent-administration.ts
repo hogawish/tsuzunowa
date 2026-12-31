@@ -33,6 +33,7 @@ import {
   canManageMembershipSpace,
   canReactivateMembership,
 } from '@colanode/server/lib/agent-management';
+import { guardAgentRequests } from '@colanode/server/lib/agent-requests';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import {
@@ -44,7 +45,6 @@ import {
   persistNodeUpdate,
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
-import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
 
 const workspace = z.object({ workspaceId: agentId });
 const keyParams = workspace.extend({ keyId: z.uuid() });
@@ -88,11 +88,7 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
   _,
   done
 ) => {
-  instance.addHook('onRequest', async (request, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    if (await isDeviceApiRateLimited('agent-ip:' + request.ip))
-      return reply.code(429).send({ message: 'Too many Agent API requests.' });
-  });
+  guardAgentRequests(instance);
 
   instance.get('/management-keys', async (request, reply) => {
     return (

@@ -331,6 +331,43 @@ export const buildAgentRecords = (fields: Fields, input: unknown) =>
     })
   );
 
+const agentRecordUpdatesSchema = z
+  .array(
+    z.strictObject({
+      id: z.string().max(100),
+      expectedRevision: z
+        .string()
+        .regex(/^\d+$/, 'Use the revision returned by the server'),
+      name: z.string().trim().min(1).max(2_000).optional(),
+      values: z.record(z.string(), z.unknown()).optional(),
+    })
+  )
+  .min(1)
+  .max(AGENT_DATABASE_LIMITS.records);
+
+/** Reads changes to rows that exist, each with the revision it is based on. */
+export const buildAgentRecordUpdates = (fields: Fields, input: unknown) => {
+  const seen = new Set<string>();
+  return parseAgentInput(agentRecordUpdatesSchema, input, 'records').map(
+    ({ values, ...record }, position) => {
+      if (seen.has(record.id))
+        throw new AgentInputError(
+          `records[${position}].id`,
+          'This row is given twice'
+        );
+      seen.add(record.id);
+      return {
+        ...record,
+        values: buildAgentValues(
+          fields,
+          values ?? {},
+          `records[${position}].values`
+        ),
+      };
+    }
+  );
+};
+
 const textOperators = [
   'is_equal_to',
   'is_not_equal_to',
