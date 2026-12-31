@@ -984,12 +984,18 @@ export class NodeService {
         }
       }
       for (const id of ids) {
-        const result = await this.settleNodeEdit(id, async () => {
-          const state = await this.readHeldState(id);
-          if (state) return { status: 'found', state };
-          return { status: isAnswered ? 'absent' : 'unreachable' };
-        });
-        if (result === 'waiting') isDone = false;
+        try {
+          const result = await this.settleNodeEdit(id, async () => {
+            const state = await this.readHeldState(id);
+            if (state) return { status: 'found', state };
+            return { status: isAnswered ? 'absent' : 'unreachable' };
+          });
+          if (result === 'waiting') isDone = false;
+        } catch (error) {
+          // It stays queued. Nothing else has to wait for it.
+          debug(`Could not settle the edit of node ${id}: ${error}`);
+          isDone = false;
+        }
       }
     }
     return isDone;

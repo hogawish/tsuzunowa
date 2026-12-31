@@ -389,6 +389,22 @@ describe('sending', () => {
     expect(server.read(waiting).fields.a).toEqual(text('first'));
   });
 
+  it('goes on with the others when one cannot be worked with', async () => {
+    const { server, database } = device;
+    const [broken, other] = [await device.row(), await device.row()];
+    await device.write(broken, 'a', text('first'));
+    await device.write(other, 'a', text('second'));
+    await database
+      .insertInto('node_states')
+      .values({ id: broken, revision: '1', state: new Uint8Array([9, 9]) })
+      .execute();
+
+    expect(await device.sync()).toBe(false);
+    expect(server.read(other).fields.a).toEqual(text('second'));
+    expect(await device.queue()).toMatchObject([{ type: 'node.edit' }]);
+    expect((await device.read(broken))!.fields.a).toEqual(text('first'));
+  });
+
   it('makes one change of it, also when the answer is lost', async () => {
     const { server } = device;
     const id = await device.row({ a: text('a') });
