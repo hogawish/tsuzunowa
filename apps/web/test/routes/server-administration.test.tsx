@@ -137,20 +137,29 @@ beforeEach(() => {
   state.asked = [];
   state.sent = [];
   window.colanode = {
-    executeQuery: vi.fn(async (input: { type: string; operation?: string }) => {
-      if (input.operation === 'management-capability')
-        return {
-          operation: 'management-capability',
-          workspace: true,
-          server: state.operator,
-        };
-      if (input.type === 'account.approvals' && input.operation === 'pending') {
-        state.asked.push('approval count');
-        return { operation: 'pending', page: { count: 3, accounts: [] } };
+    executeQuery: vi.fn(
+      async (input: { type: string; operation?: string; list?: string }) => {
+        if (input.operation === 'management-capability')
+          return {
+            operation: 'management-capability',
+            workspace: true,
+            server: state.operator,
+          };
+        if (
+          input.type === 'account.approvals' &&
+          input.operation === 'pending'
+        ) {
+          state.asked.push('approval count');
+          return { operation: 'pending', page: { count: 3, accounts: [] } };
+        }
+        if (input.type === 'workspace.requests' && input.list === 'waiting') {
+          state.asked.push('approval count');
+          return { enabled: true, waiting: 2, items: [], nextCursor: null };
+        }
+        state.asked.push(input.type);
+        throw new Error('Not part of this test');
       }
-      state.asked.push(input.type);
-      throw new Error('Not part of this test');
-    }),
+    ),
     executeMutation: vi.fn(async (input: object) => {
       state.sent.push(input);
       throw new Error('Offline');
@@ -170,6 +179,7 @@ it.each([
       'account.verification-settings',
       'creation.capability',
       'server-operators.get',
+      'workspace.requests',
     ],
   ],
   ['security', 'Security', ['ip-restriction.get']],
@@ -203,10 +213,10 @@ it('tells the server that the operator was here, whether or not it hears', async
   );
 });
 
-it('lists the five menus and counts waiting accounts on Accounts', async () => {
+it('lists the five menus and counts who and what waits on Accounts', async () => {
   await open(`${page}/general`);
   const accounts = await screen.findByRole('link', { name: /^Accounts/ });
-  await waitFor(() => expect(accounts).toHaveTextContent('Accounts3'));
+  await waitFor(() => expect(accounts).toHaveTextContent('Accounts5'));
   expect(
     screen
       .getAllByRole('link')
@@ -216,7 +226,7 @@ it('lists the five menus and counts waiting accounts on Accounts', async () => {
       .map((link) => link.textContent)
   ).toEqual([
     'General',
-    'Accounts3',
+    'Accounts5',
     'Security',
     'Agent access',
     'Storage & usage',

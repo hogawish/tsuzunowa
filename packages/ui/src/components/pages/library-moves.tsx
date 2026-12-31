@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { LibraryMoveDialog } from '@colanode/ui/components/pages/library-move-dialog';
+import {
+  describeMove,
+  InMoveDock,
+  MoveProblems,
+} from '@colanode/ui/components/pages/library-move-parts';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   carryOutMove,
@@ -16,49 +21,17 @@ import {
   type MoveProgress,
 } from '@colanode/ui/lib/transfer/moves';
 import { readTransfer } from '@colanode/ui/lib/transfer/read';
+import { useReceivingPages } from '@colanode/ui/lib/transfer/receiving';
+import { inTurn } from '@colanode/ui/lib/transfer/turn';
 import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 
 const RETRY_AFTER = 30_000;
-const SHOWN = 50;
-
-let last: Promise<unknown> = Promise.resolve();
-/** One move at a time, also when two windows are open. */
-const inTurn = async (work: () => Promise<void>, signal: AbortSignal) => {
-  // Without a secure address the browser has no locks, only this window.
-  if (navigator.locks)
-    return navigator.locks.request('tsuzunowa-library-move', { signal }, work);
-  const turn = last.then(() => {
-    signal.throwIfAborted();
-    return work();
-  });
-  last = turn.catch(() => {});
-  return turn;
-};
 
 type State =
   | { step: 'idle' | 'choose' | 'over' | 'other-account' }
   | { step: 'running'; status: MoveStatus | null }
   | { step: 'problem'; problems: string[]; retries: boolean; removing: boolean }
   | { step: 'received'; href: string };
-
-const describe = (status: MoveStatus | null) => {
-  const count = ({ done, total }: { done: number; total: number }) =>
-    `${done.toLocaleString('en')} / ${total.toLocaleString('en')} pages and rows`;
-  switch (status?.step) {
-    case 'writing':
-      return `Moving… ${count(status)}`;
-    case 'sending':
-      return 'Sending to the server…';
-    case 'checking':
-      return `Checking that everything arrived… ${count(status)}`;
-    case 'waiting':
-      return status.message;
-    case 'removing':
-      return 'Removing what was already here…';
-    default:
-      return 'Moving…';
-  }
-};
 
 const LibraryMoveCard = ({
   moves,
@@ -201,7 +174,7 @@ const LibraryMoveCard = ({
         <p>Waits to be moved here from the library.</p>
       )}
       {state.step === 'running' && (
-        <p role="status">{describe(state.status)}</p>
+        <p role="status">{describeMove(state.status)}</p>
       )}
       {state.step === 'received' && <p role="status">Everything is here.</p>}
       {state.step === 'other-account' && (
@@ -217,14 +190,7 @@ const LibraryMoveCard = ({
               : `Not everything is here yet. The pages are still in the ${deviceWorkspace.inText}.`}
             {state.retries && ' It tries again by itself.'}
           </p>
-          <ul className="max-h-40 list-disc overflow-auto pl-5">
-            {state.problems.slice(0, SHOWN).map((text, position) => (
-              <li key={position}>{text}</li>
-            ))}
-            {state.problems.length > SHOWN && (
-              <li>and {state.problems.length - SHOWN} more</li>
-            )}
-          </ul>
+          <MoveProblems problems={state.problems} />
         </div>
       )}
       <div className="flex justify-end gap-2">
@@ -291,7 +257,7 @@ const Waiting = ({ moves }: { moves: Moves }) => {
   }, [moves]);
   if (known.length === 0) return null;
   return (
-    <div className="fixed bottom-4 right-4 z-40 w-80 max-w-[calc(100vw-2rem)] space-y-2">
+    <InMoveDock>
       {known.map((move) => (
         <LibraryMoveCard
           key={move.id}
@@ -300,13 +266,13 @@ const Waiting = ({ moves }: { moves: Moves }) => {
           isListed={listed.some((item) => item.id === move.id)}
         />
       ))}
-    </div>
+    </InMoveDock>
   );
 };
 
 /** Pages on their way here from the library of this computer. */
 export const LibraryMoves = () => {
-  useReceiving(true);
+  useReceivingPages(true);
   return window.tsuzunowaMoves ? (
     <Waiting moves={window.tsuzunowaMoves} />
   ) : null;
@@ -314,13 +280,6 @@ export const LibraryMoves = () => {
 
 /** Moving needs the whole workspace on this device. */
 export const NoLibraryMoves = () => {
-  useReceiving(false);
+  useReceivingPages(false);
   return null;
 };
-
-const useReceiving = (receiving: boolean) =>
-  useEffect(() => {
-    window.tsuzunowaMoves?.setReceiving(receiving).catch((error) => {
-      console.error('Could not say whether pages can be moved here.', error);
-    });
-  }, [receiving]);

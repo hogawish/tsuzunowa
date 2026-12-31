@@ -1,6 +1,6 @@
 import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 
-import type { TransferManifest } from './format';
+import { formatMegabytes, type TransferManifest } from './format';
 import type { ImportNote, ImportNoteCode } from './plan';
 
 // Each says what was left out and what stands in its place.
@@ -132,3 +132,15 @@ export const describeCounts = (counts: {
         `${count.toLocaleString('en')} ${count === 1 ? one : many}`
     )
     .join(' · ');
+
+/** How much a whole workspace holds. Spaces are counted with the pages. */
+export const describeContents = ({
+  items,
+  files,
+  bytes,
+}: {
+  items: number;
+  files: number;
+  bytes: number;
+}) =>
+  `${items.toLocaleString('en')} pages and rows, ${files.toLocaleString('en')} ${files === 1 ? 'attachment' : 'attachments'}${bytes > 0 ? ` (${formatMegabytes(bytes)})` : ''}`;

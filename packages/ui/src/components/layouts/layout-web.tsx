@@ -6,6 +6,7 @@ import {
 import { useMemo } from 'react';
 
 import { AppRouteTheme } from '@colanode/ui/components/app/app-theme-provider';
+import { WorkspaceMoves } from '@colanode/ui/components/workspaces/workspace-moves';
 import { routeTree } from '@colanode/ui/routes';
 import { routeMasks } from '@colanode/ui/routes/masks';
 
@@ -27,6 +28,7 @@ export const LayoutWeb = () => {
     <>
       <AppRouteTheme activeRouter={router} />
       <RouterProvider router={router} />
+      <WorkspaceMoves />
     </>
   );
 };

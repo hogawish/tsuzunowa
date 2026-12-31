@@ -9,6 +9,7 @@ import { AccountService } from '@colanode/client/services/accounts/account-servi
 import { AccountSessions } from '@colanode/client/services/accounts/account-sessions';
 import type { AppService } from '@colanode/client/services/app-service';
 import type { ServerService } from '@colanode/client/services/server-service';
+import { type LoginSuccessOutput, WorkspaceStatus } from '@colanode/core';
 
 vi.mock('@colanode/client/services/accounts/account-socket', () => ({
   AccountSocket: class {
@@ -264,6 +265,92 @@ it.each([true, false])(
       expect(deleteDatabase).toHaveBeenCalledTimes(2);
       expect(deleteFiles).toHaveBeenCalledTimes(1);
       if (open) expect(openWorkspace.delete).toHaveBeenCalledWith(true);
+    } finally {
+      publish.mockRestore();
+    }
+  }
+);
+
+it.each([
+  ['a sync that names it', { moving: ['mover'] }, false, true],
+  ['a sync that does not', {}, false, false],
+  ['a new sign-in', {}, true, true],
+])(
+  'keeps a workspace that is still being moved in after %s',
+  async (_name, answer, signsIn, stays) => {
+    const account = {
+      id: 'account',
+      name: 'Mover',
+      email: 'mover@example.test',
+      avatar: null,
+      device_id: 'device',
+      token: 'test',
+      server: 'server.example.test',
+      created_at: '2026-01-01T00:00:00.000Z',
+      synced_at: null,
+      updated_at: null,
+    };
+    const row = {
+      account_id: account.id,
+      workspace_id: 'moving-workspace',
+      user_id: 'mover',
+      name: 'My notes',
+      role: 'owner',
+      status: WorkspaceStatus.Moving,
+    };
+    const query = (result: unknown[]) => {
+      const builder: Record<string, unknown> = {
+        execute: async () => result,
+        executeTakeFirst: async () => result[0],
+      };
+      for (const step of ['set', 'where', 'returningAll', 'selectAll'])
+        builder[step] = () => builder;
+      return builder;
+    };
+    const db = {
+      updateTable: () => query([account]),
+      selectFrom: () => query([row]),
+    };
+    const remove = vi.fn(async () => undefined);
+    let service: AccountService;
+    const response = { account, workspaces: [], ...answer };
+    const app = {
+      accountSessions: new AccountSessions(),
+      client: {
+        extend: () => ({ post: () => ({ json: async () => response }) }),
+      },
+      getAccount: () => service,
+      getWorkspace: () => ({ userId: row.user_id, delete: remove }),
+      getWorkspaces: () => [],
+      database: {
+        ...db,
+        transaction: () => ({
+          execute: (run: (tx: typeof db) => unknown) => run(db),
+        }),
+      },
+    } as unknown as AppService;
+    const publish = vi
+      .spyOn(eventBus, 'publish')
+      .mockImplementation(() => undefined);
+    try {
+      service = new AccountService(
+        mapAccount(account),
+        { domain: account.server, isAvailable: true } as ServerService,
+        app
+      );
+      if (signsIn) {
+        Object.assign(service, { socket: { reconnect: vi.fn() } });
+        await service.replaceSession(
+          {
+            ...response,
+            type: 'success',
+            token: 'new',
+            deviceId: 'device',
+          } as unknown as LoginSuccessOutput,
+          app.accountSessions.capture()
+        );
+      } else await service.sync();
+      expect(remove).toHaveBeenCalledTimes(stays ? 0 : 1);
     } finally {
       publish.mockRestore();
     }

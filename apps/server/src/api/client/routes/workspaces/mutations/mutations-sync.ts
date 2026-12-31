@@ -31,6 +31,7 @@ import {
   updateNodeFromMutation,
   deleteNodeFromMutation,
 } from '@colanode/server/lib/nodes';
+import { readMoveAllowance } from '@colanode/server/lib/workspace-moves';
 import { WorkspaceContext } from '@colanode/server/types/api';
 
 const timingLogger = nodeTimingEnabled
@@ -78,6 +79,12 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
         );
         timing?.record('groupRoles', performance.now() - started);
       }
+
+      if (
+        workspace.status === WorkspaceStatus.Moving &&
+        input.mutations.some((mutation) => mutation.type === 'node.create')
+      )
+        workspace.moveAllowance = await readMoveAllowance(workspace.id);
 
       const results: SyncMutationResult[] = [];
       for (const mutation of input.mutations) {

@@ -3,6 +3,25 @@ import { z } from 'zod/v4';
 
 import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 
+/** The library on this computer, on its way here as a whole. */
+export type WorkspaceMove = {
+  id: string;
+  /** The library. An approval holds for every move of the same one. */
+  source: string;
+  name: string;
+  /** Spaces, pages, folders, databases and rows. */
+  nodes: number;
+  files: number;
+  fileBytes: number;
+  /**
+   * asking: nothing was begun. preparing: the library writes the file.
+   * received: it is all here, and has to be opened.
+   */
+  state: 'asking' | 'preparing' | 'ready' | 'received' | 'cancelled';
+  /** Once it is ready. */
+  file: { size: number; sha256: string } | null;
+};
+
 /** A page of the library on this computer that waits to be moved here. */
 export type LibraryMove = {
   id: string;
@@ -42,8 +61,16 @@ export type LibraryMoves = {
    * Whether pages can be moved to this server. The library asks before it
    * makes a page read-only, and one that waits is given back when they cannot.
    */
-  setReceiving: (receiving: boolean) => Promise<void>;
+  setReceiving: (receiving: boolean, workspaces?: boolean) => Promise<void>;
+  /** Missing in an app that only moves pages. */
+  listWorkspaces?: () => Promise<WorkspaceMove[]>;
+  /** The library makes itself read-only and writes the file. */
+  prepare?: (id: string) => Promise<void>;
+  /** The workspace is open here, and nothing is left to do. */
+  opened?: (id: string) => Promise<void>;
 };
+export type WorkspaceMoves = LibraryMoves &
+  Required<Pick<LibraryMoves, 'listWorkspaces' | 'prepare' | 'opened'>>;
 
 /**
  * What was decided before the first page was written. Going on after a cut-off
@@ -70,10 +97,33 @@ const progressSchema = z.object({
 });
 export type MoveProgress = z.infer<typeof progressSchema>;
 
-export const readMoveProgress = async (
+/**
+ * The same for a whole workspace. It is noted before the server makes the
+ * workspace, and so the ids of that come in later.
+ */
+const workspaceProgressSchema = z.object({
+  version: z.literal(1),
+  kind: z.literal('workspace'),
+  accountId: z.string(),
+  requestId: z.string().nullable(),
+  workspaceId: z.string().nullable(),
+  userId: z.string().nullable(),
+  people: z.record(z.string(), z.string().nullable()).nullable(),
+  icons: z.record(z.string(), z.string()),
+  begun: z.number().int().nonnegative(),
+});
+export type WorkspaceMoveProgress = z.infer<typeof workspaceProgressSchema>;
+
+export const readMoveProgress = (moves: LibraryMoves, id: string) =>
+  readProgress(moves, id, progressSchema);
+export const readWorkspaceMoveProgress = (moves: LibraryMoves, id: string) =>
+  readProgress(moves, id, workspaceProgressSchema);
+
+const readProgress = async <T>(
   moves: LibraryMoves,
-  id: string
-): Promise<MoveProgress | null> => {
+  id: string,
+  schema: z.ZodType<T>
+): Promise<T | null> => {
   const text = await moves.readProgress(id);
   if (text === null) return null;
   let value: unknown;
@@ -82,7 +132,7 @@ export const readMoveProgress = async (
   } catch {
     value = null;
   }
-  const parsed = progressSchema.safeParse(value);
+  const parsed = schema.safeParse(value);
   if (!parsed.success)
     throw new Error(
       'What was noted about this move cannot be read. Update the app, or cancel the move.'
@@ -95,7 +145,7 @@ const PART_SIZE = 8 * 1024 * 1024;
 /** Reads the file of a move, and checks that it is the one the library wrote. */
 export const readMoveFile = async (
   moves: LibraryMoves,
-  move: LibraryMove,
+  move: Pick<LibraryMove, 'id' | 'size' | 'sha256'>,
   signal?: AbortSignal
 ): Promise<Uint8Array> => {
   const bytes = new Uint8Array(move.size);

@@ -4,7 +4,18 @@ export enum WorkspaceStatus {
   Active = 1,
   Inactive = 2,
   Readonly = 3,
+  /**
+   * It is being moved in from a device. Only the one who moves it can get to
+   * it, and nothing shows it.
+   */
+  Moving = 4,
 }
+
+/** The workspaces their members can work in. */
+export const openWorkspaceStatuses = [
+  WorkspaceStatus.Active,
+  WorkspaceStatus.Moving,
+];
 
 export enum UserStatus {
   Active = 1,

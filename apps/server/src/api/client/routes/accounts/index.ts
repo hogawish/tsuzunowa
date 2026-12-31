@@ -6,12 +6,14 @@ import {
   canManageWorkspaceCreation,
   readPersonalWorkspaceAllowance,
 } from '@colanode/server/lib/creation-policy';
+import { readMovePermission } from '@colanode/server/lib/workspace-moves';
+import { canRequestWorkspace } from '@colanode/server/lib/workspace-requests';
 
 import { accessMonitorRoutes } from './access-monitor';
 import { accountApprovalRoutes } from './account-approvals';
-import { accountSuspensionRoutes } from './account-suspensions';
 import { accountPasswordChangeRoute } from './account-password-change';
 import { accountRecoveryInventoryRoutes } from './account-recovery-inventory';
+import { accountSuspensionRoutes } from './account-suspensions';
 import { accountSyncRoute } from './account-sync';
 import { accountUpdateRoute } from './account-update';
 import { accountVerificationSettingsRoutes } from './account-verification-settings';
@@ -26,6 +28,11 @@ import { serverOperatorRoutes } from './server-operators';
 import { serverStorageRoutes } from './server-storage';
 import { serverUsageRoutes } from './server-usage';
 import { workspaceCreationGrantRoutes } from './workspace-creation-grants';
+import { workspaceMoveRoutes } from './workspace-moves';
+import {
+  ownWorkspaceRequestRoutes,
+  workspaceRequestRoutes,
+} from './workspace-requests';
 
 export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
   instance.register((subInstance) => {
@@ -34,20 +41,36 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     subInstance.get('/creation-capabilities', async (request, reply) => {
       reply.header('Cache-Control', 'private, no-store');
       const accountId = request.account.id;
-      const [createWorkspace, manageWorkspaceCreation, personalWorkspace] =
-        await Promise.all([
-          canCreateWorkspace(accountId),
-          canManageWorkspaceCreation(accountId),
-          readPersonalWorkspaceAllowance(accountId),
-        ]);
+      const [
+        createWorkspace,
+        manageWorkspaceCreation,
+        personalWorkspace,
+        requestWorkspace,
+        moveWorkspace,
+      ] = await Promise.all([
+        canCreateWorkspace(accountId),
+        canManageWorkspaceCreation(accountId),
+        readPersonalWorkspaceAllowance(accountId),
+        canRequestWorkspace(accountId),
+        readMovePermission(accountId),
+      ]);
       return {
         createWorkspace,
         ...(personalWorkspace && { personalWorkspace }),
         ...(manageWorkspaceCreation && { manageWorkspaceCreation }),
+        ...(requestWorkspace && { requestWorkspace }),
+        moveWorkspace,
       };
     });
     subInstance.register(workspaceCreationGrantRoutes, {
       prefix: '/workspace-creation-grants',
+    });
+    subInstance.register(ownWorkspaceRequestRoutes, {
+      prefix: '/workspace-requests',
+    });
+    subInstance.register(workspaceMoveRoutes, { prefix: '/workspace-moves' });
+    subInstance.register(workspaceRequestRoutes, {
+      prefix: '/server-administration/workspace-requests',
     });
     subInstance.register(adminManagementRoutes, {
       prefix: '/server-administration/management-keys',

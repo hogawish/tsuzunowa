@@ -18,6 +18,7 @@ import { ServerOperators } from '@colanode/ui/components/accounts/server-operato
 import { ServerStorage } from '@colanode/ui/components/accounts/storage/server-storage';
 import { ServerUsage } from '@colanode/ui/components/accounts/usage/server-usage';
 import { WorkspaceCreationManagement } from '@colanode/ui/components/accounts/workspace-creation-management';
+import { WorkspaceRequests } from '@colanode/ui/components/accounts/workspace-requests';
 import { BreadcrumbItem } from '@colanode/ui/components/layouts/containers/breadcrumb-item';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { TabItem } from '@colanode/ui/components/layouts/tabs/tab-item';
@@ -63,6 +64,7 @@ const SectionPanels = ({
         <>
           <AccountVerificationSettings accountId={accountId} />
           <AccountApprovals accountId={accountId} />
+          <WorkspaceRequests accountId={accountId} />
           <AccountSuspensions accountId={accountId} />
           <ServerOperators accountId={accountId} />
           <WorkspaceCreationManagement accountId={accountId} />

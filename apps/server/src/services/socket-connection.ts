@@ -9,7 +9,7 @@ import {
   SynchronizerInputMessage,
   SynchronizerOutputMessage,
   UserStatus,
-  WorkspaceStatus,
+  openWorkspaceStatuses,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
@@ -615,7 +615,7 @@ export class SocketConnection {
       .where('users.workspace_id', '=', user.user.workspaceId)
       .where('users.status', '=', UserStatus.Active)
       .where('users.role', '!=', 'none')
-      .where('workspaces.status', '=', WorkspaceStatus.Active)
+      .where('workspaces.status', 'in', openWorkspaceStatuses)
       .executeTakeFirst();
     return !!member;
   }
@@ -904,7 +904,7 @@ export class SocketConnection {
       .where('users.account_id', '=', this.context.accountId)
       .where('users.status', '=', UserStatus.Active)
       .where('users.role', '!=', 'none')
-      .where('workspaces.status', '=', WorkspaceStatus.Active)
+      .where('workspaces.status', 'in', openWorkspaceStatuses)
       .executeTakeFirst();
     return member?.workspace_id;
   }

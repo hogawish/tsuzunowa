@@ -11,7 +11,7 @@ import {
   MutationStatus,
   UpdateDocumentMutationData,
   UserStatus,
-  WorkspaceStatus,
+  openWorkspaceStatuses,
 } from '@colanode/core';
 import { decodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
@@ -241,7 +241,7 @@ async function applyDocumentMutation(
     .where('users.account_id', '=', workspace.user.accountId)
     .where('users.status', '=', UserStatus.Active)
     .where('users.role', '!=', 'none')
-    .where('workspaces.status', '=', WorkspaceStatus.Active)
+    .where('workspaces.status', 'in', openWorkspaceStatuses)
     .where('accounts.status', '=', AccountStatus.Active)
     .executeTakeFirst();
   if (!membership || membership.role === 'none')

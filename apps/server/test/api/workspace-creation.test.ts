@@ -176,7 +176,10 @@ describe('managed Workspace creation', () => {
       headers: buildAuthHeader(session.token),
     });
     expect(capabilities.statusCode).toBe(200);
-    expect(capabilities.json()).toEqual({ createWorkspace: false });
+    expect(capabilities.json()).toEqual({
+      createWorkspace: false,
+      moveWorkspace: 'no',
+    });
     const response = await postWorkspace(session.token);
     expect(response.statusCode).toBe(403);
     expect(response.json()).toMatchObject({
@@ -284,6 +287,8 @@ describe('personal Workspace policy', () => {
     });
     expect(caps.json()).toEqual({
       createWorkspace: false,
+      moveWorkspace: 'ask',
+      requestWorkspace: true,
       personalWorkspace: { used: 1, limit: 1 },
     });
 
@@ -493,6 +498,7 @@ describe('server-managed Workspace creation grants', () => {
 
     expect((await getCapabilities(operatorDevice.token)).json()).toEqual({
       createWorkspace: true,
+      moveWorkspace: 'free',
       manageWorkspaceCreation: true,
     });
     expect((await setGrant(ownerDevice.token, owner.id, true)).statusCode).toBe(
@@ -550,6 +556,7 @@ describe('server-managed Workspace creation grants', () => {
     });
     expect((await getCapabilities(session.token)).json()).toEqual({
       createWorkspace: true,
+      moveWorkspace: 'ask',
     });
     expect((await postWorkspace(session.token)).statusCode).toBe(200);
 
@@ -575,6 +582,8 @@ describe('server-managed Workspace creation grants', () => {
     ).toBe(200);
     expect((await getCapabilities(session.token)).json()).toEqual({
       createWorkspace: false,
+      moveWorkspace: 'ask',
+      requestWorkspace: true,
     });
     expect((await postWorkspace(session.token)).statusCode).toBe(403);
     expect((await login(recipient.email)).workspaces).toHaveLength(1);

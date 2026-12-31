@@ -238,6 +238,7 @@ export class WorkspaceService {
     this.workspace.description = workspace.description;
     this.workspace.avatar = workspace.avatar;
     this.workspace.role = workspace.role;
+    this.workspace.status = workspace.status;
     return this.applyRole();
   }
 

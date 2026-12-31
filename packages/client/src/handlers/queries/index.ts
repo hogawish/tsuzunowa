@@ -33,6 +33,10 @@ import {
   ServerUsageSeriesQueryHandler,
 } from './accounts/server-usage';
 import { WorkspaceCreationGrantsQueryHandler } from './accounts/workspace-creation-grants';
+import {
+  OwnWorkspaceRequestsQueryHandler,
+  WorkspaceRequestsQueryHandler,
+} from './accounts/workspace-requests';
 import { BrowserStorageUsageQueryHandler } from './apps/browser-storage-usage';
 import { MetadataListQueryHandler } from './apps/metadata-list';
 import { TabsListQueryHandler } from './apps/tabs-list';
@@ -114,6 +118,8 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'space.admin.records': new SpaceAdminRecordsQueryHandler(app),
     'space.downloads': new SpaceDownloadsQueryHandler(app),
     'account.approvals': new AccountApprovalsQueryHandler(app),
+    'workspace.requests.own': new OwnWorkspaceRequestsQueryHandler(app),
+    'workspace.requests': new WorkspaceRequestsQueryHandler(app),
     'account.suspensions': new AccountSuspensionsQueryHandler(app),
     'user.previous-access': new UserPreviousAccessQueryHandler(app),
     'account.verification-settings': new AccountVerificationQueryHandler(app),
