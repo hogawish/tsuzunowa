@@ -101,12 +101,31 @@ export class FileAheadService {
     )
       return undefined;
     const saved = rows.find((row) => row.key === positionKey(rootId));
-    if (saved) return String(saved.value);
+    if (saved) {
+      const own = await this.unconfirmedFiles(rootId);
+      if (own.length > 0) void this.workspace.nodes.catchUpNodes(own);
+      return String(saved.value);
+    }
 
     const revision = await this.readPosition();
     if (revision === undefined) return undefined;
+    // A space made here can hold files the server took before it told this
+    // device of the space. Left out, they would wait to be uploaded for good.
+    if ((await this.unconfirmedFiles(rootId)).length > 0) return undefined;
     await this.save(positionKey(rootId), revision);
     return revision;
+  }
+
+  /** Files made here that the server has not sent back yet. */
+  private async unconfirmedFiles(rootId: string): Promise<string[]> {
+    const files = await this.workspace.database
+      .selectFrom('nodes')
+      .select('id')
+      .where('root_id', '=', rootId)
+      .where('type', '=', 'file')
+      .where('server_revision', '=', '0')
+      .execute();
+    return files.map((file) => file.id);
   }
 
   public invalidate(rootId?: string) {

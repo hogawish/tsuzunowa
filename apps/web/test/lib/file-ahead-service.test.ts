@@ -200,6 +200,32 @@ it('goes on reading everything where that was begun', async () => {
   expect(f.get).not.toHaveBeenCalled();
 });
 
+/** A file made on this device, which has not come back from the server. */
+const makeHere = async () => {
+  const file = { ...buildFile(), revision: '0' };
+  const always = () => true;
+  await f.workspace.nodes.createNodesAhead([file], always, always);
+  return file.id;
+};
+
+it('leaves out no file that was made here before the first sync', async () => {
+  await makeHere();
+  expect(await f.service.chooseStart(rootId)).toBeUndefined();
+  // Nothing is noted, so a start after a cut-off comes to the same.
+  expect(await f.service.chooseStart(rootId)).toBeUndefined();
+});
+
+it('asks for a file made here that an earlier version left out', async () => {
+  const catchUp = vi
+    .spyOn(f.workspace.nodes, 'catchUpNodes')
+    .mockResolvedValue();
+  await f.service.chooseStart(rootId);
+  expect(catchUp).not.toHaveBeenCalled();
+  const id = await makeHere();
+  expect(await f.service.chooseStart(rootId)).toBe('70');
+  expect(catchUp).toHaveBeenCalledWith([id]);
+});
+
 it('reads everything from a server that does not hand files over', async () => {
   f.attributes.filesOnOpen = undefined;
   expect(await f.service.chooseStart(rootId)).toBeUndefined();
