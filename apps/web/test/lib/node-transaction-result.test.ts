@@ -192,7 +192,7 @@ describe.each([
     await nodes.cleanup();
   });
 
-  it('takes a reaction back and says so', async () => {
+  it('takes a reaction back without a notice', async () => {
     await setup(outcome);
     const reactions = createNodeReactionsCollection('user');
     reactions.startSyncImmediate();
@@ -205,7 +205,7 @@ describe.each([
     } as never);
     expect(await settled(transaction)).toBe('rejected');
     expect(reactions.size).toBe(0);
-    expect(toast.error).toHaveBeenCalledOnce();
+    expect(toast.error).not.toHaveBeenCalled();
     await reactions.cleanup();
   });
 });
