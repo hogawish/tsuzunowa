@@ -7,7 +7,8 @@ export const cleanDeletedWorkspace = async (workspaceId: string) => {
     { type: 'workspace.clean', workspaceId },
     {
       jobId: `workspace.clean.${workspaceId}`,
-      attempts: 5,
+      // It fails while a file in it is still being uploaded.
+      attempts: 12,
       backoff: { type: 'exponential', delay: 1000 },
       delay: 1000,
     }

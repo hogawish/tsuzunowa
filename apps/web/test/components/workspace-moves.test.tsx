@@ -270,6 +270,27 @@ it('says who stopped it, and leaves the library as it was', async () => {
   expect(moves.received).toBeNull();
 });
 
+it('says who stopped it while it was being written', async () => {
+  const { executeMutation } = window.colanode;
+  window.colanode.executeMutation = (async (input: { type: string }) => {
+    if (input.type !== 'node.create') return executeMutation(input as never);
+    server = 'nothing';
+    requests = [{ ...approved, state: 'revoked', reason: 'Too large' }];
+    return {
+      success: false,
+      error: { code: 'unknown', message: 'Something went wrong.' },
+    };
+  }) as typeof executeMutation;
+  open();
+  await screen.findByRole('button', { name: 'Move' });
+  press('Move');
+  await screen.findByText(/stopped it: Too large/, undefined, {
+    timeout: 10_000,
+  });
+  expect(screen.queryByText(/Something went wrong/)).toBeNull();
+  expect(moves.received).toBeNull();
+});
+
 it('names an attachment the server does not take before it writes', async () => {
   maxFileSize = '5';
   open();

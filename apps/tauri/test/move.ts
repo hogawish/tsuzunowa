@@ -5,7 +5,9 @@
 // files, of a server made for this test, and TSUZUNOWA_STACK_ORIGIN its
 // address. It is cut off, closed, cancelled, and moved a second time. With
 // TSUZUNOWA_STACK_WEB, a command that puts the web app `outdated`, `on-demand`
-// or `current` in place, it is also tried where no page can be moved to.
+// or `current` in place, it is also tried where no page can be moved to. With
+// WHOLE=1 it moves the library as a whole. The server then needs
+// `workspace.creation` to be `managed`.
 import assert from 'node:assert/strict';
 import { execFileSync, execSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -457,12 +459,16 @@ const describeAll = ({
             attrs,
             file: names.get(id),
           })),
-        views: node.transfer?.views?.map((view) => ({
-          id: view.id,
-          name: view.name,
-          layout: view.layout,
-          groupBy: view.groupBy,
-        })),
+        // They are shown by their index, and read in any order.
+        views: node.transfer?.views
+          ?.map((view) => ({
+            id: view.id,
+            name: view.name,
+            layout: view.layout,
+            groupBy: view.groupBy,
+            index: view.index,
+          }))
+          .sort((a, b) => (a.index < b.index ? -1 : 1)),
         files: (node.transfer?.files ?? [])
           .map(({ id, name, size, mimeType }) => ({
             name,
@@ -537,7 +543,7 @@ const run = async () => {
   await app.click('button', 'Page settings');
   await app.click('[role=menuitem]', 'Move to…');
   await app.click('[role=dialog] button', 'Server workspace…');
-  await says('Open the shared workspace in this app and sign in first.');
+  await says('Open the server in this app and sign in first.');
   await picture('move-unopened');
   await app.click('[role=dialog] button', 'Open the list of servers');
   await retry(async () =>
@@ -554,7 +560,7 @@ const run = async () => {
   await retry(async () => assert(await there('!!window.colanode?.init')));
   await sleep(2000);
   assert.equal(known().receives, undefined);
-  await says('Open the shared workspace in this app and sign in first.');
+  await says('Open the server in this app and sign in first.');
 
   const email = `person-${Date.now()}@example.com`;
   const shared = await there<{ userId: string; workspaceId: string }>(
@@ -737,9 +743,323 @@ const run = async () => {
   }
 };
 
+const PASSWORD = 'only-for-this-test';
+/** Asks the server without an app, as an administrator does elsewhere. */
+const enter = async (email: string) => {
+  const post = async (path: string, body?: object, token?: string) => {
+    const response = await fetch(`${origin}/client/v1/${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        ...(body && { 'Content-Type': 'application/json' }),
+        ...(token && { Authorization: `Bearer ${token}` }),
+      },
+      body: body && JSON.stringify(body),
+    });
+    const text = await response.text();
+    assert(response.ok, `${path} answered ${response.status}: ${text}`);
+    return text ? JSON.parse(text) : null;
+  };
+  await post('auth/email/register', {
+    name: 'Test Person',
+    email,
+    password: PASSWORD,
+  });
+  return {
+    signIn: async () => {
+      const login = await post('auth/email/login', {
+        email,
+        password: PASSWORD,
+        platform: 'test',
+        version: '0.0.0',
+      });
+      return (path: string, body?: object) =>
+        post(`accounts/${path}`, body, login.token);
+    },
+  };
+};
+
+/** Moves the library as a whole, to a server where that is approved first. */
+const runWorkspace = async () => {
+  app = await startApp(folder, { port: 9337 });
+  await app.click('input', 'Name of the new workspace');
+  await app.type('引っ越す書庫');
+  await app.click('button', 'Create');
+  await app.click('button', 'Home options');
+  await app.click('[role=menuitem]', 'Add page');
+  await app.click('[role=dialog] input');
+  await app.type('引っ越す資料');
+  await app.click('[role=dialog] button[type=submit]');
+  await app.until(`!document.querySelector('[role=dialog]')`);
+  await isEditable(true);
+  const list = (
+    evaluate: Evaluate,
+    userId: string,
+    field: string,
+    value: string
+  ) =>
+    evaluate<{ id: string; collaborators?: object; visibility?: string }[]>(
+      `window.colanode.executeQuery({ type: 'node.list', userId: '${userId}', sorts: [],
+        filters: [{ field: ['${field}'], operator: 'eq', value: '${value}' }] })`
+    );
+  const userId = await here<string>(
+    `window.colanode.executeQuery({ type: 'workspace.list' }).then(([{ userId }]) => userId)`
+  );
+  const [root] = await list(here, userId, 'name', '引っ越す資料');
+  const truth = await fill(root!.id, userId);
+  const workId = generateId(IdType.Space);
+  const otherId = generateId(IdType.Page);
+  await here(`(async () => {${API}
+    const create = (nodeId, attributes) =>
+      run({ type: 'node.create', userId: '${userId}', nodeId, attributes });
+    await create('${workId}', { type: 'space', name: '仕事', description: '仕事の説明',
+      visibility: 'private', collaborators: { '${userId}': 'admin' } });
+    await create('${otherId}', { type: 'page', name: '別の場所', parentId: '${workId}' });
+  })()`);
+  const nodes = truth.nodes + 3;
+  const before = [
+    describeAll(await readAll(here, userId, root!.id)),
+    describeAll(await readAll(here, userId, otherId)),
+  ];
+  console.log(`in the library: ${nodes} spaces, pages and rows`);
+
+  // A server that has not said yet that it takes them.
+  const press = async () => {
+    await app.click('button', 'Device workspace');
+    await app.click('button', 'Move to a server…');
+  };
+  await press();
+  await says('Open the server in this app and sign in first.');
+  await app.click('[role=dialog] button', 'Open the list of servers');
+  await retry(async () =>
+    assert(await there(`document.querySelector('form').checkVisibility()`))
+  );
+  await there(
+    `document.querySelector('#address').value = '${origin}';
+     document.querySelector('form button').click()`
+  );
+  const known = () =>
+    JSON.parse(readFileSync(join(servers, 'servers.json'), 'utf8')).servers[0];
+  server = await retry(() => known().id as string);
+  await retry(async () => assert.equal(await there('location.origin'), origin));
+  await retry(async () => assert(await there('!!window.colanode?.init')));
+  await sleep(2000);
+
+  const adminEmail = `admin-${Date.now()}@example.com`;
+  const administrator = await enter(adminEmail);
+  compose(
+    `exec -T server node apps/server/dist/server-operators.js add ${adminEmail}`
+  );
+  const decide = await administrator.signIn();
+  const requests = async () =>
+    (await decide('server-administration/workspace-requests')).items as {
+      id: string;
+      name: string;
+      purpose: string;
+      contents: object;
+      account: { email: string };
+    }[];
+  const email = `person-${Date.now()}@example.com`;
+  await enter(email);
+  const signIn = () =>
+    there<string>(`(async () => {${API}
+      const servers = await api.executeQuery({ type: 'server.list' });
+      const server = servers.find((item) => location.host === item.domain)
+        ?? (await run({ type: 'server.create', url: '${origin}/config' })).server;
+      const login = await run({ type: 'email.login', server: server.domain,
+        email: '${email}', password: '${PASSWORD}' });
+      return login.account.id;
+    })()`);
+  const accountId = await signIn();
+  // This person has no workspace on the server, and may not create one.
+  await there(`void (location.href = '/')`).catch(() => {});
+  await retry(() => assert.equal(known().workspaces, true), 60);
+  await app.press('Escape', 'Escape', 27);
+  await sleep(500);
+  // What the mark says is still open below it.
+  await app.press('Escape', 'Escape', 27);
+  await app.until(`!document.querySelector('[role=dialog]')`);
+  const counts = () =>
+    sql(
+      'select (select count(*) from workspaces), (select count(*) from nodes)'
+    );
+  const empty = counts();
+
+  const ask = async (purpose: string) => {
+    await thereSays('What is it for?', 60);
+    await there(`(() => {
+      const label = [...document.querySelectorAll('label')]
+        .find((item) => item.textContent === 'What is it for?');
+      const input = document.getElementById(label.htmlFor);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+        .call(input, '${purpose}');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await clickThere('Ask');
+    await thereSays('Waiting for a server administrator', 30);
+    const [request, ...others] = await requests();
+    assert.deepEqual(others, []);
+    assert.equal(request!.purpose, purpose);
+    return request!;
+  };
+  const decideOn = (id: string, action: string, reason?: string) =>
+    decide(
+      `server-administration/workspace-requests/${id}/${action}`,
+      reason ? { reason } : {}
+    );
+
+  await press();
+  const asked = await ask('撮影の準備を皆で見る');
+  await pictureThere('workspace-asked');
+  assert.equal(asked.name, '引っ越す書庫');
+  assert.equal(asked.account.email, email);
+  assert.partialDeepStrictEqual(asked.contents, {
+    sourceId: await here<string>(
+      `window.colanode.executeQuery({ type: 'workspace.list' }).then(([{ workspaceId }]) => workspaceId)`
+    ),
+    items: nodes,
+    files: truth.files.size,
+  });
+  await isEditable(true);
+  const [first] = waiting();
+  assert.deepEqual(readdirSync(join(moves, first!)).sort(), [
+    'target.json',
+    'workspace.json',
+  ]);
+  await decideOn(asked.id, 'return', '何人で使いますか');
+  await thereSays('何人で使いますか', 60);
+  const again = await ask('4人で使います');
+  await decideOn(again.id, 'approve');
+  // The same button leads to the same place.
+  await press();
+  await thereSays('It was approved.', 60);
+  await pictureThere('workspace-approved');
+  assert.equal(counts(), empty);
+  await isEditable(true);
+  console.log('asked, returned, asked again and approved');
+
+  const start = async () => {
+    await clickThere('Move', 60);
+    await says('This workspace is being moved to', 60);
+    await isEditable(false);
+    const [id] = waiting();
+    return id!;
+  };
+  const part = (share: number) => Math.floor(nodes * share);
+  // Cancelled in the library while the app that writes is closed.
+  assert.equal(await start(), first);
+  await reach(first!, part(0.25));
+  await picture('workspace-moving');
+  await pictureThere('workspace-moving-server');
+  killServerApp();
+  await app.click('button', 'Cancel the move');
+  await says('This workspace was not moved', 60);
+  await isEditable(true);
+  await retry(() => assert.deepEqual(waiting(), []), 180);
+  await retry(() => assert.equal(counts(), empty), 60);
+  console.log('cancelled in the library: nothing is left on the server');
+
+  // The approval still holds. This time an administrator stops the move.
+  await press();
+  await thereSays('It was approved.', 60);
+  const second = await start();
+  assert.notEqual(second, first);
+  await reach(second, part(0.25));
+  await decideOn(again.id, 'revoke', '容量を見直します');
+  await thereSays('容量を見直します', 180);
+  await pictureThere('workspace-stopped');
+  await retry(() => assert.equal(counts(), empty), 60);
+  await isEditable(false);
+  await clickThere('Cancel the move');
+  await isEditable(true, 60);
+  await retry(() => assert.deepEqual(waiting(), []), 60);
+  console.log('stopped by an administrator: it can be changed here again');
+
+  await press();
+  await thereSays('容量を見直します', 60);
+  const last = await ask('もう一度お願いします');
+  await decideOn(last.id, 'approve');
+  await press();
+  await thereSays('It was approved.', 60);
+  const third = await start();
+  await reach(third, part(0.2));
+  compose('stop web');
+  await sleep(20_000);
+  assert.deepEqual(waiting(), [third]);
+  await isEditable(false);
+  compose('start web');
+  await reach(third, part(0.4));
+  console.log('cut off: it went on by itself');
+  killServerApp();
+  await sleep(2000);
+  await app.click('button', 'Show');
+  await reach(third, part(0.6));
+  console.log('closed: it went on after it was opened');
+  await there(`(async () => {${API}
+    await run({ type: 'account.logout', accountId: '${accountId}' });
+  })()`).catch(() => {});
+  await sleep(5000);
+  const stood = begun(third);
+  await sleep(10_000);
+  assert(begun(third) - stood <= 1, 'It went on without the account.');
+  await isEditable(false);
+  assert.equal(await signIn(), accountId);
+  await there(`void (location.href = '/')`).catch(() => {});
+  await reach(third, part(0.8));
+  console.log('signed out and in: it went on');
+
+  await thereSays('Everything is here.', 3_600);
+  await pictureThere('workspace-received');
+  await says('Kept here until', 60);
+  await picture('workspace-trash');
+  await clickThere('Open').catch(() => {});
+  const arrived = await retry(async () => {
+    const found = await there<{ userId: string; name: string }[]>(
+      `window.colanode.executeQuery({ type: 'workspace.list' })`
+    );
+    assert.equal(found.length, 1);
+    return found[0]!;
+  }, 60);
+  assert.equal(arrived.name, '引っ越す書庫');
+  const spaces = await retry(async () => {
+    const found = await list(there, arrived.userId, 'type', 'space');
+    assert.equal(found.length, 2);
+    return found;
+  }, 60);
+  for (const { visibility, collaborators } of spaces) {
+    assert.equal(visibility, 'private');
+    assert.deepEqual(collaborators, { [arrived.userId]: 'admin' });
+  }
+  for (const [at, name] of ['引っ越す資料', '別の場所'].entries()) {
+    const [page, ...others] = await retry(async () => {
+      const found = await list(there, arrived.userId, 'name', name);
+      assert(found.length > 0, `${name} is not there.`);
+      return found;
+    }, 60);
+    assert.deepEqual(others, []);
+    const after = describeAll(await readAll(there, arrived.userId, page!.id));
+    assert.equal(after.size, before[at]!.size);
+    for (const [name, item] of before[at]!)
+      assert.deepEqual(after.get(name), item, name);
+  }
+  assert.equal(
+    Number(sql('select count(*) from nodes')),
+    Number(empty.split('|')[1]) + nodes + truth.files.size + 2
+  );
+  await there(`void (location.href = '/workspace/${arrived.userId}')`).catch(
+    () => {}
+  );
+  await sleep(4000);
+  await pictureThere('workspace-on-the-server');
+  console.log('everything is on the server as it was in the library');
+
+  await app.evaluate('void location.reload()').catch(() => {});
+  await says('Kept here until', 60);
+  await retry(() => assert.deepEqual(waiting(), []));
+};
+
 let failure: unknown;
 try {
-  await run();
+  await (process.env.WHOLE ? runWorkspace() : run());
 } catch (error) {
   failure = error;
   await Promise.resolve(picture('move-failure')).catch(() => {});

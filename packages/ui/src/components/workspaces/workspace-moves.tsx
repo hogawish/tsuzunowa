@@ -128,18 +128,20 @@ const goOn = async (
   if (move.state === 'preparing' && progress.workspaceId !== null)
     return show({ step: 'preparing' });
 
-  const answer = await execute({
-    type: 'workspace.move',
-    action: 'start',
-    accountId,
-    moveId: id,
-    sourceId: move.source,
-    name: move.name.trim() || 'Untitled',
-    ...(progress.requestId && { requestId: progress.requestId }),
-    items: move.nodes,
-    bytes: move.fileBytes,
-    resume: progress.workspaceId !== null,
-  });
+  const start = (resume: boolean) =>
+    execute({
+      type: 'workspace.move',
+      action: 'start',
+      accountId,
+      moveId: id,
+      sourceId: move.source,
+      name: move.name.trim() || 'Untitled',
+      ...(progress.requestId && { requestId: progress.requestId }),
+      items: move.nodes,
+      bytes: move.fileBytes,
+      resume,
+    });
+  const answer = await start(progress.workspaceId !== null);
   if (answer.state !== 'ready')
     throw new MoveProblemError([
       answer.state === 'refused'
@@ -171,7 +173,13 @@ const goOn = async (
     },
     archive,
     workspace?.maxFileSize ? Number(workspace.maxFileSize) : null
-  );
+  ).catch(async (cause: unknown) => {
+    // Once it is stopped on the server, whatever is written next fails without
+    // saying why.
+    const now = signal.aborted ? null : await start(true).catch(() => null);
+    if (now?.state !== 'gone') throw cause;
+    throw new MoveProblemError([await explainGone(accountId, move.source)]);
+  });
   return result === 'received' ? open() : remove();
 };
 
