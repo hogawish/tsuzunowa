@@ -24,6 +24,7 @@ import { planTransfer } from '@colanode/ui/lib/transfer/plan';
 import { readTransfer } from '@colanode/ui/lib/transfer/read';
 
 import { FakeLibraryMoves } from '../helpers/library-moves';
+import { buildSource } from '../helpers/transfer-source';
 import { TransferWorkspace } from '../helpers/transfer-workspace';
 
 let source: TransferWorkspace;
@@ -203,6 +204,14 @@ describe('a move', () => {
         name: (source.nodes.get(from) as { name: string }).name,
       });
     expect(JSON.stringify([...target.bodies])).not.toContain('library.invalid');
+  });
+
+  it('finds everything a page and a database can hold the same', async () => {
+    const { source, root } = buildSource();
+    moves = new FakeLibraryMoves((await source.export(root)).bytes);
+    target.connect();
+    expect(await run()).toBe('received');
+    expect(target.nodes.size).toBeGreaterThan(20);
   });
 
   it('comes to the same result wherever it is cut off', async () => {

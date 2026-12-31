@@ -201,6 +201,11 @@ export const LibraryMoveDialog = ({
                 </nav>
               )}
               {pages.length > 0 && (
+                <p className="text-muted-foreground">
+                  Or put it inside one of these:
+                </p>
+              )}
+              {pages.length > 0 && (
                 <ul
                   aria-label={`Pages in ${nameOf(destination!)}`}
                   className="max-h-32 overflow-auto rounded border"
