@@ -106,12 +106,20 @@ export class DocumentUpdateSynchronizer<
 
     try {
       const documentId = this.documentId;
+      // The updates of one document are committed in the order of their
+      // revisions, as each checks that the document still has the one before.
+      const position = documentId
+        ? undefined
+        : await this.readPosition('document_updates', this.input.rootId);
       let query = database
         .selectFrom('document_updates')
         .selectAll()
         .where('root_id', '=', this.input.rootId)
         .where('workspace_id', '=', this.user.workspaceId)
         .where('revision', '>', this.cursor)
+        .$if(position !== undefined, (query) =>
+          query.where('revision', '<=', position!)
+        )
         .where(
           chatPolicyAllowsNode(
             sql.ref('document_updates.document_id'),

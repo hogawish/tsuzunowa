@@ -166,6 +166,7 @@ export class SyncLog {
           'watch-workspace',
           'scoped-document-fetch',
           'event',
+          'reread',
         ].includes(detail.stage)
           ? detail.stage
           : 'unknown',

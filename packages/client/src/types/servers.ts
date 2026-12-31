@@ -34,6 +34,8 @@ export type ServerAttributes = {
   archives?: boolean;
   /** Which form of bodies the server can work with. See `BODY_FORM`. */
   bodyForm?: number;
+  /** What a device holds can be compared with what the server has. */
+  nodeCheck?: boolean;
 };
 
 export type ServerState = {

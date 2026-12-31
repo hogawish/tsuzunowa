@@ -17,6 +17,7 @@ const logger = createLogger('record-activity-synchronizer');
 export class RecordActivitySynchronizer extends BaseSynchronizer<SyncRecordActivityInput> {
   public async fetchData(): Promise<SynchronizerOutputMessage<SyncRecordActivityInput> | null> {
     try {
+      const position = await this.readPosition('document_updates', this.input.rootId);
       const updates = await database
         .selectFrom('document_updates as update')
         .innerJoin('nodes as node', 'node.id', 'update.document_id')
@@ -33,6 +34,7 @@ export class RecordActivitySynchronizer extends BaseSynchronizer<SyncRecordActiv
         .where('update.root_id', '=', this.input.rootId)
         .where('update.workspace_id', '=', this.user.workspaceId)
         .where('update.revision', '>', this.cursor)
+        .where('update.revision', '<=', position)
         .where('node.root_id', '=', this.input.rootId)
         .where('node.workspace_id', '=', this.user.workspaceId)
         .where('document.workspace_id', '=', this.user.workspaceId)
