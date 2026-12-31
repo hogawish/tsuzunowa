@@ -154,6 +154,9 @@ export class AccountService {
         accountId: this.id,
       });
       eventBus.publish({ type: 'account.updated', account });
+      // The session can have ended because the ways to sign in changed. Show
+      // the ones that work now.
+      this.app.jobs.triggerJobSchedule(this.server.syncScheduleId);
     });
   }
 

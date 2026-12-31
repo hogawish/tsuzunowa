@@ -3,14 +3,18 @@ import { useEffect, useState } from 'react';
 
 import { AuthFrame } from '@colanode/ui/components/auth/auth-frame';
 import { Button } from '@colanode/ui/components/ui/button';
+import { Input } from '@colanode/ui/components/ui/input';
+import { Label } from '@colanode/ui/components/ui/label';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
-import { ownConfigUrl } from '@colanode/ui/lib/server-config';
+import { ownConfigUrl, readServerConfig } from '@colanode/ui/lib/server-config';
 
 /** The way in when the sign-in provider cannot be used. */
 export const OperatorLink = () => {
   const navigate = useNavigate();
   const { mutate, isPending } = useMutation();
   const [error, setError] = useState('');
+  // Asked for only when the server is not at the address of this page.
+  const [address, setAddress] = useState<string>();
   const [token] = useState(() =>
     new URLSearchParams(window.location.hash.slice(1)).get('token')
   );
@@ -21,10 +25,16 @@ export const OperatorLink = () => {
       void navigate({ to: '/auth/operator', hash: '', replace: true });
   }, [navigate]);
 
-  const signIn = (token: string) => {
+  const signIn = async (token: string) => {
     setError('');
+    const url = address?.trim() || ownConfigUrl();
+    if (!(await readServerConfig(url))) {
+      if (address) setError('There is no server at this address.');
+      else setAddress('');
+      return;
+    }
     void mutate({
-      input: { type: 'server.create', url: ownConfigUrl() },
+      input: { type: 'server.create', url },
       onError: ({ message }) => setError(message),
       onSuccess: ({ server }) =>
         void mutate({
@@ -61,14 +71,32 @@ export const OperatorLink = () => {
               : 'Copy the whole link from the server, including the part after #.'}
           </p>
           {token && (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={isPending}
-              onClick={() => signIn(token)}
+            <form
+              className="flex flex-col gap-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void signIn(token);
+              }}
             >
-              Sign in
-            </Button>
+              {address !== undefined && (
+                <div className="space-y-2 text-left">
+                  <p className="text-sm">
+                    The server is not at the address of this page. Enter its
+                    address.
+                  </p>
+                  <Label htmlFor="server-url">Server URL</Label>
+                  <Input
+                    id="server-url"
+                    placeholder="https://example.com/config"
+                    value={address}
+                    onChange={(event) => setAddress(event.target.value)}
+                  />
+                </div>
+              )}
+              <Button type="submit" variant="outline" disabled={isPending}>
+                Sign in
+              </Button>
+            </form>
           )}
           {error && (
             <p role="alert" className="text-sm text-destructive">

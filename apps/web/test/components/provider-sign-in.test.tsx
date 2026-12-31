@@ -7,6 +7,7 @@ import type { SignInProviderOverview } from '@colanode/core';
 import { SignInProviderRequests } from '@colanode/ui/components/accounts/sign-in-provider-requests';
 import { SignInProviderSettings } from '@colanode/ui/components/accounts/sign-in-provider-settings';
 import { Login } from '@colanode/ui/components/auth/login';
+import { OperatorLink } from '@colanode/ui/components/auth/operator-link';
 import { AppContext } from '@colanode/ui/contexts/app';
 import { AuthContext } from '@colanode/ui/contexts/auth';
 import { returnFromProvider } from '@colanode/ui/lib/provider-sign-in';
@@ -400,4 +401,21 @@ it('says what connecting an account changes before it does so', async () => {
   fireEvent.click(screen.getByRole('button', { name: /Connect to Someone/ }));
   expect(screen.getByText(/A password set for it/)).toBeInTheDocument();
   expect(executeMutation).not.toHaveBeenCalled();
+});
+
+it('asks where the server is before it uses the link of an operator', async () => {
+  window.colanode = { executeMutation } as never;
+  window.location.hash = `#token=${'k'.repeat(43)}`;
+  vi.spyOn(window, 'fetch').mockRejectedValue(new Error('not here'));
+  render(<OperatorLink />);
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+  const address = await screen.findByLabelText('Server URL');
+  fireEvent.change(address, {
+    target: { value: 'https://api.example/config' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('no server');
+  // The link works once, so it is not spent on this.
+  expect(executeMutation).not.toHaveBeenCalled();
+  window.location.hash = '';
 });

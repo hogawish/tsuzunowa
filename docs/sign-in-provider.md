@@ -8,8 +8,8 @@ It is off by default. A server without a provider keeps its password and Google
 sign-in, and only shows operators one more line, **Server administration →
 Security → Sign-in provider: Not connected**.
 
-The connection has been tested with a small test provider. It has not been tried
-with a real Okta or Entra ID organization yet.
+It has been tried with Keycloak 26.8. It has not been tried with a real Okta or
+Entra ID organization yet.
 
 ## Before you connect
 
@@ -142,6 +142,7 @@ docker compose -p tsuzunowa -f hosting/docker/release.yaml exec server \
 ```
 
 The link works once, within 15 minutes, and only for an active server operator.
+If the API has another address than the web app, the page asks for it.
 The session ends after an hour. During its first 15 minutes, the operator can
 correct or disconnect the provider without another confirmation. The link is
 only printed by the command. Do not send it to others.

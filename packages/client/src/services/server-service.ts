@@ -93,7 +93,7 @@ export class ServerService {
   }
 
   public async init(): Promise<void> {
-    const scheduleId = `server.sync.${this.domain}`;
+    const scheduleId = this.syncScheduleId;
     await this.app.jobs.upsertJobSchedule(
       scheduleId,
       {
@@ -110,6 +110,11 @@ export class ServerService {
     );
 
     await this.app.jobs.triggerJobSchedule(scheduleId);
+  }
+
+  /** Its job reads the server's settings once a minute. */
+  public get syncScheduleId() {
+    return `server.sync.${this.domain}`;
   }
 
   private syncRequest = 0;
