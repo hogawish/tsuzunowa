@@ -5,6 +5,9 @@ import type { LocalPageNode } from '@colanode/client/types';
 import { PageContainer } from '@colanode/ui/components/pages/page-container';
 
 const nodes = vi.hoisted(() => ({ has: vi.fn(() => true), update: vi.fn() }));
+vi.mock('@colanode/ui/hooks/use-kept-values', () => ({
+  useKeptValues: () => [],
+}));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ collections: { nodes } }),
 }));

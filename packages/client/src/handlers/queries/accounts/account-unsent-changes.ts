@@ -22,7 +22,7 @@ export class AccountUnsentChangesQueryHandler implements QueryHandler<AccountUns
       .where('account_id', '=', input.accountId)
       .execute();
 
-    const total = { edits: 0, files: 0 };
+    const total = { edits: 0, files: 0, values: 0 };
     for (const row of rows) {
       const workspace = this.app.getWorkspace(row.user_id);
       if (!workspace) return null;
@@ -41,9 +41,15 @@ export class AccountUnsentChangesQueryHandler implements QueryHandler<AccountUns
         .select((eb) => eb.fn.countAll<number>().as('count'))
         .where('status', '!=', UploadStatus.Completed)
         .executeTakeFirstOrThrow();
+      const values = await workspace.database
+        .selectFrom('kept_values')
+        .select((eb) => eb.fn.countAll<number>().as('count'))
+        .where('node_id', 'in', (eb) => eb.selectFrom('nodes').select('id'))
+        .executeTakeFirstOrThrow();
 
       total.edits += Number(edits.count);
       total.files += Number(files.count);
+      total.values += Number(values.count);
     }
 
     return total;

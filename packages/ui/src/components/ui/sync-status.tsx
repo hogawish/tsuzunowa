@@ -18,6 +18,8 @@ type SyncStatusProps = {
   connection: 'checking' | 'connected' | 'disconnected';
   page?: ActivePageSync;
   workspaceState?: 'opening' | 'failed';
+  /** What is on the screen may be older than what others have. */
+  isOutdated?: boolean;
 };
 
 const connections = {
@@ -62,6 +64,7 @@ const getBadge = ({
   connection,
   page,
   workspaceState,
+  isOutdated,
 }: SyncStatusProps): SyncIndicatorState => {
   if (workspaceState === 'opening') {
     return { kind: 'loading', message: 'Opening workspace…' };
@@ -82,13 +85,6 @@ const getBadge = ({
           : 'Edits queued',
     };
   }
-  if (page?.body === 'local') {
-    return {
-      kind: 'local',
-      message:
-        connection === 'disconnected' ? 'Offline · Local copy' : 'Local copy',
-    };
-  }
   if (page?.body === 'failed')
     return { kind: 'failed', message: 'Body unavailable' };
   if (page?.body === 'unavailable' && connection === 'disconnected') {
@@ -96,6 +92,9 @@ const getBadge = ({
   }
   if (page?.body === 'unavailable')
     return { kind: 'failed', message: 'Body unavailable' };
+  if (isOutdated) return { kind: 'local', message: 'Not up to date' };
+  // It mostly comes back before anyone has to know.
+  if (connection === 'disconnected') return connections.checking;
   if (connection === 'connected' && page?.body === 'waiting')
     return { kind: 'loading', message: 'Connected · Awaiting body' };
   if (connection === 'connected' && page?.body === 'loading') {
