@@ -106,6 +106,10 @@ vi.mock('@colanode/server/data/database', () => ({
   database: { selectFrom: (table: string) => buildQuery(table), destroy: async () => {} },
 }));
 
+vi.mock('@colanode/server/lib/sync-position', () => ({
+  readSyncPosition: async () => ({ revision: '100', isHeld: false }),
+}));
+
 const { SocketConnection } =
   await import('@colanode/server/services/socket-connection');
 

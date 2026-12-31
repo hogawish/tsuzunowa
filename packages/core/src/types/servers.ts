@@ -117,6 +117,11 @@ export const serverConfigSchema = z.object({
   archives: z.boolean().optional(),
   /** Which form of bodies the server can work with. See `BODY_FORM`. */
   bodyForm: z.number().optional(),
+  /**
+   * A stream does not pass a change that is still being written, and a device
+   * can compare what it holds with what the server has.
+   */
+  nodeCheck: z.boolean().optional(),
 });
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;

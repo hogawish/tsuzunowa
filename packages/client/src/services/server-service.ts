@@ -139,6 +139,7 @@ export class ServerService {
         filesOnOpen: config.filesOnOpen,
         archives: config.archives,
         bodyForm: config.bodyForm,
+        nodeCheck: config.nodeCheck,
         chatEnabled: config.chatEnabled,
         appearance: late
           ? this.attributes.appearance
@@ -232,6 +233,7 @@ export class ServerService {
         if (config) this.attributes.filesOnOpen = config.filesOnOpen;
         if (config) this.attributes.archives = config.archives;
         if (config) this.attributes.bodyForm = config.bodyForm;
+        if (config) this.attributes.nodeCheck = config.nodeCheck;
         return config?.nodeStates === true;
       });
     return this.startupNodeStatesCheck;
