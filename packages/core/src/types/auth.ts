@@ -58,6 +58,8 @@ export const accountSyncOutputSchema = z.object({
   account: accountOutputSchema,
   workspaces: z.array(workspaceOutputSchema),
   token: z.string().optional(),
+  /** The server that let this account in. See `ServerConfig.instanceId`. */
+  serverInstanceId: z.string().optional(),
 });
 
 export type AccountSyncOutput = z.infer<typeof accountSyncOutputSchema>;
