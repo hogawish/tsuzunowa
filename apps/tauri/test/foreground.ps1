@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class Front {
@@ -28,6 +29,14 @@ public static class Front {
   static readonly Dictionary<uint, string> names = new Dictionary<uint, string>();
   static readonly HashSet<string> seenNames = new HashSet<string>();
   static volatile bool ended;
+  // Windows gives the number of a program that has ended to another one, so the
+  // one that started this has to be older.
+  static bool Starts(uint parent, uint one) {
+    try {
+      using (var first = Process.GetProcessById((int)parent))
+      using (var second = Process.GetProcessById((int)one)) return first.StartTime <= second.StartTime;
+    } catch (Exception) { return false; }
+  }
   // One that was seen stays ours after the program that started it has ended.
   static void Look() {
     var all = CreateToolhelp32Snapshot(2, 0);
@@ -35,9 +44,10 @@ public static class Front {
     var parents = new Dictionary<uint, uint>();
     if (First(all, ref entry)) do { parents[entry.id] = entry.parent; names[entry.id] = entry.name; } while (Next(all, ref entry));
     CloseHandle(all);
+    ours.RemoveWhere(one => !parents.ContainsKey(one));
     for (var more = true; more;) {
       more = false;
-      foreach (var one in parents) if (!ours.Contains(one.Key) && ours.Contains(one.Value)) more = ours.Add(one.Key);
+      foreach (var one in parents) if (!ours.Contains(one.Key) && ours.Contains(one.Value) && Starts(one.Value, one.Key)) more = ours.Add(one.Key);
     }
     foreach (var one in parents.Keys) if (ours.Contains(one)) seenNames.Add(names[one]);
   }
