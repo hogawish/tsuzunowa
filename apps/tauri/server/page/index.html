@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tsuzunowa</title>
+    <link rel="stylesheet" href="index.css" />
+    <script src="index.js" defer></script>
+  </head>
+  <body>
+    <main id="list" hidden>
+      <section id="waiting" hidden>
+        <h1></h1>
+        <button id="cancel" class="quiet">Do not move it</button>
+      </section>
+      <h1 id="title">Servers</h1>
+      <ul></ul>
+      <form>
+        <label for="address">Add a server</label>
+        <div class="row">
+          <input
+            id="address"
+            placeholder="https://notes.example.com"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          />
+          <button>Add</button>
+        </div>
+      </form>
+      <p id="problem" role="alert"></p>
+    </main>
+    <main id="failure" hidden>
+      <p role="status"></p>
+      <button>Try again</button>
+    </main>
+  </body>
+</html>
