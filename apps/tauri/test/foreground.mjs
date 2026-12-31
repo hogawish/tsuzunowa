@@ -7,7 +7,9 @@ import { createInterface } from 'node:readline';
 export const watchForeground = async () => {
   const taken = [];
   let changes = 0;
-  let programs = [];
+  let programs;
+  let tellEnd;
+  const told = new Promise((done) => (tellEnd = done));
   const child = spawn(
     'powershell.exe',
     [
@@ -22,7 +24,10 @@ export const watchForeground = async () => {
     createInterface({ input: child.stdout }).on('line', (line) => {
       const [kind, ...rest] = line.split(' ');
       if (kind === 'ready') ready();
-      if (kind === 'programs') programs = rest;
+      if (kind === 'programs') {
+        programs = rest;
+        tellEnd();
+      }
       if (kind === 'changed') changes++;
       if (kind === 'taken') {
         taken.push(line);
@@ -36,7 +41,10 @@ export const watchForeground = async () => {
       if (child.exitCode !== null)
         throw new Error('Nobody watched to the end.');
       child.stdin.end();
-      await exited;
+      // It has nothing left to do then, but does not always exit by itself.
+      await Promise.race([told, exited]);
+      child.kill();
+      if (!programs) throw new Error('Nobody watched to the end.');
       return { taken, changes, programs };
     },
   };
