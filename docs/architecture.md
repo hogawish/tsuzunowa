@@ -358,6 +358,11 @@ device waits for the answer and asks the server for a restore. A node that the
 server never had stays queued for 30 seconds after its deletion, as only the
 device could bring it back.
 
+An edit that arrives after the deletion is put into what is kept, by the same
+code and checks as any other. It comes back with a restore, and never causes one.
+So a device goes on sending what was written in a page that went away, and keeps
+a hidden copy until the server has all of it. It is shown if the server refuses.
+
 - Server: [`schema.ts`](../apps/server/src/data/schema.ts) lists all tables, and
   [`migrations/`](../apps/server/src/data/migrations/) shows how they came about.
 - Device: [`schema.ts`](../packages/client/src/databases/workspace/schema.ts) and

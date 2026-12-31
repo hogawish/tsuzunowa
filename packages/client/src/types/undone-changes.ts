@@ -17,7 +17,15 @@ export type UndoneChange =
       before: DocumentContent | null;
       after: DocumentContent;
     }
-  /** The node went away with changes that had not reached the server. */
-  | { type: 'node.gone'; node: LocalNode; content: DocumentContent | null };
+  /**
+   * The node went away with changes that had not reached the server. While
+   * those are still being sent, this waits: they may come back with the node.
+   */
+  | {
+      type: 'node.gone';
+      node: LocalNode;
+      content: DocumentContent | null;
+      isWaiting?: true;
+    };
 
 export type StoredUndoneChange = { id: string; change: UndoneChange };

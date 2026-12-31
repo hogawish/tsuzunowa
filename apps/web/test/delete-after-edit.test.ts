@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspace/migrations';
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
+import { UndoneChangesListQueryHandler } from '@colanode/client/handlers/queries/changes/undone-changes-list';
 import { MutationsSyncJobHandler } from '@colanode/client/jobs/mutations-sync';
 import type { AppService } from '@colanode/client/services/app-service';
 import { DocumentService } from '@colanode/client/services/workspaces/document-service';
@@ -24,6 +25,7 @@ import {
   type NodeAttributes,
   type RichTextContent,
   richTextContentSchema,
+  type SyncNodeTombstoneData,
   type SyncNodeUpdateData,
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
@@ -31,6 +33,8 @@ import { encodeState, YDoc } from '@colanode/crdt';
 /** What the server holds, and how it answers, as its mutation route does. */
 const createServer = () => {
   const nodes = new Set<string>();
+  // Deleted, and still taking edits in.
+  const held = new Set<string>();
   const reactions = new Set<string>();
   const received: Mutation[] = [];
   let refuses: (mutation: Mutation) => MutationStatus | undefined = () =>
@@ -39,6 +43,14 @@ const createServer = () => {
   const apply = (mutation: Mutation): MutationStatus => {
     const refusal = refuses(mutation);
     if (refusal) return refusal;
+    const isEdit =
+      mutation.type === 'node.update' || mutation.type === 'document.update';
+    const editedId =
+      mutation.type === 'document.update'
+        ? mutation.data.documentId
+        : mutation.data.nodeId;
+    if (isEdit && !nodes.has(editedId) && !held.has(editedId))
+      return MutationStatus.NOT_FOUND;
     received.push(mutation);
     if (mutation.type === 'node.create') {
       if (nodes.has(mutation.data.nodeId)) return MutationStatus.OK;
@@ -53,7 +65,7 @@ const createServer = () => {
       mutation.type === 'document.update'
         ? mutation.data.documentId
         : mutation.data.nodeId;
-    if (!nodes.has(id)) return MutationStatus.NOT_FOUND;
+    if (!isEdit && !nodes.has(id)) return MutationStatus.NOT_FOUND;
     if (mutation.type === 'node.reaction.create')
       reactions.add(`${id} ${mutation.data.reaction}`);
     if (mutation.type === 'node.reaction.delete')
@@ -63,6 +75,7 @@ const createServer = () => {
 
   return {
     nodes,
+    held,
     reactions,
     received,
     refuse: (next: typeof refuses) => {
@@ -121,7 +134,7 @@ const setup = async () => {
     takesBodies: true,
     keepsDeleted: false,
   };
-  const resumeUpload = vi.fn();
+  const deleteFile = vi.fn();
   const workspace = {
     database,
     workspaceId: 'workspace',
@@ -140,8 +153,11 @@ const setup = async () => {
       app: { jobs: { addJob: vi.fn() } },
     },
     collaborations: { getGroupRoles: () => ({}) },
-    files: { resumeUpload },
-    nodeCounters: { checkCountersForCreatedNode: async () => {} },
+    files: { deleteFile },
+    nodeCounters: {
+      checkCountersForCreatedNode: async () => {},
+      checkCountersForDeletedNode: async () => {},
+    },
   } as unknown as WorkspaceService;
   const nodes = new NodeService(workspace);
   const documents = new DocumentService(workspace);
@@ -196,7 +212,20 @@ const setup = async () => {
     database,
     server,
     serverInfo,
-    resumeUpload,
+    deleteFile,
+    workspace,
+    goneOnServer: async (id: string, isHeld = true) => {
+      server.nodes.delete(id);
+      if (isHeld) server.held.add(id);
+      await nodes.syncServerNodeDelete({
+        id,
+        rootId: spaceId,
+        workspaceId: 'workspace',
+        deletedAt: new Date().toISOString(),
+        deletedBy: 'other',
+        revision: `${++revision}`,
+      } as SyncNodeTombstoneData);
+    },
     nodes,
     reactions,
     post,
@@ -605,6 +634,38 @@ describe('a deletion that is undone', () => {
     expect(await device.queued()).toEqual([]);
   });
 
+  it('leaves nothing out that was written before it', async () => {
+    const id = await device.page();
+    device.serverInfo.isAvailable = false;
+    await device.rename(id, 'After');
+    await device.write(id, 'Written');
+    await device.nodes.deleteNode(id);
+    device.serverInfo.isAvailable = true;
+
+    expect(await device.sync()).toBe(true);
+    // In this order, so that the server has all of it when it is deleted.
+    expect(device.types()).toEqual([
+      'node.update',
+      'document.update',
+      'node.delete',
+    ]);
+    expect(await device.queued()).toEqual([]);
+    expect(await device.nodes.undoDelete(id)).toBe(false);
+  });
+
+  it('is sent when an edit from before it is refused', async () => {
+    const id = await device.page();
+    await device.rename(id, 'After');
+    await device.nodes.deleteNode(id);
+    device.server.refuse((mutation) =>
+      mutation.type === 'node.update' ? MutationStatus.FORBIDDEN : undefined
+    );
+    await device.sync();
+    expect(device.server.nodes).not.toContain(id);
+    expect(await device.find(id)).toBeUndefined();
+    expect(await device.queued()).toEqual([]);
+  });
+
   it('waits for the answer to one that is on its way', async () => {
     const id = await device.page();
     await device.nodes.deleteNode(id);
@@ -713,11 +774,116 @@ describe('a deletion that is undone', () => {
         progress: 40,
       })
       .execute();
+    const upload = () =>
+      device.database.selectFrom('uploads').select('progress').execute();
     await device.nodes.deleteNode(id);
+    expect(await upload()).toEqual([{ progress: 40 }]);
     expect(await device.nodes.undoDelete(id)).toBe(true);
-    expect(device.resumeUpload).toHaveBeenCalledWith({
-      upload: expect.objectContaining({ file_id: id }),
-      localFile: expect.objectContaining({ id, path: 'photo.png' }),
+    expect(await upload()).toEqual([{ progress: 40 }]);
+
+    // The same when somebody else deletes it.
+    await device.goneOnServer(id);
+    expect(await device.find(id)).toBeUndefined();
+    expect(await upload()).toEqual([{ progress: 40 }]);
+    expect(
+      await device.database.selectFrom('local_files').select('path').execute()
+    ).toEqual([{ path: 'photo.png' }]);
+    expect(device.deleteFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('a page that somebody else deleted before its edits were sent', () => {
+  beforeEach(() => {
+    device.serverInfo.keepsDeleted = true;
+  });
+  const listed = () =>
+    new UndoneChangesListQueryHandler({
+      getWorkspace: () => device.workspace,
+    } as unknown as AppService).handleQuery({
+      type: 'undone.changes.list',
+      userId: 'member',
     });
+  const kept = async () =>
+    (await device.database.selectFrom('undone_changes').select('id').execute())
+      .length;
+
+  it('is gone here, and the server still gets them', async () => {
+    const id = await device.page();
+    await device.rename(id, 'After');
+    await device.write(id, 'Written');
+    await device.goneOnServer(id);
+
+    expect(await device.find(id)).toBeUndefined();
+    // They are in one place or the other, whatever happens now.
+    expect(await kept()).toBe(1);
+    expect(await listed()).toEqual([]);
+
+    expect(await device.sync()).toBe(true);
+    expect(device.types()).toEqual(['node.update', 'document.update']);
+    expect(await device.queued()).toEqual([]);
+    expect(await kept()).toBe(0);
+  });
+
+  it('sends a new page in it as well', async () => {
+    const id = await device.newPage();
+    await device.write(id, 'Written');
+    await device.sync();
+    expect(device.types()).toEqual(['node.create', 'document.update']);
+    await device.write(id, 'Written on');
+    await device.goneOnServer(id);
+    await device.sync();
+    expect(await device.queued()).toEqual([]);
+    expect(await kept()).toBe(0);
+  });
+
+  it('shows what was written if the server does not take it', async () => {
+    const id = await device.page();
+    await device.write(id, 'Written');
+    await device.goneOnServer(id, false);
+    expect(await listed()).toEqual([]);
+    for (let round = 0; round < 12; round++) await device.sync();
+
+    expect(await device.queued()).toEqual([]);
+    const [entry] = await listed();
+    expect(entry?.change).toMatchObject({
+      type: 'node.gone',
+      node: { id },
+      content: { blocks: { one: { content: [{ text: 'Written' }] } } },
+    });
+    expect(await listed()).toHaveLength(1);
+    // The server is told nothing of it, and nothing is made anew.
+    expect(device.types()).toEqual([]);
+  });
+
+  it('keeps the edits for later without a connection', async () => {
+    const id = await device.page();
+    await device.write(id, 'Written');
+    await device.goneOnServer(id);
+    device.serverInfo.isAvailable = false;
+    await device.sync();
+    device.restart();
+    expect(await kept()).toBe(1);
+    expect(await listed()).toEqual([]);
+    device.serverInfo.isAvailable = true;
+    await device.sync();
+    expect(device.types()).toEqual(['document.update']);
+    expect(await kept()).toBe(0);
+  });
+
+  it('leaves nothing behind when nothing was written', async () => {
+    const id = await device.page();
+    await device.goneOnServer(id);
+    await device.sync();
+    expect(await kept()).toBe(0);
+    expect(device.post).not.toHaveBeenCalled();
+  });
+
+  it('shows them at once where nothing is kept', async () => {
+    device.serverInfo.keepsDeleted = false;
+    const id = await device.page();
+    await device.write(id, 'Written');
+    await device.goneOnServer(id, false);
+    expect(await listed()).toHaveLength(1);
+    expect(await device.queued()).toEqual([]);
   });
 });

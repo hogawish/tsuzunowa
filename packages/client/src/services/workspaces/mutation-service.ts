@@ -4,6 +4,10 @@ import { sql } from 'kysely';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMutation } from '@colanode/client/lib/mappers';
 import { syncMetrics } from '@colanode/client/lib/sync-metrics';
+import {
+  dropSentCopies,
+  showRefusedCopies,
+} from '@colanode/client/lib/undone-changes';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   createDebugger,
@@ -290,6 +294,17 @@ export class MutationService {
     }
 
     if (revertedIds.length > 0) {
+      await showRefusedCopies(
+        this.workspace.database,
+        new Set(
+          invalidMutations
+            .map(mapMutation)
+            .filter(({ id }) => revertedIds.includes(id))
+            .map(({ data }) =>
+              'documentId' in data ? data.documentId : data.nodeId
+            )
+        )
+      );
       await this.deleteMutations(revertedIds, 'invalid');
       eventBus.publish({
         type: 'undone.changes.added',
@@ -337,6 +352,7 @@ export class MutationService {
       .execute();
     // Not before, or what is still queued would look as if it was never sent.
     for (const id of mutationIds) this.sentMutations.delete(id);
+    await dropSentCopies(this.workspace.database);
 
     const documentIds = new Set<string>();
     const syncedMutationIds: string[] = [];
@@ -412,7 +428,7 @@ export class MutationService {
         } else if (create && !this.mayBeOnServer(create)) {
           deletedMutationIds.add(mutation.id);
           for (const { id } of earlier) deletedMutationIds.add(id);
-        } else {
+        } else if (!this.workspace.account.server.keepsDeleted) {
           // They are not sent, but stay queued until the server has taken the
           // deletion: if it refuses, the node comes back with its edits.
           for (const { id } of earlier) supersededMutationIds.add(id);
@@ -423,6 +439,8 @@ export class MutationService {
           // Sent again, the creation tells the server what is being deleted.
           if (create) supersededMutationIds.delete(create.id);
         }
+        // Where it can be restored, the edits from before it are sent as well,
+        // and come back with it.
       } else if (mutation.type === 'node.reaction.delete') {
         const { nodeId, reaction } = mutation.data;
         const earlier = mutations

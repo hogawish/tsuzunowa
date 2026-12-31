@@ -1,16 +1,14 @@
 // Modified in the Tsuzunowa fork.
 import { HTTPError } from 'ky';
-import { sql, type Transaction } from 'kysely';
+import { Kysely, sql, type Transaction } from 'kysely';
 import { isEqual } from 'lodash-es';
 
 import {
   CreateNodeReference,
   SelectCollaboration,
-  SelectLocalFile,
   SelectNode,
   SelectNodeReference,
   SelectNodeState,
-  SelectUpload,
   WorkspaceDatabaseSchema,
 } from '@colanode/client/databases/workspace';
 import {
@@ -32,6 +30,7 @@ import { readRetryAfter } from '@colanode/client/lib/retry-after';
 import { RequestPace, SyncWaitError } from '@colanode/client/lib/sync-wait';
 import {
   dropQueuedChanges,
+  hasUnsentWriting,
   keepUndoneChange,
   readDocumentContent,
 } from '@colanode/client/lib/undone-changes';
@@ -91,11 +90,33 @@ type CreatedServerNode = {
   createdNodeReferences: SelectNodeReference[];
 };
 
+/** Whether this device is still sending a file. */
+const isUploading = async (
+  database:
+    | Kysely<WorkspaceDatabaseSchema>
+    | Transaction<WorkspaceDatabaseSchema>,
+  fileId: string
+): Promise<boolean> => {
+  const upload = await database
+    .selectFrom('uploads')
+    .innerJoin('local_files', 'local_files.id', 'uploads.file_id')
+    .select('file_id')
+    .where('file_id', '=', fileId)
+    .where('uploads.status', 'in', [
+      UploadStatus.Pending,
+      UploadStatus.Uploading,
+    ])
+    .executeTakeFirst();
+  return !!upload;
+};
+
 type ServerNodeDeletion = {
   deletedNode: SelectNode;
   deletedCollaborations: SelectCollaboration[];
   // Something written here and not sent was put aside for the user.
   isKept: boolean;
+  // A file that this device goes on sending.
+  isStillSent: boolean;
 };
 
 /** What is held here is later than what the tombstone says was deleted. */
@@ -176,11 +197,6 @@ export class NodeService {
   // The last revision of what has left a root while this was running. An
   // update read before that can still be on its way, and would bring it back.
   private readonly leftRoots = new Map<string, bigint>();
-  // Of files that were deleted here before all of them was sent.
-  private readonly stoppedUploads = new Map<
-    string,
-    { upload: SelectUpload; localFile: SelectLocalFile }
-  >();
 
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
@@ -960,23 +976,19 @@ export class NodeService {
     });
 
     if (deletedNode.type === 'file') {
-      const deletedUpload = await this.workspace.database
-        .deleteFrom('uploads')
-        .where('file_id', '=', deletedNode.id)
-        .returningAll()
-        .executeTakeFirst();
+      // It is sent to the end where it can be restored.
+      const isStillSent =
+        this.workspace.account.server.keepsDeleted &&
+        (await isUploading(this.workspace.database, deletedNode.id));
+      const deletedUpload = isStillSent
+        ? undefined
+        : await this.workspace.database
+            .deleteFrom('uploads')
+            .where('file_id', '=', deletedNode.id)
+            .returningAll()
+            .executeTakeFirst();
 
       if (deletedUpload) {
-        const localFile = await this.workspace.database
-          .selectFrom('local_files')
-          .selectAll()
-          .where('id', '=', deletedNode.id)
-          .executeTakeFirst();
-        if (localFile && deletedUpload.status !== UploadStatus.Completed)
-          this.stoppedUploads.set(deletedNode.id, {
-            upload: deletedUpload,
-            localFile,
-          });
         eventBus.publish({
           type: 'upload.deleted',
           workspace: {
@@ -1756,8 +1768,6 @@ export class NodeService {
     createdNodeReferences,
   }: CreatedServerNode): void {
     debug(`Created node ${createdNode.id} with type ${createdNode.type}`);
-    // Restored on the server, which does not have all of the file.
-    void this.resumeUpload(createdNode.id);
 
     eventBus.publish({
       type: 'node.created',
@@ -2288,17 +2298,22 @@ export class NodeService {
       .where('id', '=', tombstone.id)
       .executeTakeFirst();
 
-    // What was written here and not sent yet goes away with the node, and
-    // the server would only refuse it.
-    const isKept =
-      !!deletedNode && (await dropQueuedChanges(trx, tombstone.id));
-    if (isKept) {
+    // Where it can be restored, what was written here is still sent, to come
+    // back with it. Anywhere else the server would only refuse it.
+    const isSent = this.workspace.account.server.keepsDeleted;
+    const isUnsent =
+      !!deletedNode &&
+      ((await dropQueuedChanges(trx, tombstone.id, isSent)) ||
+        (await hasUnsentWriting(trx, tombstone.id)));
+    if (isUnsent) {
       await keepUndoneChange(trx, {
         type: 'node.gone',
         node: mapNode(deletedNode),
         content: await readDocumentContent(trx, tombstone.id),
+        ...(isSent && { isWaiting: true }),
       });
     }
+    const isStillSent = isSent && (await isUploading(trx, tombstone.id));
 
     const deletedCollaborations = await trx
       .deleteFrom('collaborations')
@@ -2306,15 +2321,23 @@ export class NodeService {
       .returningAll()
       .execute();
 
-    await deleteNodeRelations(trx, tombstone.id);
+    await deleteNodeRelations(trx, tombstone.id, isStillSent);
 
-    return deletedNode ? { deletedNode, deletedCollaborations, isKept } : null;
+    return deletedNode
+      ? {
+          deletedNode,
+          deletedCollaborations,
+          isKept: isUnsent && !isSent,
+          isStillSent,
+        }
+      : null;
   }
 
   private async finishServerNodeDeletion({
     deletedNode,
     deletedCollaborations,
     isKept,
+    isStillSent,
   }: ServerNodeDeletion): Promise<void> {
     if (isKept) {
       eventBus.publish({
@@ -2326,13 +2349,15 @@ export class NodeService {
     await this.workspace.nodeCounters.checkCountersForDeletedNode(deletedNode);
 
     if (deletedNode.type === 'file') {
-      await this.workspace.files.deleteFile(deletedNode);
+      if (!isStillSent) await this.workspace.files.deleteFile(deletedNode);
 
-      const deletedUpload = await this.workspace.database
-        .deleteFrom('uploads')
-        .where('file_id', '=', deletedNode.id)
-        .returningAll()
-        .executeTakeFirst();
+      const deletedUpload = isStillSent
+        ? undefined
+        : await this.workspace.database
+            .deleteFrom('uploads')
+            .where('file_id', '=', deletedNode.id)
+            .returningAll()
+            .executeTakeFirst();
 
       if (deletedUpload) {
         eventBus.publish({
@@ -2692,13 +2717,6 @@ export class NodeService {
     }
   }
 
-  private async resumeUpload(fileId: string): Promise<void> {
-    const stopped = this.stoppedUploads.get(fileId);
-    if (!stopped) return;
-    this.stoppedUploads.delete(fileId);
-    await this.workspace.files.resumeUpload(stopped);
-  }
-
   private async bringBack(
     nodeId: string,
     finish: (
@@ -2777,7 +2795,6 @@ export class NodeService {
         },
         node: mapNode(createdNode),
       });
-      await this.resumeUpload(nodeId);
 
       return true;
     }

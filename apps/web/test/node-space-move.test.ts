@@ -86,7 +86,11 @@ const setup = async () => {
     accountId: 'account',
     role: 'owner',
     fetchesNodeStates: false,
-    account: { id: 'account', client: { post } },
+    account: {
+      id: 'account',
+      client: { post },
+      server: { keepsDeleted: false },
+    },
     archives,
     collaborations: { getGroupRoles: () => ({}) },
     mutations: { scheduleSync: vi.fn() },

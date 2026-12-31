@@ -15,6 +15,7 @@ import { eventBus, mapNode, mapUpload } from '@colanode/client/lib';
 import { readAddressRefusal } from '@colanode/client/lib/ky';
 import { isNodeSynced } from '@colanode/client/lib/nodes';
 import { readRetryAfter } from '@colanode/client/lib/retry-after';
+import { hasUnsentWriting } from '@colanode/client/lib/undone-changes';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { AppService } from '@colanode/client/services/app-service';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -89,6 +90,10 @@ const isRefusedHere = (error: unknown): boolean =>
     error.originalResponse?.getBody() ?? ''
   );
 
+const isRefusedForGood = (error: unknown): boolean =>
+  error instanceof DetailedError &&
+  [400, 403, 404].includes(error.originalResponse?.getStatus() ?? 0);
+
 const UPLOAD_RETRIES_LIMIT = 10;
 
 export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
@@ -126,7 +131,8 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
     }
 
     const file = await this.fetchNode(workspace, upload.file_id);
-    if (!file) {
+    // One that was deleted is still sent where it can be restored.
+    if (!file && !account.server.keepsDeleted) {
       await this.deleteUpload(workspace, upload.file_id);
 
       return {
@@ -134,7 +140,7 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
       };
     }
 
-    const localFile = await this.fetchLocalFile(workspace, file.id);
+    const localFile = await this.fetchLocalFile(workspace, upload.file_id);
     if (!localFile) {
       await this.deleteUpload(workspace, upload.file_id);
 
@@ -150,21 +156,41 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
       };
     }
 
-    if (!isNodeSynced(file)) {
+    const isOnServer = file
+      ? isNodeSynced(file)
+      : !(await hasUnsentWriting(workspace.database, upload.file_id, [
+          'node.create',
+        ]));
+    if (!isOnServer) {
       return {
         type: 'retry',
         delay: ms('2 seconds'),
       };
     }
 
-    return this.performUpload(account, workspace, upload, file, localFile);
+    const output = await this.performUpload(
+      account,
+      workspace,
+      upload,
+      file,
+      localFile
+    );
+    // Nobody can see it or try it again here any more.
+    if (
+      output.type !== 'retry' &&
+      !(await this.fetchNode(workspace, upload.file_id))
+    ) {
+      await this.deleteUpload(workspace, upload.file_id);
+      await workspace.files.forgetSentFile(upload.file_id);
+    }
+    return output;
   }
 
   private async performUpload(
     account: AccountService,
     workspace: WorkspaceService,
     upload: SelectUpload,
-    file: LocalFileNode,
+    file: LocalFileNode | undefined,
     localFile: SelectLocalFile
   ): Promise<JobOutput> {
     try {
@@ -182,7 +208,7 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
       const fileStream = await this.app.fs.readStream(localFile.path);
       await new Promise<void>((resolve, reject) => {
         const tusUpload = new Upload(fileStream, {
-          endpoint: `${account.server.httpBaseUrl}/v1/workspaces/${workspace.workspaceId}/files/${file.id}/tus`,
+          endpoint: `${account.server.httpBaseUrl}/v1/workspaces/${workspace.workspaceId}/files/${upload.file_id}/tus`,
           chunkSize: FILE_UPLOAD_PART_SIZE,
           retryDelays: [
             0,
@@ -191,7 +217,7 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
             ms('10 seconds'),
             ms('20 seconds'),
           ],
-          metadata: {
+          metadata: file && {
             filename: file.name,
             contentType: file.mimeType,
           },
@@ -277,6 +303,9 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
         });
         return { type: 'retry', delay: wait };
       }
+
+      // It was deleted forever, or it may not be sent any more.
+      if (!file && isRefusedForGood(error)) return { type: 'cancel' };
 
       const newRetries = upload.retries + 1;
 

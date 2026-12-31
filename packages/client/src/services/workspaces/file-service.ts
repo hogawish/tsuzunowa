@@ -269,34 +269,20 @@ export class FileService {
     this.scheduleUpload(fileId);
   }
 
-  /** Goes on with an upload that ended because its file was deleted. */
-  public async resumeUpload({
-    upload,
-    localFile,
-  }: CreatedFileCopy): Promise<void> {
-    // The server's deletion of the file takes this away too, but not the bytes.
-    await this.workspace.database
-      .insertInto('local_files')
-      .values(localFile)
-      .onConflict((cb) => cb.doNothing())
-      .execute();
-    const resumed = await this.workspace.database
-      .insertInto('uploads')
+  /** Removes what was only kept to send a file whose node is gone. */
+  public async forgetSentFile(fileId: string): Promise<void> {
+    const localFile = await this.workspace.database
+      .deleteFrom('local_files')
+      .where('id', '=', fileId)
+      .where(({ not, exists, selectFrom }) =>
+        not(exists(selectFrom('nodes').select('id').where('id', '=', fileId)))
+      )
       .returningAll()
-      .values({ ...upload, status: UploadStatus.Pending })
-      .onConflict((cb) => cb.doNothing())
       .executeTakeFirst();
-    if (!resumed) return;
-    eventBus.publish({
-      type: 'upload.created',
-      workspace: {
-        workspaceId: this.workspace.workspaceId,
-        userId: this.workspace.userId,
-        accountId: this.workspace.accountId,
-      },
-      upload: mapUpload(resumed),
-    });
-    this.scheduleUpload(upload.file_id);
+    if (!localFile) return;
+    this.releaseFile(fileId);
+    this.sizes.delete(localFile.path);
+    await this.app.fs.delete(localFile.path);
   }
 
   private scheduleUpload(fileId: string) {
