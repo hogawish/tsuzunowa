@@ -17,7 +17,10 @@ const revision = z
   .string()
   .regex(/^[1-9][0-9]{0,18}$/)
   .refine((value) => value.length < 19 || value <= '9223372036854775807');
-const range = z.object({ from: revision, to: revision }).strict();
+const range = z.union([
+  z.object({ from: revision, to: revision }).strict(),
+  z.object({ lostFrom: id, lostTo: id }).strict(),
+]);
 const params = z.object({ workspaceId: id, nodeId: id });
 
 const unavailable = {
