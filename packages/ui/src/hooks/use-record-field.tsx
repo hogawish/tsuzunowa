@@ -18,6 +18,8 @@ export const useRecordField = <T extends FieldValue>({ field }: Options) => {
 
   const mutate = usePacedMutations<(current: T | null) => T | null, LocalNode>({
     onMutate: (change) => {
+      // A box can save its text because its row was deleted.
+      if (!workspace.collections.nodes.has(record.id)) return;
       workspace.collections.nodes.update(record.id, (draft) => {
         if (draft.type !== 'record') return;
         // The cell on the screen can be older than what is stored by now.

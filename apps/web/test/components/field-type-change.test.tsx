@@ -253,6 +253,7 @@ it('shows what could not be converted until a new value is entered', async () =>
   fireEvent.focus(input);
   fireEvent.blur(input);
   expect(originalCell()).toHaveTextContent('1,234');
+  input.focus();
   fireEvent.change(input, { target: { value: '1234' } });
   fireEvent.blur(input);
   await waitFor(() => expect(originalCell()).not.toBeInTheDocument());
@@ -276,6 +277,7 @@ it('stays empty once somebody empties it', async () => {
     ],
   });
   const input = await screen.findByDisplayValue('5');
+  input.focus();
   fireEvent.change(input, { target: { value: '' } });
   fireEvent.blur(input);
   fireEvent.click(await screen.findByLabelText('Remove the original value'));
