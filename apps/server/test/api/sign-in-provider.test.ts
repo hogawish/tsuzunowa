@@ -722,6 +722,45 @@ describe('an account that only an operator can match', () => {
     expect((await signIn(person(name))).status).toBe(400);
   });
 
+  it('is never the account of another operator', async () => {
+    const name = fresh();
+    const account = await createAccount({ email: `${name}@corp.example` });
+    await database
+      .insertInto('server_operators')
+      .values({ account_id: account.id })
+      .execute();
+    const { body } = await signIn(person(name));
+    await post(`${AUTH}/provider/link/ask`, { link: body.link });
+    const [request] = await waiting();
+    expect(request!.accounts[0]).toMatchObject({ isOperator: true });
+    const input = { id: request!.id, accountId: account.id, replace: false };
+    expect((await approve({ ...input, ...proof })).statusCode).toBe(409);
+    expect((await signIn(person(name))).body.type).toBe('link');
+  });
+
+  it('is an invitation whose address the provider did not check', async () => {
+    const unchecked = { emailTrust: 'administrator-managed' } as const;
+    expect((await activate(settings(unchecked))).statusCode).toBe(204);
+    const name = fresh();
+    const invited = await invite(`${name}@corp.example`);
+    const who = person(name, { email_verified: undefined });
+    expect((await signIn(who)).status).toBe(400);
+    const [request] = await waiting();
+    const input = { id: request!.id, accountId: invited.id, replace: false };
+    expect((await approve({ ...input, ...proof })).statusCode).toBe(204);
+    expect((await signIn(who)).body.account.id).toBe(invited.id);
+
+    // New people still get in, without a mark that the address was checked.
+    const other = person(fresh(), { email_verified: undefined });
+    const { body } = await signIn(other);
+    const { attributes: stored } = await database
+      .selectFrom('accounts')
+      .select('attributes')
+      .where('id', '=', body.account.id)
+      .executeTakeFirstOrThrow();
+    expect(stored?.emailVerified).toBeUndefined();
+  });
+
   it('takes no account with another address, and can be dismissed', async () => {
     const name = fresh();
     await invite(`${name}@corp.example`);

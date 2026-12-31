@@ -156,8 +156,8 @@ export const SignInProviderConnection = ({
         {ready.emailTrust === 'administrator-managed' && (
           <p role="alert" className="font-medium">
             Go on only if nobody can change their own email address at{' '}
-            {ready.name}. Otherwise they could receive an invitation meant for
-            somebody else.
+            {ready.name}. Otherwise they could create an account with the
+            address of somebody else.
           </p>
         )}
         {proof ? (

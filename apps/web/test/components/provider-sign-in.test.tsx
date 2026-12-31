@@ -366,7 +366,9 @@ it('says what connecting an account changes before it does so', async () => {
     email: 'someone@example.invalid',
     isLinked: false,
     isConfirmed: false,
+    isOperator: false,
   };
+  const operator = { ...account, id: 'other', name: 'Boss', isOperator: true };
   render(
     <QueryClientProvider client={new QueryClient()}>
       <SignInProviderRequests
@@ -382,7 +384,7 @@ it('says what connecting an account changes before it does so', async () => {
                 email: account.email,
                 isTrusted: false,
                 requestedAt: new Date().toISOString(),
-                accounts: [account],
+                accounts: [account, operator],
               },
             ],
           } as unknown as SignInProviderOverview
@@ -391,6 +393,10 @@ it('says what connecting an account changes before it does so', async () => {
     </QueryClientProvider>
   );
   expect(screen.getByText(/did not confirm this address/)).toBeInTheDocument();
+  expect(screen.getByText(/Boss is a server operator/)).toBeInTheDocument();
+  expect(
+    screen.queryByRole('button', { name: /Connect to Boss/ })
+  ).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /Connect to Someone/ }));
   expect(screen.getByText(/A password set for it/)).toBeInTheDocument();
   expect(executeMutation).not.toHaveBeenCalled();

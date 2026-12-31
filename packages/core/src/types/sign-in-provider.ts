@@ -250,6 +250,8 @@ export type ProviderLinkRequest = {
     isConfirmed: boolean;
     /** Connected to another sign-in at the provider. */
     isLinked: boolean;
+    /** Only they themselves can connect it. */
+    isOperator: boolean;
   }[];
 };
 

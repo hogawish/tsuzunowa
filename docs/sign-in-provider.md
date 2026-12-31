@@ -85,21 +85,26 @@ existing account.
   email domains.
 
 **Choose the second one only if nobody can change their own email address at the
-provider.** Otherwise a person could enter a colleague's address and receive the
-invitation meant for them. Check this in your directory, including self-service
-profile pages.
+provider.** Otherwise a person could enter a colleague's address and appear here
+under it. Check this in your directory, including self-service profile pages.
+
+An address that the provider did not mark as verified never opens an invitation
+by itself, whatever you choose. An operator connects these people.
 
 ## People who already have an account
 
-| What the server finds                                                | What happens                                                                             |
-| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| An account in use with the same address                              | Its owner confirms once with the password or Google account used so far                  |
-| An invitation nobody has used, in your email domains                 | The person gets the invited account                                                      |
-| No account                                                           | A new one is made. With manual approval it waits for an operator                         |
-| An account that cannot be matched, or an owner who cannot confirm it | An operator connects it under **Waiting to be connected**. Requests end after seven days |
+| What the server finds                                                        | What happens                                                                             |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| An account in use with the same address                                      | Its owner confirms once with the password or Google account used so far                  |
+| An invitation nobody has used, with a verified address in your email domains | The person gets the invited account                                                      |
+| No account                                                                   | A new one is made. With manual approval it waits for an operator                         |
+| An account that cannot be matched, or an owner who cannot confirm it         | An operator connects it under **Waiting to be connected**. Requests end after seven days |
 
 An existing password stays, except when an operator connects an account that
 nobody has confirmed. Somebody else may have set that password.
+
+A server operator's account cannot be connected by another operator. Its owner
+confirms it, or uses [the link from the server](#when-the-provider-cannot-be-used).
 
 People can also connect their account under their own account settings.
 

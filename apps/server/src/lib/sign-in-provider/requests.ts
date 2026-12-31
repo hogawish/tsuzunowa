@@ -4,6 +4,10 @@ import { AccountStatus, type ProviderLinkRequest } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { isPasswordConfirmed } from '@colanode/server/lib/accounts';
+import {
+  isServerOperator,
+  readServerOperatorIds,
+} from '@colanode/server/lib/server-operators';
 import type { ProviderPerson } from '@colanode/server/lib/sign-in-provider/client';
 import {
   findLinkedAccountId,
@@ -63,6 +67,7 @@ export const readLinkRequests = async (): Promise<ProviderLinkRequest[]> => {
     .where('accounts.status', '!=', AccountStatus.Suspended)
     .orderBy('accounts.id')
     .execute();
+  const operators = await readServerOperatorIds();
   const shown = requests.map(
     ({ id, name, email, email_trusted, requested_at }) => ({
       id,
@@ -79,6 +84,7 @@ export const readLinkRequests = async (): Promise<ProviderLinkRequest[]> => {
           isConfirmed:
             account.status === AccountStatus.Active && account.confirmed,
           isLinked: account.linked_at !== null,
+          isOperator: operators.includes(account.id),
         })),
     })
   );
@@ -86,7 +92,10 @@ export const readLinkRequests = async (): Promise<ProviderLinkRequest[]> => {
   return shown.filter((request) => request.accounts.length > 0);
 };
 
-/** Null when what the operator saw is no longer so. */
+/**
+ * Null when what the operator saw is no longer so. An operator's own account is
+ * not handed out: whoever is connected to it could manage the whole server.
+ */
 export const approveLinkRequest = async (
   tx: Tx,
   input: {
@@ -97,7 +106,7 @@ export const approveLinkRequest = async (
     replace: boolean;
     provider: ActiveProvider;
   }
-): Promise<{ removedDevices: { id: string }[] } | null> => {
+): Promise<{ removedDevices: { id: string }[] } | 'operator' | null> => {
   const { id, accountId, actorId, replace, provider } = input;
   const { connectionId } = provider;
   const request = await tx
@@ -118,6 +127,7 @@ export const approveLinkRequest = async (
     .forUpdate()
     .executeTakeFirst();
   if (!account) return null;
+  if (await isServerOperator(accountId, tx)) return 'operator';
   const person: ProviderPerson = {
     issuer: request.issuer,
     subject: request.subject,

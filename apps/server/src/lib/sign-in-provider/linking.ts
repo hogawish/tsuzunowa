@@ -267,7 +267,13 @@ export const resolvePerson = (ticket: Ticket): Promise<SignInResult> =>
     if (found) {
       if (await isLinkedTo(tx, found.id, person.issuer)) return askOperator();
       if (await isOnlyInvited(tx, found)) {
-        if (!trusted || !isOrganizationAddress(settings, person.email))
+        // An invitation can come with access to workspaces. It takes more than
+        // an address that the provider did not check.
+        if (
+          !person.emailVerified ||
+          !trusted ||
+          !isOrganizationAddress(settings, person.email)
+        )
           return askOperator();
         const account = await tx
           .updateTable('accounts')
@@ -310,7 +316,9 @@ export const resolvePerson = (ticket: Ticket): Promise<SignInResult> =>
         avatar: null,
         password: null,
         status: manual ? AccountStatus.Unverified : AccountStatus.Active,
-        attributes: JSON.stringify({ emailVerified: true }),
+        attributes: JSON.stringify(
+          person.emailVerified ? { emailVerified: true } : {}
+        ),
         created_at: new Date(),
       })
       .onConflict((oc) => oc.column('email').doNothing())

@@ -116,20 +116,27 @@ export const SignInProviderRequests = ({
               </div>
             ) : (
               <div className="flex flex-wrap gap-2">
-                {request.accounts.map((account) => (
-                  <Button
-                    key={account.id}
-                    variant="outline"
-                    size="sm"
-                    disabled={isPending}
-                    onClick={() => {
-                      setError('');
-                      setChoice({ request, account });
-                    }}
-                  >
-                    Connect to {account.name} ({account.email})
-                  </Button>
-                ))}
+                {request.accounts.map((account) =>
+                  account.isOperator ? (
+                    <p key={account.id} className="basis-full">
+                      {account.name} is a server operator and has to connect
+                      this account themselves.
+                    </p>
+                  ) : (
+                    <Button
+                      key={account.id}
+                      variant="outline"
+                      size="sm"
+                      disabled={isPending}
+                      onClick={() => {
+                        setError('');
+                        setChoice({ request, account });
+                      }}
+                    >
+                      Connect to {account.name} ({account.email})
+                    </Button>
+                  )
+                )}
                 <Button
                   variant="outline"
                   size="sm"

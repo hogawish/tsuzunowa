@@ -24,6 +24,7 @@ import {
   refusePasswordOrGoogle,
   refuseReauthentication,
 } from '@colanode/server/lib/reauthentication';
+import { lockServerOperators } from '@colanode/server/lib/server-operators';
 import {
   activateDraft,
   awaitActivation,
@@ -350,6 +351,8 @@ export const signInProviderRoutes: FastifyPluginCallbackZod = (
         return reply.code(status).send(body);
       }
       const result = await database.transaction().execute(async (tx) => {
+        // Nobody becomes an operator while this looks at who is one.
+        await lockServerOperators(tx);
         if (!(await canDelegateManagement(tx, request.account.id, null)))
           return 'denied' as const;
         const provider = await holdActiveProvider(tx);
@@ -365,6 +368,12 @@ export const signInProviderRoutes: FastifyPluginCallbackZod = (
         );
       });
       if (result === 'denied') return reply.code(403).send(denied);
+      if (result === 'operator')
+        return reply
+          .code(409)
+          .send(
+            error('Server operators connect their own account themselves.')
+          );
       if (!result) return reply.code(409).send(stale);
       publishDevicesSignedOut(accountId, result.removedDevices);
       return reply.code(204).send();
