@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import type { SQLInputValue } from 'node:sqlite';
 
-import { Kysely, Migrator, SqliteDialect } from 'kysely';
+import { Kysely, Migrator, sql, SqliteDialect } from 'kysely';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspace/migrations';
@@ -320,4 +320,31 @@ it('asks again after no answer', async () => {
   vi.useRealTimers();
   await f.idle();
   expect(await f.read(space.id)).toMatchObject({ name: 'Now' });
+});
+
+it('asks again only for the space that could not be stored', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const spaces = [5, 6, 7].map(buildSpace);
+  const [, refused, stored] = spaces as [Space, Space, Space];
+  f.add(...spaces);
+  await sql
+    .raw(
+      `CREATE TEMP TRIGGER refuse_space BEFORE INSERT ON nodes
+       WHEN NEW.id = '${refused.id}'
+       BEGIN SELECT RAISE(ABORT, 'refused'); END`
+    )
+    .execute(f.database);
+  // The first one leaves alone, and the other two go together.
+  for (const { id } of spaces) f.service.fetch(id);
+  await vi.advanceTimersByTimeAsync(900);
+  expect(await f.read(refused.id)).toBeUndefined();
+  expect(await f.read(stored.id)).toMatchObject({ name: 'Before' });
+
+  await sql`DROP TRIGGER refuse_space`.execute(f.database);
+  f.catchUps.length = 0;
+  await vi.advanceTimersByTimeAsync(200);
+  vi.useRealTimers();
+  await f.idle();
+  expect(await f.read(refused.id)).toMatchObject({ name: 'Before' });
+  expect(new Set(f.catchUps.flat())).toEqual(new Set([refused.id]));
 });

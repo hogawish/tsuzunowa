@@ -8,22 +8,33 @@ import { Button } from '@colanode/ui/components/ui/button';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useCanDownload } from '@colanode/ui/hooks/use-can-download';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
+import {
+  DownloadRefusedError,
+  isDownloadRefused,
+} from '@colanode/ui/lib/download-refused';
 
 interface FileSaveButtonProps {
-  file: Pick<LocalFileNode, 'id' | 'name'>;
+  file: Pick<LocalFileNode, 'id' | 'name'> &
+    Partial<Pick<LocalFileNode, 'rootId'>>;
   remoteOnly?: boolean;
+  /** Given by a shared page. Otherwise the server is asked. */
+  canDownload?: boolean;
 }
 
 export const FileSaveButton = ({
   file,
   remoteOnly = false,
+  canDownload,
 }: FileSaveButtonProps) => {
   const app = useApp();
   const workspace = useWorkspace();
   const mutation = useMutation();
   const navigate = useNavigate({ from: '/workspace/$userId' });
   const [isSaving, setIsSaving] = useState(false);
+  const [refused, setRefused] = useState(false);
+  const answer = useCanDownload(file, !remoteOnly);
 
   const handleDownloadDesktop = async () => {
     const path = await window.colanode.showFileSaveDialog({
@@ -80,6 +91,7 @@ export const FileSaveButton = ({
       const request = await window.colanode.executeQuery({
         type: 'file.download.request.get',
         id: file.id,
+        purpose: 'save',
         userId: workspace.userId,
       });
 
@@ -93,6 +105,11 @@ export const FileSaveButton = ({
         headers: request.headers,
         cache: remoteOnly ? 'no-store' : 'default',
       });
+
+      if (await isDownloadRefused(response)) {
+        refuse();
+        return;
+      }
 
       if (!response.ok) {
         toast.error(
@@ -124,7 +141,31 @@ export const FileSaveButton = ({
     }
   };
 
-  const handleDownload = () => {
+  const refuse = () => {
+    setRefused(true);
+    toast.error(new DownloadRefusedError().message);
+  };
+
+  const handleDownload = async () => {
+    // The limit may have changed since the file was opened, and a file that is
+    // already on this device is saved without reading it from the server.
+    if (!remoteOnly) {
+      setIsSaving(true);
+      const allowed = await window.colanode
+        .executeQuery({
+          type: 'file.download.permission.get',
+          fileId: file.id,
+          userId: workspace.userId,
+          fresh: true,
+        })
+        .catch(() => null);
+      setIsSaving(false);
+      if (allowed === false) {
+        refuse();
+        return;
+      }
+    }
+
     if (remoteOnly) {
       handleDownloadWeb();
     } else if (app.type === 'desktop') {
@@ -133,6 +174,8 @@ export const FileSaveButton = ({
       handleDownloadWeb();
     }
   };
+
+  if (refused || (remoteOnly ? canDownload : answer) === false) return null;
 
   return (
     <Button

@@ -140,10 +140,19 @@ export class SyncService {
   private handleEvent(event: Event): void {
     if (this.workspace.readOnDemand) return;
     if (
+      event.type === 'server.updated' &&
+      event.server.domain === this.workspace.account.server.domain
+    )
+      for (const [rootId, { nodeUpdates, filesAfter }] of this
+        .rootSynchronizers)
+        if (nodeUpdates.caughtUp)
+          this.workspace.syncRepair?.checkLater(rootId, filesAfter);
+    if (
       event.type === 'account.connection.opened' &&
       event.accountId === this.workspace.accountId
     ) {
       void this.workspace.nodes.restoreMissedDeletions();
+      this.workspace.syncRepair?.retry();
       this.readRootsAhead();
     }
     if (
@@ -183,6 +192,9 @@ export class SyncService {
     debug(
       `Initializing sync service for workspace ${this.workspace.workspaceId}`
     );
+
+    if (!this.userSynchronizer && !this.collaborationSynchronizer)
+      await this.workspace.syncRepair?.prepareWorkspace();
 
     await this.userSyncChanges.acquire('users', async () => {
       if (!this.userSynchronizer) await this.startUserSynchronizer();
@@ -296,6 +308,7 @@ export class SyncService {
     this.workspace.databaseAhead?.invalidate();
     this.workspace.nodeAhead?.invalidate();
     void this.workspace.rootAhead?.invalidate();
+    void this.workspace.syncRepair?.invalidate();
     this.workspace.fileAhead?.invalidate();
     this.stopPriorityWatch();
     eventBus.unsubscribe(this.eventSubscriptionId);
@@ -447,10 +460,14 @@ export class SyncService {
     }
 
     let filesAfter: string | undefined;
-    if (this.workspace.account.server?.server.attributes.filesOnOpen) {
+    const { filesOnOpen, nodeCheck } =
+      this.workspace.account.server?.server.attributes ?? {};
+    if (filesOnOpen || nodeCheck) {
       this.startingRoots.add(rootId);
       try {
-        filesAfter = await this.workspace.fileAhead.chooseStart(rootId);
+        await this.workspace.syncRepair?.prepareRoot(rootId);
+        if (filesOnOpen)
+          filesAfter = await this.workspace.fileAhead.chooseStart(rootId);
       } finally {
         this.startingRoots.delete(rootId);
       }
@@ -552,7 +569,10 @@ export class SyncService {
 
     rootSynchronizers.nodeUpdates.onCaughtUpChange = (caughtUp) => {
       if (this.rootSynchronizers.get(rootId) !== rootSynchronizers) return;
-      if (caughtUp) this.workspace.databaseAhead?.stop(rootId);
+      if (caughtUp) {
+        this.workspace.databaseAhead?.stop(rootId);
+        this.workspace.syncRepair?.checkLater(rootId, filesAfter);
+      }
       void this.recordRootSync(rootId, caughtUp);
       if (caughtUp && rootId === this.activeRootId) {
         this.stopPriorityWatch();
@@ -946,6 +966,7 @@ export class SyncService {
     this.workspace.nodeAhead?.invalidate(rootId);
     this.workspace.fileAhead?.invalidate(rootId);
     const rootAhead = this.workspace.rootAhead?.invalidate(rootId);
+    const syncRepair = this.workspace.syncRepair?.invalidate(rootId);
     const synchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     if (this.activeRootId === rootId) this.prioritizeRoot(undefined);
@@ -962,6 +983,7 @@ export class SyncService {
     await Promise.all([
       clearFlag,
       rootAhead,
+      syncRepair,
       // The entry also says whether its first read is complete.
       ...Object.values(synchronizers ?? {}).map((synchronizer) =>
         typeof synchronizer === 'object' ? synchronizer.delete() : undefined
@@ -976,6 +998,7 @@ export class SyncService {
     this.workspace.nodeAhead?.invalidate(rootId);
     this.workspace.fileAhead?.invalidate(rootId);
     void this.workspace.rootAhead?.invalidate(rootId);
+    void this.workspace.syncRepair?.invalidate(rootId);
     const rootSynchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     void this.recordRootSync(rootId);

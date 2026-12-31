@@ -119,11 +119,12 @@ export class DatabaseAheadService {
       throw new Error('Database scope changed.');
     if (output.nodes.length) {
       const ids = (token.ids = new Set(output.nodes.map((node) => node.id)));
-      await this.workspace.nodes.createNodesAhead(
+      const unsaved = await this.workspace.nodes.createNodesAhead(
         output.nodes,
         current,
         (id) => authorized() && ids.has(id)
       );
+      if (unsaved.length > 0) throw new Error('Not all of it could be stored.');
     }
     if (!current()) throw new Error('Access changed.');
     return {

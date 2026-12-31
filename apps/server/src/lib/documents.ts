@@ -480,15 +480,17 @@ const tryUpdateDocument = async (
     return { type: 'error', error: 'Node does not support documents' };
   }
 
-  if (input.expectedRevision !== undefined) {
-    const current = await database
-      .selectFrom('documents')
-      .select('revision')
-      .where('id', '=', input.documentId)
-      .executeTakeFirst();
-    if ((current?.revision ?? null) !== input.expectedRevision) {
-      return { type: 'error', error: 'Document revision changed' };
-    }
+  const current = await database
+    .selectFrom('documents')
+    .select('revision')
+    .where('id', '=', input.documentId)
+    .executeTakeFirst();
+  const revision = current?.revision ?? null;
+  if (
+    input.expectedRevision !== undefined &&
+    revision !== input.expectedRevision
+  ) {
+    return { type: 'error', error: 'Document revision changed' };
   }
 
   const documentUpdates = await database
@@ -527,7 +529,8 @@ const tryUpdateDocument = async (
           documentId: input.documentId,
           workspaceId: input.workspaceId,
           userId: input.userId,
-          expectedRevision: input.expectedRevision,
+          // Whoever writes in the meantime comes first, and this starts over.
+          expectedRevision: revision,
           rootId: node.root_id,
         },
         update,
@@ -564,8 +567,8 @@ export async function persistDocumentUpdate(
   trx: Transaction<DatabaseSchema>,
   input: Pick<
     UpdateDocumentInput,
-    'documentId' | 'workspaceId' | 'userId' | 'expectedRevision'
-  > & { rootId: string },
+    'documentId' | 'workspaceId' | 'userId'
+  > & { rootId: string; expectedRevision: string | null },
   update: Uint8Array,
   content: DocumentContent
 ) {
@@ -616,11 +619,7 @@ export async function persistDocumentUpdate(
             created_by: input.userId,
             revision: createdDocumentUpdate.revision,
           })
-          .onConflict((cb) =>
-            input.expectedRevision === null
-              ? cb.column('id').doNothing()
-              : cb.column('id').doUpdateSet(fields)
-          )
+          .onConflict((cb) => cb.column('id').doNothing())
           .executeTakeFirst();
 
   if (!updatedDocument) {

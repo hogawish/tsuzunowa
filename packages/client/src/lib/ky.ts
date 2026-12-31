@@ -67,6 +67,12 @@ export const refusalOptions = (
 export const isFileUnavailable = (error: unknown): boolean =>
   error instanceof HTTPError && error.response.status === 503;
 
+/** Whether the space does not let this person download the file. */
+export const isDownloadRefused = async (error: unknown) =>
+  error instanceof HTTPError &&
+  error.response.status === 403 &&
+  (await parseApiError(error)).code === ApiErrorCode.FileDownloadNotAllowed;
+
 export const parseApiError = async (
   error: unknown
 ): Promise<ApiErrorOutput> => {

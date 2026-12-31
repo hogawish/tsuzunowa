@@ -30,6 +30,10 @@ export const setRecordField = (
     input.before === undefined
       ? input.value
       : mergeFieldValue(fields[input.fieldId], input.before, input.value);
+  // Somebody else emptied it first. Doing so again would take away what the
+  // cell held under an earlier type.
+  if (value === null && input.before && !fields[input.fieldId])
+    return attributes;
   if (value === null) clearCell(fields, input.fieldId, field);
   else fields[input.fieldId] = fieldValueSchema.parse(value);
   return { ...attributes, fields };
