@@ -7,7 +7,7 @@ type Why = RedoPlan['left'][number]['why'];
 const en = {
   page: 'Page',
   from: 'The text comes from this page, which stays as it is',
-  nothing: 'Tsuzunowa already has what the export has. Nothing to write.',
+  nothing: 'Nothing to write.',
   heading: 'What would be written',
   create: (kind: string, title: string) => `Add ${kind} "${title}"`,
   kinds: {
@@ -65,12 +65,12 @@ const en = {
   notMoved: 'Could not be moved:',
   saved: 'What was there before is in',
   rest: (n: number) => `${n} things are still to be written. Run it again.`,
-  complete: 'Read back: Tsuzunowa has what the export has.',
+  complete: 'Read back: nothing is left to write.',
 };
 const ja: typeof en = {
   page: 'ページ',
   from: '本文の元のページ(そのまま残ります)',
-  nothing: 'Tsuzunowaの内容は、書き出しと同じです。入れるものはありません。',
+  nothing: '入れるものはありません。',
   heading: '入れる内容',
   create: (kind, title) => `${kind}「${title}」を足す`,
   kinds: {
@@ -121,7 +121,7 @@ const ja: typeof en = {
   notMoved: '移せなかったもの:',
   saved: '入れる前の内容の控え:',
   rest: (n) => `まだ${n}件残っています。もう一度動かしてください。`,
-  complete: '読み直して、書き出しと同じになったことを確かめました。',
+  complete: '読み直して、入れるものが残っていないことを確かめました。',
 };
 const texts = { en, ja };
 

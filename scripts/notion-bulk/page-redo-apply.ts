@@ -116,23 +116,39 @@ async function write(
   };
   const note = (id: string) => (memory.written[id] ??= {});
 
+  const earlier = new Set(Object.values(memory.ids));
+  const created = (memory.created ??= {});
+  /** Already removed again by a person. The server does not add them twice. */
+  const removed = new Set<string>();
   for (const { id, keys } of plan.creates)
     for (const key of keys) memory.ids[key] = id;
   if (plan.creates.length) await keepMemory();
-  for (const create of plan.creates)
-    // One at a time: a node is refused until its parent is there.
-    await send(
-      [
-        creation(
-          {
-            id: create.id,
-            attrs: JSON.stringify(create.attributes),
-          } as PlannedNode,
-          create.parentId
-        ),
-      ],
-      create.title
-    );
+  try {
+    for (const create of plan.creates) {
+      if (removed.has(create.parentId)) {
+        removed.add(create.id);
+        continue;
+      }
+      // One at a time: a node is refused until its parent is there.
+      await send(
+        [
+          creation(
+            {
+              id: create.id,
+              attrs: JSON.stringify(create.attributes),
+            } as PlannedNode,
+            create.parentId
+          ),
+        ],
+        create.title
+      );
+      created[create.id] = true;
+      if (earlier.has(create.id) && !(await client.node(create.id)))
+        removed.add(create.id);
+    }
+  } finally {
+    if (plan.creates.length) await keepMemory();
+  }
 
   for (const move of plan.moves) {
     const candidate = {
@@ -155,7 +171,8 @@ async function write(
     await keepMemory();
   }
 
-  for (const { id, path, size } of plan.uploads)
+  for (const { id, path, size } of plan.uploads) {
+    if (removed.has(id)) continue;
     await client.upload(
       {
         id,
@@ -171,8 +188,10 @@ async function write(
       () => {},
       false
     );
+  }
 
   for (const body of plan.bodies) {
+    if (removed.has(body.id)) continue;
     if (body.created) {
       const { updates, blocked } = planDocument(body.id, body.blocks);
       assert(!blocked, 'The page is too large to save: ' + body.title);

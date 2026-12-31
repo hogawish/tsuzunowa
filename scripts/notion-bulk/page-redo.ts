@@ -53,6 +53,11 @@ export type RedoReader = {
 export type RedoMemory = {
   /** IDs given to what the import did not have. */
   ids: Record<string, string>;
+  /**
+   * Which of those Tsuzunowa has had. One that is not shown any more was
+   * removed by a person, while one that is not here was never finished.
+   */
+  created?: Record<string, true>;
   written: Record<
     string,
     {
@@ -245,6 +250,13 @@ export class PageRedo {
 
   private key(node: PlannedNode) {
     return this.source.sha256 + ':' + node.path;
+  }
+
+  /** Given an ID by an earlier run that may have stopped before adding it. */
+  private unfinished(id: string) {
+    return (
+      !this.memory.created?.[id] && Object.values(this.memory.ids).includes(id)
+    );
   }
 
   private notionKey(node: PlannedNode) {
@@ -447,14 +459,15 @@ export class PageRedo {
       if (attrs.type === 'file') continue;
       const known = this.at(child.id);
       if (known && !this.adding.has(known)) {
-        const resumed = Object.values(this.memory.ids).includes(known);
+        const resumed = this.unfinished(known);
+        const ours = Object.values(this.memory.ids).includes(known);
         const now = await this.read(known);
         if (now) {
           await this.place(plan, child, known, false);
           if (attrs.type === 'page')
             await this.walk(plan, pages, child, known, false);
           else if (attrs.type === 'database') {
-            if (resumed) await this.walk(plan, pages, child, known, false);
+            if (ours) await this.walk(plan, pages, child, known, false);
             else
               plan.left.push({
                 id: known,
@@ -462,7 +475,7 @@ export class PageRedo {
                 why: 'rows-not-checked',
                 names: [],
               });
-          } else if (attrs.type === 'record' && resumed)
+          } else if (attrs.type === 'record' && ours)
             await this.walk(plan, pages, child, known, false);
           continue;
         }
@@ -562,7 +575,13 @@ export class PageRedo {
         ? this.old.target!.parentId
         : undefined;
     const title = nameOf(now);
-    if (!want) {
+    const removed =
+      want &&
+      want !== at &&
+      planned &&
+      !this.adding.has(want) &&
+      !(await this.read(want));
+    if (!want || removed) {
       plan.left.push({
         id,
         title,
@@ -625,8 +644,8 @@ export class PageRedo {
         if (await this.reader.awaitsContents(known)) plan.uploads.push(upload);
         continue;
       }
-      if (old && !this.memory.ids[key]) {
-        plan.left.push({ id, title: name, why: 'gone', names: [] });
+      if (known && !this.unfinished(known)) {
+        plan.left.push({ id: known, title: name, why: 'gone', names: [] });
         continue;
       }
       const node = this.source.byId(file.id);
@@ -644,15 +663,59 @@ export class PageRedo {
     }
   }
 
+  /**
+   * The body of a source page without the pages, databases and attachments a
+   * person removed. One the text in Tsuzunowa still has a place for keeps it, so
+   * that it shows again when it is taken out of the trash.
+   */
+  private async withoutRemoved(
+    plan: RedoPlan,
+    source: PlannedNode,
+    now: RichTextContent | null
+  ) {
+    const body = this.source.body(source.id);
+    if (!body) return body;
+    const shown = ({ id, attrs }: Block) =>
+      String(attrs?.sourceDatabaseId ?? attrs?.id ?? id);
+    const kept = new Set(
+      Object.values(now?.blocks ?? {}).flatMap((block) =>
+        embedded.has(block.type) ? [shown(block)] : []
+      )
+    );
+    const blocks = { ...body.blocks };
+    for (const [key, block] of Object.entries(body.blocks)) {
+      if (!embedded.has(block.type)) continue;
+      const id = this.at(shown(block));
+      if (!id || this.adding.has(id) || (await this.read(id))) continue;
+      if (!plan.left.some((left) => left.why === 'gone' && left.id === id))
+        plan.left.push({
+          id,
+          title: this.source.fileName(shown(block)) ?? '',
+          why: 'gone',
+          names: [],
+        });
+      // An empty paragraph, as a column or list item may hold nothing else.
+      if (!kept.has(id))
+        blocks[key] = {
+          id: block.id,
+          type: 'paragraph',
+          parentId: block.parentId,
+          index: block.index,
+          content: [],
+        };
+    }
+    return { ...body, blocks };
+  }
+
   private async body(
     plan: RedoPlan,
     page: { source: PlannedNode; id: string; created: boolean }
   ) {
     const { id, created } = page;
-    const body = this.source.body(page.source.id);
     const now: LiveBody = created
       ? { revision: null, content: null, state: null, mode: 'crdt' }
       : await this.reader.body(id);
+    const body = await this.withoutRemoved(plan, page.source, now.content);
     if (now.mode !== 'crdt')
       throw new Error(
         'This account cannot edit the space of the page. Use the account of the import.'
