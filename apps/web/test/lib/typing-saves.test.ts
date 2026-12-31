@@ -5,6 +5,8 @@ import { saveWhileTyping } from '@colanode/ui/lib/typing-saves';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
+  // Lets go of the page that a test left with something to save.
+  window.dispatchEvent(new Event('pagehide'));
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -71,3 +73,18 @@ it('goes on after a change that was taken back', async () => {
   await vi.advanceTimersByTimeAsync(500);
   expect(save).toHaveBeenCalledTimes(2);
 });
+
+it.each(['beforeunload', 'pagehide'])(
+  'does not wait for the save before when the page goes away (%s)',
+  async (sign) => {
+    const { type, save } = setup();
+    type();
+    await vi.advanceTimersByTimeAsync(500);
+    type();
+    window.dispatchEvent(new Event(sign));
+    expect(save).toHaveBeenCalledTimes(2);
+    // The signs that follow have nothing left to save.
+    window.dispatchEvent(new Event('pagehide'));
+    expect(save).toHaveBeenCalledTimes(2);
+  }
+);

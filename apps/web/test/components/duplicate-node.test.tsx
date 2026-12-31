@@ -21,6 +21,9 @@ const state = vi.hoisted(() => ({
     error: vi.fn(),
   },
 }));
+vi.mock('@colanode/ui/hooks/use-kept-values', () => ({
+  useKeptValues: () => [],
+}));
 vi.mock('sonner', () => ({ toast: state.toast }));
 vi.mock('@tanstack/react-router', async (original) => ({
   ...(await original<object>()),

@@ -26,6 +26,7 @@ import { indexNodesByType } from './00024-index-nodes-by-type';
 import { createUndoneChangesTable } from './00025-create-undone-changes-table';
 import { dropTextIndexes } from './00026-drop-text-indexes';
 import { createRecordResultsTables } from './00027-create-record-results-tables';
+import { createKeptValuesTable } from './00028-create-kept-values-table';
 import { addDocumentCacheAccess } from './add-document-cache-access';
 
 export const workspaceDatabaseMigrations: Record<string, Migration> = {
@@ -56,4 +57,5 @@ export const workspaceDatabaseMigrations: Record<string, Migration> = {
   '00025-create-undone-changes-table': createUndoneChangesTable,
   '00026-drop-text-indexes': dropTextIndexes,
   '00027-create-record-results-tables': createRecordResultsTables,
+  '00028-create-kept-values-table': createKeptValuesTable,
 };

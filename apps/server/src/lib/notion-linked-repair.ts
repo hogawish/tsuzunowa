@@ -327,7 +327,7 @@ async function linkedRepair(
   if (approval !== expected)
     throw conflict('The preview is stale. Review the repair again.');
 
-  const ydoc = new YDoc();
+  const ydoc = new YDoc(null, pageId);
   const updates = await trx
     .selectFrom('document_updates')
     .select('data')

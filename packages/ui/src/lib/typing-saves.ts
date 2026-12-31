@@ -1,5 +1,7 @@
 import type { DebounceStrategy, Transaction } from '@tanstack/react-db';
 
+import { onLeaving } from '@colanode/ui/lib/leaving';
+
 // The same times as for the text of a page.
 const WAIT = 500;
 const MAX_WAIT = 1200;
@@ -7,24 +9,25 @@ const MAX_WAIT = 1200;
 /**
  * When to save what is being typed: at the first pause, and while somebody goes
  * on without one, in between, so that a crash takes no more than the last
- * second. One save starts after the one before it has ended, and leaving the
- * window does not wait.
+ * second. One save starts after the one before it has ended. Leaving the page
+ * waits for neither.
  */
 export const saveWhileTyping = (): DebounceStrategy => {
   let commit: (() => Transaction) | null = null;
   let since = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let isSaving = false;
+  let saving = 0;
+  let stopWatching = () => {};
 
   const stop = () => {
     clearTimeout(timer);
     commit = null;
-    document.removeEventListener('visibilitychange', onHide);
+    stopWatching();
   };
 
-  const save = () => {
-    // The end of the save that is running starts this one.
-    if (!commit || isSaving) return;
+  const save = (isLeaving = false) => {
+    // The end of the save that is running starts this one, if there is time.
+    if (!commit || (saving > 0 && !isLeaving)) return;
     const run = commit;
     stop();
     let saved: Transaction;
@@ -34,9 +37,9 @@ export const saveWhileTyping = (): DebounceStrategy => {
       // A change next to it failed and took this one back. That was reported.
       return;
     }
-    isSaving = true;
+    saving++;
     const end = () => {
-      isSaving = false;
+      saving--;
       if (commit) wait();
     };
     saved.isPersisted.promise.then(end, end);
@@ -45,11 +48,7 @@ export const saveWhileTyping = (): DebounceStrategy => {
   const wait = () => {
     clearTimeout(timer);
     const left = since + MAX_WAIT - Date.now();
-    timer = setTimeout(save, Math.max(0, Math.min(WAIT, left)));
-  };
-
-  const onHide = () => {
-    if (document.visibilityState === 'hidden') save();
+    timer = setTimeout(() => save(), Math.max(0, Math.min(WAIT, left)));
   };
 
   return {
@@ -58,7 +57,7 @@ export const saveWhileTyping = (): DebounceStrategy => {
     execute: (next) => {
       if (!commit) {
         since = Date.now();
-        document.addEventListener('visibilitychange', onHide);
+        stopWatching = onLeaving(() => save(true));
       }
       commit = next as unknown as () => Transaction;
       wait();

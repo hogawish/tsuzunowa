@@ -47,7 +47,7 @@ it('keeps edits queued on failure, reports affected documents, and clears pendin
   }));
   const account = {
     token: '',
-    server: { isAvailable: true },
+    server: { isAvailable: true, takesBodies: true },
     client: { post },
   };
   const workspace = {
@@ -56,6 +56,7 @@ it('keeps edits queued on failure, reports affected documents, and clears pendin
     workspaceId: 'workspace',
     syncOpenDocuments: true,
     account,
+    nodes: { settleNodeEdits: async () => true },
   } as unknown as WorkspaceService;
   const service = new MutationService(workspace);
   const status = new DocumentOutboxGetQueryHandler({

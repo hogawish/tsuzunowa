@@ -61,15 +61,8 @@ test('splits an oversized document into ordered deltas for the original page and
     blocks: Record<string, Block>;
   }>();
   assert.equal(result.type, 'rich_text');
-  const savedChild = result.blocks.child!;
-  assert(savedChild.content && savedChild.content.length > 1);
-  assert.equal(savedChild.content.map(({ text }) => text).join(''), largeText);
-  for (const leaf of savedChild.content)
-    assert.deepEqual(leaf.marks, child.content![0]!.marks);
-  assert.deepEqual(
-    { ...result.blocks, child: { ...savedChild, content: child.content } },
-    blocks
-  );
+  // The text was sent in parts, and is one run again.
+  assert.deepEqual(result.blocks, blocks);
 });
 
 test('lists a block as unsplittable when the marks alone exceed the request limit', () => {

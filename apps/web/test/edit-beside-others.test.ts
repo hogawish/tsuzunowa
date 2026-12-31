@@ -78,6 +78,7 @@ const schemaOf = (id: string) =>
  * The browser of one person: the real local database and the real worker code
  * for an edit. The server is one document per node.
  */
+let arriving: (() => Promise<unknown>) | undefined;
 const browser = async () => {
   const { DatabaseSync } = createRequire(import.meta.url)(
     'node:sqlite'
@@ -116,6 +117,7 @@ const browser = async () => {
     role: 'owner',
     collaborations: { getGroupRoles: () => ({}) },
     mutations: { scheduleSync: () => {} },
+    synchronizer: { catchUp: () => arriving?.() },
     nodeCounters: { checkCountersForCreatedNode: async () => {} },
   } as unknown as WorkspaceService & { nodes: NodeService };
   const service = new NodeService(workspace);
@@ -313,6 +315,34 @@ it('keeps what both typed into the same column', async () => {
     fields: { note: { value: 'theirsmine' } },
   });
   await here.close();
+});
+
+it('makes a write that may have been cut off once, and not over what came since', async () => {
+  const mine = await browser();
+  const before = start[recordId]!;
+  const again = (unlessChangedSince: string) =>
+    window.colanode.executeMutation({
+      type: 'node.update',
+      userId: 'member',
+      nodeId: recordId,
+      before,
+      attributes: { ...before, name: 'Mine' } as NodeAttributes,
+      unlessChangedSince,
+    });
+  const left = '2026-12-14T00:00:00.000Z';
+  await again(left);
+  await again(left);
+  expect(await mine.settled(recordId)).toMatchObject({ name: 'Mine' });
+
+  // Somebody saw it and put the old name back, which arrives just now.
+  arriving = mine.other(
+    recordId,
+    (row: { name: string }) => (row.name = 'Row')
+  ).deliver;
+  await again(left);
+  arriving = undefined;
+  expect(await mine.settled(recordId)).toMatchObject({ name: 'Row' });
+  await mine.close();
 });
 
 it('empties a cell when each took out the half the other left', async () => {

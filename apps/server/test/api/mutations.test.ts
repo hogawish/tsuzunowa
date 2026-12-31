@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 
 import {
+  BODY_FORM,
   IdType,
   MutationStatus,
   generateId,
@@ -146,6 +147,7 @@ describe('mutation idempotency', () => {
           updateId: generateId(IdType.Update),
           createdAt,
           data: encodeState(delta!),
+          form: BODY_FORM,
         },
       };
     };

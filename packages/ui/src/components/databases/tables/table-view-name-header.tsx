@@ -16,6 +16,7 @@ import { Separator } from '@colanode/ui/components/ui/separator';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useTextBox } from '@colanode/ui/hooks/use-text-box';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
 import { saveWhileTyping } from '@colanode/ui/lib/typing-saves';
 import { cn } from '@colanode/ui/lib/utils';
@@ -45,6 +46,18 @@ export const TableViewNameHeader = () => {
       await applyNodeTransaction(workspace.userId, transaction);
     },
     strategy: saveWhileTyping(),
+  });
+
+  const nameBox = useTextBox({
+    value: database.nameField?.name ?? 'Name',
+    onEdit: (edit) =>
+      workspace.collections.nodes.update(database.id, (draft) => {
+        if (draft.type !== 'database') {
+          return;
+        }
+
+        draft.nameField = { name: edit(draft.nameField?.name ?? 'Name') };
+      }),
   });
 
   const [dropMonitor, dropRef] = useDrop({
@@ -112,20 +125,8 @@ export const TableViewNameHeader = () => {
         <PopoverContent className="ml-1 flex w-72 flex-col gap-1 p-2 text-sm">
           <div className="p-1">
             <Input
-              value={database.nameField?.name ?? 'Name'}
+              {...nameBox}
               readOnly={!database.canEdit || database.isLocked}
-              onChange={(e) => {
-                const newName = e.target.value;
-                if (newName === database.nameField?.name) return;
-                const nodes = workspace.collections.nodes;
-                nodes.update(database.id, (draft) => {
-                  if (draft.type !== 'database') {
-                    return;
-                  }
-
-                  draft.nameField = { name: newName };
-                });
-              }}
             />
           </div>
           <Separator />

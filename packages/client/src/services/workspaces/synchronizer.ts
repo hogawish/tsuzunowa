@@ -8,6 +8,8 @@ import { SyncWaitError } from '@colanode/client/lib/sync-wait';
 import { AccountSocket } from '@colanode/client/services/accounts/account-socket';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
+  isOpenDocumentInput,
+  readsBlockText,
   SynchronizerOutputMessage,
   SynchronizerInputMessage,
   SynchronizerInput,
@@ -18,10 +20,11 @@ import {
   type NodeState,
 } from '@colanode/core';
 
-export type SynchronizerStatus = 'idle' | 'waiting' | 'processing' | 'blocked';
+export type SynchronizerStatus = 'idle' | 'waiting' | 'processing';
 
 const debug = createDebugger('desktop:synchronizer');
 const MAX_CONSECUTIVE_FAILURES = 5;
+const BLOCKED_RETRY_DELAY = ms('1 minute');
 const DEFAULT_APPLY_BATCH = 16;
 
 export class Synchronizer<TInput extends SynchronizerInput> {
@@ -117,7 +120,6 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       ) {
         this.clearRetryTimer();
         this.consecutiveFailures = 0;
-        if (this.status === 'blocked') this.status = 'idle';
         this.eventLoop.trigger();
       } else if (
         event.type === 'account.connection.closed' &&
@@ -133,9 +135,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   }
 
   private get documentId() {
-    return this.input.type === 'document.scoped.updates'
-      ? this.input.documentId
-      : undefined;
+    return isOpenDocumentInput(this.input) ? this.input.documentId : undefined;
   }
 
   public async init() {
@@ -162,7 +162,6 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       !this.loadingCursor &&
       this.cursorKey === this.requestedCursorKey() &&
       this.status !== 'processing' &&
-      this.status !== 'blocked' &&
       this.retryTimer === undefined &&
       message.type === 'synchronizer.output' &&
       message.id === this.id
@@ -284,21 +283,15 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   private scheduleRetry(): void {
     this.consecutiveFailures++;
     if (this.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-      this.status = 'blocked';
-      if (!this.blockedNotification) {
-        this.blockedNotification = true;
-        eventBus.publish({
-          type: 'sync.blocked',
-          streamId: this.id,
-          workspaceName: this.workspace.workspace.name,
-          ...(this.documentId && {
-            document: {
-              userId: this.workspace.userId,
-              documentId: this.documentId,
-            },
-          }),
-        });
-      }
+      this.blockedNotification = true;
+      // Each time, for a window that was opened since.
+      eventBus.publish({
+        type: 'sync.blocked',
+        streamId: this.id,
+        userId: this.workspace.userId,
+        documentId: this.documentId,
+      });
+      this.retryAfter(BLOCKED_RETRY_DELAY);
       return;
     }
 
@@ -348,11 +341,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
 
   private initConsumer() {
     if (this.destroyed || this.deferred) return;
-    if (
-      this.status === 'processing' ||
-      this.status === 'blocked' ||
-      this.retryTimer !== undefined
-    ) {
+    if (this.status === 'processing' || this.retryTimer !== undefined) {
       return;
     }
 
@@ -372,7 +361,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       id: this.id,
       type: 'synchronizer.input',
       userId: this.workspace.userId,
-      input: this.input,
+      input: this.requestedInput(),
       cursor: this.cursor.toString(),
       ...((this.input.type === 'node.updates' ||
         this.input.type === 'node.archives') &&
@@ -387,6 +376,18 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     if (sent) {
       this.status = 'waiting';
     }
+  }
+
+  /** A server from before this app knows bodies by their older names only. */
+  private requestedInput(): SynchronizerInput {
+    if (!readsBlockText(this.input)) return this.input;
+    const { server, takesBodies } = this.workspace.account.server;
+    if (!takesBodies && server.state?.lastCheckedSuccessfullyAt)
+      return {
+        ...this.input,
+        type: this.input.type.replace(/\.text$/, ''),
+      } as SynchronizerInput;
+    return this.input;
   }
 
   private requestedCursorKey(): string {

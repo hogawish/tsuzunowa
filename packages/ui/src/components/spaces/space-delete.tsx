@@ -16,7 +16,7 @@ export const SpaceDelete = ({ spaceId }: SpaceDeleteProps) => {
         <div className="flex-1 space-y-2">
           <h3 className="font-semibold">Delete space</h3>
           <p className="text-sm text-muted-foreground">
-            Once you delete a space, there is no going back. Please be certain.
+            This deletes the space and everything in it, for everyone.
           </p>
         </div>
         <div className="shrink-0">
@@ -34,7 +34,7 @@ export const SpaceDelete = ({ spaceId }: SpaceDeleteProps) => {
       <NodeDeleteDialog
         id={spaceId}
         title="Are you sure you want delete this space?"
-        description="This action cannot be undone. This space will no longer be accessible by you or others you've shared it with."
+        description="This space will no longer be accessible by you or others you've shared it with."
         open={showDeleteModal}
         onOpenChange={setShowDeleteModal}
       />

@@ -2,6 +2,7 @@ import { createElement, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 
 import { MutationErrorCode } from '@colanode/client/mutations';
+import { BODY_FORM } from '@colanode/core';
 import { encodeState, mergeUpdates } from '@colanode/crdt';
 import { copyText } from '@colanode/ui/lib/refused-changes';
 
@@ -224,6 +225,7 @@ const send = async (save: Save) => {
       userId: save.userId,
       documentId: save.documentId,
       update: encodeState(mergeUpdates(save.updates)),
+      form: BODY_FORM,
     });
     if (!result.success) reason = reasons[result.error.code] ?? 'failed';
   } catch {
@@ -248,10 +250,7 @@ const finish = (save: Save) => {
   save.failures = 0;
   if (save.updates.length > 0) void send(save);
   else forget(save);
-  if (wasTold) {
-    settle();
-    toast.success('Your changes are saved.');
-  }
+  if (wasTold) settle();
   changed();
 };
 
