@@ -63,8 +63,8 @@ when their email address is marked as verified.
 
 The issuer is `https://<your organization>.okta.com`, or
 `https://<your organization>.okta.com/oauth2/<id>` for a custom authorization
-server. Okta leaves the email address out of some ID tokens. The server then asks
-Okta for it.
+server. The server reads the ID token and the userinfo endpoint at every sign-in,
+so it does not matter which of the two holds the email address.
 
 ### Microsoft Entra ID
 

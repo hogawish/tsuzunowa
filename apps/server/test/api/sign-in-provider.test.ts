@@ -529,9 +529,23 @@ describe('signing in', () => {
     expect(await signIn(person(fresh()))).toEqual({ problem: 'failed' });
   });
 
-  it('asks for what a provider leaves out of the ID token', async () => {
-    // Okta tells the address and the name only when asked, if the client also
-    // receives an access token.
+  it('reads the ID token and the userinfo endpoint every time', async () => {
+    const who = person(fresh());
+    provider.behavior.details = { sub: 'somebody-else' };
+    expect(await signIn(who)).toEqual({ problem: 'failed' });
+    provider.behavior.details = { email: 'other@corp.example' };
+    expect(await signIn(who)).toEqual({ problem: 'failed' });
+    // Not every provider tells the address there.
+    provider.behavior.details = {
+      email: undefined,
+      email_verified: undefined,
+    };
+    expect((await signIn(who)).body.type).toBe('success');
+  });
+
+  it('accepts an address that is only at the userinfo endpoint', async () => {
+    // Okta can leave the address and the name out of the ID token when the
+    // client also receives an access token.
     provider.behavior = {
       onlyWhenAsked: ['email', 'email_verified', 'name'],
     };

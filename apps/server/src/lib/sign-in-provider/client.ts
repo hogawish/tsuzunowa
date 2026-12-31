@@ -213,20 +213,23 @@ export const readPerson = async (
   if (settings.twoStepMark && !hasTwoStepMark(settings.twoStepMark, claims))
     return { problem: 'two-step' };
 
-  // A provider may leave the address, or whether it was checked, out of the ID
-  // token and tell only when asked. The library compares the subject.
+  // What the provider says about a person is always read from both places. The
+  // library compares the subject.
   let details: Record<string, unknown> = claims;
-  if (
-    (claims.email === undefined || claims.email_verified === undefined) &&
-    configuration.serverMetadata().userinfo_endpoint
-  ) {
+  if (configuration.serverMetadata().userinfo_endpoint) {
     const asked = await oidc.fetchUserInfo(
       configuration,
       tokens.access_token,
       claims.sub
     );
     // What was checked is the address in the same answer, and no other.
-    if (claims.email !== undefined && asked.email !== claims.email)
+    const whole =
+      claims.email_verified !== undefined && asked.email === undefined;
+    if (
+      claims.email !== undefined &&
+      !whole &&
+      text(asked.email)?.toLowerCase() !== text(claims.email)?.toLowerCase()
+    )
       return { problem: 'failed' };
     details = { ...asked, ...claims };
   }
