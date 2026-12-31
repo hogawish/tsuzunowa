@@ -25,6 +25,18 @@ interface NodeDeleteDialogProps {
   onOpenChange: (open: boolean) => void;
 }
 
+const RestoreNote = ({ id }: { id: string }) => {
+  const { collections } = useWorkspace();
+  const days = useServer().attributes?.trashDays;
+  const rootId =
+    days && getIdType(id) !== IdType.Message
+      ? collections.nodes.get(id)?.rootId
+      : undefined;
+  return days && rootId && getIdType(rootId) === IdType.Space
+    ? restoreNote(days)
+    : 'This action cannot be undone.';
+};
+
 export const NodeDeleteDialog = ({
   id,
   title,
@@ -34,13 +46,6 @@ export const NodeDeleteDialog = ({
 }: NodeDeleteDialogProps) => {
   const workspace = useWorkspace();
   const router = useRouter();
-  const days = useServer().attributes?.trashDays;
-  const rootId = workspace.collections.nodes.get(id)?.rootId;
-  const isKept =
-    !!days &&
-    getIdType(id) !== IdType.Message &&
-    !!rootId &&
-    getIdType(rootId) === IdType.Space;
 
   const handleDelete = () => {
     workspace.collections.nodes.delete(id);
@@ -54,8 +59,7 @@ export const NodeDeleteDialog = ({
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>
-            {description}{' '}
-            {isKept ? restoreNote(days) : 'This action cannot be undone.'}
+            {description} <RestoreNote id={id} />
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
