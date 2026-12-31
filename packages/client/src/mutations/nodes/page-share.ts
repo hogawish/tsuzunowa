@@ -62,6 +62,7 @@ export type PageShareViewer = NamedItem &
   PageShareInvitation & {
     includeFolderDescendants?: boolean;
     includeEverything?: boolean;
+    partialSync?: boolean;
     /** Left out by a server whose shares cannot reach everything below. */
     seesSpace?: boolean;
   };
@@ -115,6 +116,7 @@ type PageShareAction =
       role?: PageShareRole;
       includeFolderDescendants?: boolean;
       includeEverything?: boolean;
+      confirmPartialSync?: PageShareRole;
       previewToken?: string;
     }
   | { action: 'preview-folder-descendants'; subject: PageShareSubject }

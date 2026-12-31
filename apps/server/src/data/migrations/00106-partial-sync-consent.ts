@@ -56,7 +56,7 @@ export const addPartialSyncConsent: Migration = {
       END; $$`.execute(db);
     await sql`CREATE TRIGGER clear_direct_partial_sync_consent
       BEFORE UPDATE OF include_everything ON page_shares FOR EACH ROW
-      WHEN (OLD.include_everything AND NOT NEW.include_everything)
+      WHEN (NOT NEW.include_everything AND OLD.partial_sync_root_id IS NOT NULL)
       EXECUTE FUNCTION clear_partial_sync_consent()`.execute(db);
     await sql`CREATE TRIGGER clear_group_partial_sync_consent
       AFTER UPDATE OF include_everything ON workspace_group_grants FOR EACH ROW

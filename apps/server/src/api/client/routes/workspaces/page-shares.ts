@@ -2,6 +2,7 @@ import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
 import {
+  AccountStatus,
   ApiErrorCode,
   type Block,
   canSeeEmailAddresses,
@@ -35,6 +36,8 @@ import {
 } from '@colanode/server/lib/file-downloads';
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
+import { config } from '@colanode/server/lib/config';
+import { readRepairUser } from '@colanode/server/lib/notion-repair-context';
 import { transferToNotion } from '@colanode/server/lib/notion-transfer';
 import { getPageTree, readPageAccess } from '@colanode/server/lib/page-access';
 import {
@@ -935,11 +938,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       reply.header('Cache-Control', 'private, no-store');
       const { pageId } = request.params;
       const { id: workspaceId, user } = request.workspace;
-      const role = extractNodeRole(
-        await getPageTree(workspaceId, pageId),
-        user.id,
-        user.groupRoles
-      );
+      const tree = await getPageTree(workspaceId, pageId);
+      const role = extractNodeRole(tree, user.id, user.groupRoles);
       if (!role || !hasNodeRole(role, 'admin')) {
         return reply.code(404).send({
           code: ApiErrorCode.NotFound,
@@ -957,16 +957,21 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           'page_shares.role',
           'page_shares.include_folder_descendants as includeFolderDescendants',
           'page_shares.include_everything as includeEverything',
+          'page_shares.partial_sync_root_id as partialSyncRootId',
         ])
         .where('page_shares.page_id', '=', pageId)
         .where('users.workspace_id', '=', workspaceId)
         .orderBy('users.name')
         .execute();
       const readers = await readSpaceReaders(workspaceId, pageId);
-      const listed = viewers.map((viewer) => ({
+      const listed = viewers.map(({ partialSyncRootId, ...viewer }) => ({
         ...viewer,
         /** Only for them can a share reach everything below the page. */
         seesSpace: readers.has(viewer.id),
+        ...(config.partialPageSync && {
+          partialSync:
+            partialSyncRootId !== null && partialSyncRootId === tree[0]?.id,
+        }),
       }));
       const invitations = await database
         .selectFrom('page_invitations')
@@ -1007,6 +1012,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
              * it can. Alone it changes a share, or tells why it cannot.
              */
             includeEverything: z.boolean().optional(),
+            confirmPartialSync: z.enum(['viewer', 'editor']).optional(),
             previewToken: z.string().min(1).max(256).optional(),
           })
           .refine(
@@ -1024,6 +1030,72 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       const { viewerId, enabled, role: pageRole } = request.body;
       const { includeEverything } = request.body;
       const { id: workspaceId, user } = request.workspace;
+      const confirmedRole = request.body.confirmPartialSync;
+      if (confirmedRole !== undefined) {
+        const applied =
+          config.partialPageSync &&
+          enabled &&
+          includeEverything === true &&
+          request.body.includeFolderDescendants === undefined &&
+          pageRole === undefined &&
+          (await database.transaction().execute(async (trx) => {
+            const actor = await readRepairUser(
+              trx,
+              workspaceId,
+              request.account,
+              true
+            );
+            if (!actor) return false;
+            const rows = await fetchNodeTree(pageId, trx, true);
+            const root = rows[0];
+            const page = rows.at(-1);
+            if (
+              root?.type !== 'space' ||
+              page?.id !== pageId ||
+              page.type !== 'page' ||
+              rows.some(
+                (row, index) =>
+                  row.workspace_id !== workspaceId ||
+                  row.root_id !== root.id ||
+                  row.parent_id !== (rows[index - 1]?.id ?? null)
+              )
+            )
+              return false;
+            if (
+              extractNodeRole(rows.map(mapNode), actor.id, actor.groupRoles) !==
+              'admin'
+            )
+              return false;
+            const recipient = await trx
+              .selectFrom('users')
+              .innerJoin('accounts', 'accounts.id', 'users.account_id')
+              .select('users.id')
+              .where('users.id', '=', viewerId)
+              .where('users.workspace_id', '=', workspaceId)
+              .where('users.role', '!=', 'none')
+              .where('users.status', '=', UserStatus.Active)
+              .where('accounts.status', '=', AccountStatus.Active)
+              .executeTakeFirst();
+            if (!recipient) return false;
+            const changed = await trx
+              .updateTable('page_shares')
+              .set({ partial_sync_root_id: root.id })
+              .where('page_id', '=', pageId)
+              .where('viewer_id', '=', viewerId)
+              .where('role', '=', confirmedRole)
+              .returning('page_id')
+              .executeTakeFirst();
+            return !!changed;
+          }));
+        if (!applied)
+          return reply.code(404).send({
+            code: ApiErrorCode.NotFound,
+            message:
+              'Page sharing is unavailable or the recipient’s role has changed.',
+          });
+        eventBus.publish({ type: 'workspace.updated', workspaceId });
+        return {};
+      }
       if (request.body.includeFolderDescendants !== undefined) {
         try {
           await setPageFolderScope(

@@ -370,7 +370,17 @@ describe('a page share that reaches everything below', () => {
       expect(await read({ rootId: f.besideTable })).toEqual({
         status: 'unavailable',
       });
-      await grant().set({ partial_sync_root_id: f.space }).execute();
+      const wrongRole = await f.share(f.given, f.outside.id, {
+        includeEverything: true,
+        confirmPartialSync: 'editor',
+      });
+      expect(wrongRole.statusCode).toBe(404);
+      expect(await read()).toEqual({ status: 'unavailable' });
+      const confirmed = await f.share(f.given, f.outside.id, {
+        includeEverything: true,
+        confirmPartialSync: 'viewer',
+      });
+      expect(confirmed.statusCode, confirmed.body).toBe(200);
 
       const first = await read();
       expect(first.status).toBe('ok');

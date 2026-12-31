@@ -271,7 +271,7 @@ const restoreRelated = async (
       SELECT share.* FROM deleted_nodes held,
         jsonb_array_elements(held.page_shares) kept,
         jsonb_populate_record(
-          null::page_shares, ${sharedBefore} || kept) share
+          null::page_shares, ${sharedBefore} || (kept - 'partial_sync_root_id')) share
       JOIN users ON users.id = share.viewer_id
       WHERE held.id = ${anyOf(ids)} AND users.role <> 'none'
         AND users.status = ${UserStatus.Active}

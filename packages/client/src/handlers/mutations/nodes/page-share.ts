@@ -192,6 +192,7 @@ export class PageShareMutationHandler
               role: input.role,
               includeFolderDescendants: input.includeFolderDescendants,
               includeEverything: input.includeEverything,
+              confirmPartialSync: input.confirmPartialSync,
               previewToken: input.previewToken,
             },
           });

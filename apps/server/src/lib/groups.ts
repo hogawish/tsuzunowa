@@ -127,7 +127,6 @@ export const readUserGrants = async (
     .innerJoin('workspaces as workspace', 'workspace.id', 'user.workspace_id')
     .select(['share.page_id', 'share.role'])
     .where('share.viewer_id', '=', userId)
-    .where('share.include_everything', '=', true)
     .where('user.workspace_id', '=', workspaceId)
     .where('user.status', '=', UserStatus.Active)
     .where('user.role', '!=', 'none')
@@ -147,6 +146,8 @@ export const readUserGrants = async (
     confirmedGroupPages = new Set(
       confirmations.map(({ group_id, page_id }) => `${group_id}/${page_id}`)
     );
+  } else {
+    shares = shares.where('share.include_everything', '=', true);
   }
   const reaching: ReachingGrant[] = [
     ...(await (lock ? shares.forShare(['share']) : shares).execute()),
