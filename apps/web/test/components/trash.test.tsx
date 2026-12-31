@@ -18,7 +18,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { LocalNode } from '@colanode/client/types';
 import { type DeletedNode, generateId, IdType } from '@colanode/core';
 import { SidebarTrash } from '@colanode/ui/components/layouts/sidebars/sidebar-trash';
-import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  NodeDeleteDialog,
+  useNodeDelete,
+} from '@colanode/ui/components/nodes/node-delete-dialog';
 import { DeletedNotice } from '@colanode/ui/components/trash/deleted-notice';
 import { TrashContainer } from '@colanode/ui/components/trash/trash-container';
 import { ServerContext } from '@colanode/ui/contexts/server';
@@ -36,9 +39,19 @@ vi.mock('@colanode/ui/components/layouts/containers/container', () => ({
 }));
 vi.mock('@tanstack/react-router', async (original) => ({
   ...(await original<object>()),
-  useRouter: () => ({}),
+  useRouter: () => router,
 }));
-const toasts = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const router = vi.hoisted(() => ({
+  state: { matches: [] as { routeId: string; params: object }[] },
+  latestLocation: { pathname: '/home' },
+  navigate: vi.fn(),
+}));
+const toasts = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  loading: vi.fn(),
+  dismiss: vi.fn(),
+}));
 vi.mock('sonner', () => ({ toast: toasts }));
 
 const me = generateId(IdType.User);
@@ -72,6 +85,7 @@ type Input = {
 };
 let items: DeletedNode[] = [];
 let pageSize = 50;
+let isBack = true;
 let failing = new Set<string>();
 const calls: Input[] = [];
 const answer = (input: Input) => {
@@ -90,6 +104,7 @@ const answer = (input: Input) => {
           : null,
     };
   }
+  if (input.action === 'undo') return isBack;
   const found = items.find((one) => one.id === input.nodeId) ?? null;
   if (input.action === 'read') return found;
   items = items.filter((one) => one !== found);
@@ -149,6 +164,9 @@ const show = (
 beforeEach(() => {
   items = [];
   pageSize = 50;
+  isBack = true;
+  router.state.matches = [];
+  router.navigate.mockClear();
   failing = new Set();
   calls.length = 0;
   toasts.success.mockClear();
@@ -346,4 +364,77 @@ it('says before a deletion whether it can be restored', async () => {
   unmount();
   show(dialog(file));
   expect(screen.getByText('Gone. This action cannot be undone.')).toBeTruthy();
+});
+
+const DeleteButton = ({ id, onAsk }: { id: string; onAsk: () => void }) => {
+  const deleteNode = useNodeDelete();
+  return <button onClick={() => deleteNode(id, onAsk)}>Delete</button>;
+};
+const press = async (node: object, days?: number) => {
+  const ask = vi.fn();
+  const { id } = node as { id: string };
+  const { nodes } = show(<DeleteButton id={id} onAsk={ask} />, { days });
+  if (!nodes.has(id)) nodes.insert(node as LocalNode);
+  fireEvent.click(screen.getByText('Delete'));
+  await act(async () => {});
+  return { ask, isGone: !nodes.has(id) };
+};
+const page = { id: generateId(IdType.Page), rootId: spaceId, type: 'page' };
+type Undo = [string, { action: { label: string; onClick: () => void } }];
+
+it('deletes a page without a question, and offers to undo it', async () => {
+  router.state.matches = [
+    { routeId: '/workspace/$userId/$nodeId', params: { nodeId: page.id } },
+  ];
+  const { ask, isGone } = await press({ ...page, name: 'Notes' });
+  expect(ask).not.toHaveBeenCalled();
+  expect(isGone).toBe(true);
+  const [message, { action }] = toasts.success.mock.calls[0] as Undo;
+  expect([message, action.label]).toEqual(['Deleted “Notes”', 'Undo']);
+
+  // It was open, and is opened again.
+  router.navigate.mockClear();
+  action.onClick();
+  await waitFor(() => expect(router.navigate).toHaveBeenCalledTimes(1));
+  expect(router.navigate.mock.calls[0]![0]).toMatchObject({
+    params: { nodeId: page.id },
+  });
+  expect(done('restore')).toEqual([]);
+});
+
+it('restores it on the server once that has deleted it', async () => {
+  isBack = false;
+  await press(page);
+  const [message, { action }] = toasts.success.mock.calls[0] as Undo;
+  expect(message).toBe('Deleted “Untitled”');
+  action.onClick();
+  await waitFor(() => expect(done('restore')).toEqual([page.id]));
+  expect(toasts.error).not.toHaveBeenCalled();
+  expect(router.navigate).not.toHaveBeenCalled();
+});
+
+it('says why it could not be undone', async () => {
+  failing.add(page.id);
+  await press(page);
+  (toasts.success.mock.calls[0] as Undo)[1].action.onClick();
+  await waitFor(() => expect(toasts.error).toHaveBeenCalledWith('Not now.'));
+});
+
+it('asks first for a Space, and for what is not kept', async () => {
+  const chatFile = {
+    id: generateId(IdType.File),
+    rootId: chatId,
+    type: 'file',
+  };
+  for (const [node, days] of [
+    [{ id: spaceId }, 30],
+    [chatFile, 30],
+    [page, 0],
+  ] as const) {
+    const { ask, isGone } = await press(node, days);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(isGone).toBe(false);
+    cleanup();
+  }
+  expect(toasts.success).not.toHaveBeenCalled();
 });

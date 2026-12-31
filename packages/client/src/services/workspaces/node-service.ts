@@ -6,9 +6,11 @@ import { isEqual } from 'lodash-es';
 import {
   CreateNodeReference,
   SelectCollaboration,
+  SelectLocalFile,
   SelectNode,
   SelectNodeReference,
   SelectNodeState,
+  SelectUpload,
   WorkspaceDatabaseSchema,
 } from '@colanode/client/databases/workspace';
 import {
@@ -35,7 +37,11 @@ import {
 } from '@colanode/client/lib/undone-changes';
 import { deleteNodeRelations, fetchNodeTree } from '@colanode/client/lib/utils';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
-import { DownloadStatus, LocalNode } from '@colanode/client/types';
+import {
+  DownloadStatus,
+  LocalNode,
+  UploadStatus,
+} from '@colanode/client/types';
 import {
   generateId,
   getIdType,
@@ -63,6 +69,8 @@ import {
 import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
 
 const UPDATE_RETRIES_LIMIT = 20;
+// The web app stops waiting for an answer after 30 seconds.
+const UNDO_WAIT = 10_000;
 const MAX_CREATE_BATCH = 16;
 // After this many, the server is out of reach and not a single node at fault.
 const MISSING_STATES_LIMIT = 3;
@@ -149,6 +157,9 @@ export class UnsavedNodesError extends Error {
   }
 }
 
+/** The server answered while the deletion was being taken back. */
+class DeletionSentError extends Error {}
+
 /** An update that changes a node, but does not say what the node is. */
 class IncompleteNodeError extends Error {}
 
@@ -165,6 +176,11 @@ export class NodeService {
   // The last revision of what has left a root while this was running. An
   // update read before that can still be on its way, and would bring it back.
   private readonly leftRoots = new Map<string, bigint>();
+  // Of files that were deleted here before all of them was sent.
+  private readonly stoppedUploads = new Map<
+    string,
+    { upload: SelectUpload; localFile: SelectLocalFile }
+  >();
 
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
@@ -951,6 +967,16 @@ export class NodeService {
         .executeTakeFirst();
 
       if (deletedUpload) {
+        const localFile = await this.workspace.database
+          .selectFrom('local_files')
+          .selectAll()
+          .where('id', '=', deletedNode.id)
+          .executeTakeFirst();
+        if (localFile && deletedUpload.status !== UploadStatus.Completed)
+          this.stoppedUploads.set(deletedNode.id, {
+            upload: deletedUpload,
+            localFile,
+          });
         eventBus.publish({
           type: 'upload.deleted',
           workspace: {
@@ -1730,6 +1756,8 @@ export class NodeService {
     createdNodeReferences,
   }: CreatedServerNode): void {
     debug(`Created node ${createdNode.id} with type ${createdNode.type}`);
+    // Restored on the server, which does not have all of the file.
+    void this.resumeUpload(createdNode.id);
 
     eventBus.publish({
       type: 'node.created',
@@ -2596,10 +2624,92 @@ export class NodeService {
   }
 
   public async revertNodeDelete(mutation: DeleteNodeMutationData) {
+    return this.bringBack(mutation.nodeId, (trx, node) =>
+      keepUndoneChange(trx, { type: 'node.delete', node })
+    );
+  }
+
+  /**
+   * Takes back a deletion made here. True once the node is here again, and
+   * false if the server has deleted it, and has to restore it.
+   */
+  public async undoDelete(nodeId: string): Promise<boolean> {
+    const until = Date.now() + UNDO_WAIT;
+    for (;;) {
+      const deletion = await this.workspace.database
+        .selectFrom('mutations')
+        .select(['id', 'created_at'])
+        .where('type', '=', 'node.delete')
+        .where(sql<string>`json_extract(data, '$.nodeId')`, '=', nodeId)
+        .executeTakeFirst();
+      if (!deletion) {
+        // The server may have refused it, which brings the node back too.
+        const node = await this.workspace.database
+          .selectFrom('nodes')
+          .select('id')
+          .where('id', '=', nodeId)
+          .executeTakeFirst();
+        return !!node;
+      }
+
+      const { id, created_at: createdAt } = deletion;
+      if (this.workspace.mutations.withdraw({ id, createdAt })) {
+        try {
+          const isBack = await this.bringBack(nodeId, async (trx) => {
+            const removed = await trx
+              .deleteFrom('mutations')
+              .where('id', '=', id)
+              .returning('id')
+              .executeTakeFirst();
+            if (!removed) throw new DeletionSentError();
+          });
+          if (!isBack) {
+            // Someone else deleted it too, or it is here already.
+            await this.workspace.database
+              .deleteFrom('mutations')
+              .where('id', '=', id)
+              .execute();
+            continue;
+          }
+        } catch (error) {
+          if (error instanceof DeletionSentError) continue;
+          this.workspace.mutations.putBack(id);
+          throw error;
+        }
+        // Edits from before the deletion were waiting behind it, and what
+        // others changed since then was not taken in.
+        void this.workspace.mutations.scheduleSync();
+        void this.catchUpNodes([nodeId]);
+        return true;
+      }
+
+      // It is on its way, and only the answer tells what became of it.
+      if (Date.now() > until)
+        throw new Error(
+          'Could not undo this now. You can restore it from Trash once you are connected.'
+        );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
+  private async resumeUpload(fileId: string): Promise<void> {
+    const stopped = this.stoppedUploads.get(fileId);
+    if (!stopped) return;
+    this.stoppedUploads.delete(fileId);
+    await this.workspace.files.resumeUpload(stopped);
+  }
+
+  private async bringBack(
+    nodeId: string,
+    finish: (
+      trx: Transaction<WorkspaceDatabaseSchema>,
+      node: LocalNode
+    ) => Promise<void>
+  ) {
     const tombstone = await this.workspace.database
       .selectFrom('tombstones')
       .selectAll()
-      .where('id', '=', mutation.nodeId)
+      .where('id', '=', nodeId)
       .executeTakeFirst();
 
     if (!tombstone) {
@@ -2607,12 +2717,12 @@ export class NodeService {
     }
 
     const deletedNode = JSON.parse(tombstone.data) as SelectNode;
-    const lookup = await this.readNodeState(mutation.nodeId);
+    const lookup = await this.readNodeState(nodeId);
 
     const nodeUpdates = await this.workspace.database
       .selectFrom('node_updates')
       .selectAll()
-      .where('node_id', '=', mutation.nodeId)
+      .where('node_id', '=', nodeId)
       .orderBy('id', 'asc')
       .execute();
 
@@ -2650,15 +2760,9 @@ export class NodeService {
           return undefined;
         }
 
-        await trx
-          .deleteFrom('tombstones')
-          .where('id', '=', mutation.nodeId)
-          .execute();
+        await trx.deleteFrom('tombstones').where('id', '=', nodeId).execute();
 
-        await keepUndoneChange(trx, {
-          type: 'node.delete',
-          node: mapNode(createdNode),
-        });
+        await finish(trx, mapNode(createdNode));
 
         return createdNode;
       });
@@ -2673,6 +2777,7 @@ export class NodeService {
         },
         node: mapNode(createdNode),
       });
+      await this.resumeUpload(nodeId);
 
       return true;
     }

@@ -20,6 +20,8 @@ const BATCH_SIZE = 50;
 const BATCH_BYTES = 8 * 1024 * 1024;
 // A change that the server refused this often is not sent again.
 const REFUSALS_LIMIT = 10;
+// Longer than the notice after a deletion offers to undo it.
+const UNDO_WITHIN = 30_000;
 
 type MutationBatchResult = 'more' | 'complete' | 'retry';
 
@@ -30,6 +32,8 @@ export class MutationService {
   private readonly startedAt = new Date().toISOString();
   // What was sent and is still queued, and whether the server may have it.
   private readonly sentMutations = new Map<string, boolean>();
+  // What was taken back before it was sent. A sync may have read it already.
+  private readonly withdrawn = new Set<string>();
 
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
@@ -49,6 +53,22 @@ export class MutationService {
         delay: 500,
       }
     );
+  }
+
+  /**
+   * Keeps a queued change from being sent, for the caller to remove it from
+   * the queue. False if the server may have it.
+   */
+  public withdraw(mutation: Pick<Mutation, 'id' | 'createdAt'>): boolean {
+    if (this.mayBeOnServer(mutation)) return false;
+    this.withdrawn.add(mutation.id);
+    return true;
+  }
+
+  /** For one that could not be removed after all, and is to be sent. */
+  public putBack(mutationId: string): void {
+    this.withdrawn.delete(mutationId);
+    void this.scheduleSync();
   }
 
   public async schedulePending(): Promise<void> {
@@ -108,8 +128,14 @@ export class MutationService {
     }
 
     const allMutations: Mutation[] = pendingMutations.map(mapMutation);
-    const { validMutations, deletedMutationIds, superseded } =
+    const { validMutations, deletedMutationIds, superseded, isWaiting } =
       this.consolidateMutations(allMutations);
+    if (
+      isWaiting &&
+      validMutations.length === 0 &&
+      deletedMutationIds.size === 0
+    )
+      return 'retry';
 
     if (deletedMutationIds.size > 0) {
       await this.deleteMutations(
@@ -135,7 +161,10 @@ export class MutationService {
           if (count > 0 && bytes > BATCH_BYTES) break;
           count++;
         }
-        const batch = validMutations.splice(0, count);
+        const batch = validMutations
+          .splice(0, count)
+          .filter(({ id }) => !this.withdrawn.has(id));
+        if (batch.length === 0) continue;
 
         debug(
           `Sending batch ${currentBatch++} of ${batch.length} mutations for user ${this.workspace.userId}`
@@ -297,8 +326,6 @@ export class MutationService {
       `Deleting ${mutationIds.length} local mutations for user ${this.workspace.userId}. Reason: ${reason}`
     );
 
-    for (const id of mutationIds) this.sentMutations.delete(id);
-
     const deleted = await this.workspace.database
       .deleteFrom('mutations')
       .where('id', 'in', mutationIds)
@@ -308,6 +335,8 @@ export class MutationService {
           then json_extract(data, '$.documentId') end`.as('documentId')
       )
       .execute();
+    // Not before, or what is still queued would look as if it was never sent.
+    for (const id of mutationIds) this.sentMutations.delete(id);
 
     const documentIds = new Set<string>();
     const syncedMutationIds: string[] = [];
@@ -344,6 +373,7 @@ export class MutationService {
     const supersededMutationIds: Set<string> = new Set();
     // For each deletion of a node, everything queued for that node before it.
     const superseded: Map<string, string[]> = new Map();
+    let isWaiting = false;
 
     for (let i = mutations.length - 1; i >= 0; i--) {
       const mutation = mutations[i];
@@ -370,7 +400,16 @@ export class MutationService {
           );
         const create = earlier.find(({ type }) => type === 'node.create');
 
-        if (create && !this.mayBeOnServer(create)) {
+        if (
+          create &&
+          !this.mayBeOnServer(create) &&
+          this.canStillBeUndone(mutation)
+        ) {
+          // Only this device has it. Dropped now, it could not come back.
+          for (const { id } of earlier) supersededMutationIds.add(id);
+          isWaiting = true;
+          continue;
+        } else if (create && !this.mayBeOnServer(create)) {
           deletedMutationIds.add(mutation.id);
           for (const { id } of earlier) deletedMutationIds.add(id);
         } else {
@@ -443,7 +482,15 @@ export class MutationService {
       validMutations: validMutations.reverse(),
       deletedMutationIds,
       superseded,
+      isWaiting,
     };
+  }
+
+  private canStillBeUndone({ createdAt }: Mutation): boolean {
+    return (
+      this.workspace.account.server.keepsDeleted &&
+      Date.now() - Date.parse(createdAt) < UNDO_WITHIN
+    );
   }
 
   /**
@@ -451,7 +498,7 @@ export class MutationService {
    * request can reach it and its answer get lost, and one from before the last
    * start may have been under way when that ended.
    */
-  private mayBeOnServer(mutation: Mutation): boolean {
+  private mayBeOnServer(mutation: Pick<Mutation, 'id' | 'createdAt'>): boolean {
     return (
       this.sentMutations.get(mutation.id) ?? mutation.createdAt < this.startedAt
     );

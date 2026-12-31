@@ -116,7 +116,12 @@ const setup = async () => {
       },
     })
   );
-  const serverInfo = { isAvailable: true, takesBodies: true };
+  const serverInfo = {
+    isAvailable: true,
+    takesBodies: true,
+    keepsDeleted: false,
+  };
+  const resumeUpload = vi.fn();
   const workspace = {
     database,
     workspaceId: 'workspace',
@@ -135,6 +140,7 @@ const setup = async () => {
       app: { jobs: { addJob: vi.fn() } },
     },
     collaborations: { getGroupRoles: () => ({}) },
+    files: { resumeUpload },
     nodeCounters: { checkCountersForCreatedNode: async () => {} },
   } as unknown as WorkspaceService;
   const nodes = new NodeService(workspace);
@@ -190,6 +196,7 @@ const setup = async () => {
     database,
     server,
     serverInfo,
+    resumeUpload,
     nodes,
     reactions,
     post,
@@ -201,6 +208,12 @@ const setup = async () => {
     },
     sync: () => workspace.mutations.sync(),
     runJob: () => job.handleJob({ type: 'mutations.sync', userId: 'member' }),
+    find: (id: string) =>
+      database
+        .selectFrom('nodes')
+        .select('attributes')
+        .where('id', '=', id)
+        .executeTakeFirst(),
     page: () => existing(IdType.Page, pageAttributes),
     message: async () => {
       const channel = await existing(IdType.Channel, {
@@ -522,5 +535,189 @@ describe('a reaction taken back before it was sent', () => {
     await device.reactions.createNodeReaction(id, 'like');
     expect(await device.sync()).toBe(true);
     expect(device.server.reactions.size).toBe(1);
+  });
+});
+
+describe('a deletion that is undone', () => {
+  beforeEach(() => {
+    device.serverInfo.keepsDeleted = true;
+  });
+  const name = async (id: string) => {
+    const node = await device.find(id);
+    return node && (JSON.parse(node.attributes) as { name: string }).name;
+  };
+
+  it('is never sent, and the edits from before it are', async () => {
+    const id = await device.page();
+    await device.rename(id, 'After');
+    await device.nodes.deleteNode(id);
+    expect(await device.find(id)).toBeUndefined();
+
+    expect(await device.nodes.undoDelete(id)).toBe(true);
+    expect(await name(id)).toBe('After');
+    expect(await device.sync()).toBe(true);
+    expect(device.types()).toEqual(['node.update']);
+    expect(await device.queued()).toEqual([]);
+  });
+
+  it('works without a connection', async () => {
+    const id = await device.page();
+    device.serverInfo.isAvailable = false;
+    await device.nodes.deleteNode(id);
+    await device.sync();
+    expect(await device.nodes.undoDelete(id)).toBe(true);
+
+    device.serverInfo.isAvailable = true;
+    expect(await device.sync()).toBe(true);
+    expect(device.server.nodes).toContain(id);
+    expect(device.types()).toEqual([]);
+  });
+
+  it('is left to the server once it has been sent', async () => {
+    const id = await device.page();
+    await device.nodes.deleteNode(id);
+    await device.sync();
+    expect(await device.nodes.undoDelete(id)).toBe(false);
+    expect(await device.find(id)).toBeUndefined();
+  });
+
+  it('is still sent when it could not be undone', async () => {
+    const id = await device.page();
+    await device.nodes.deleteNode(id);
+    const reading = vi
+      .spyOn(device.nodes, 'readNodeState')
+      .mockRejectedValueOnce(new Error('busy'));
+    await expect(device.nodes.undoDelete(id)).rejects.toThrow('busy');
+    reading.mockRestore();
+    expect(await device.sync()).toBe(true);
+    expect(device.server.nodes).not.toContain(id);
+    expect(await device.queued()).toEqual([]);
+  });
+
+  it('is left to the server if someone else deleted it too', async () => {
+    const id = await device.page();
+    await device.nodes.deleteNode(id);
+    await device.database
+      .deleteFrom('tombstones')
+      .where('id', '=', id)
+      .execute();
+    expect(await device.nodes.undoDelete(id)).toBe(false);
+    expect(await device.queued()).toEqual([]);
+  });
+
+  it('waits for the answer to one that is on its way', async () => {
+    const id = await device.page();
+    await device.nodes.deleteNode(id);
+    let answer = () => {};
+    const isSent = new Promise<void>((sent) => {
+      device.connect(async (mutations) => {
+        sent();
+        await new Promise<void>((resolve) => (answer = resolve));
+        return device.server.sync(mutations);
+      });
+    });
+    const syncing = device.sync();
+    await isSent;
+    const undone = device.nodes.undoDelete(id);
+    answer();
+    await syncing;
+    expect(await undone).toBe(false);
+    expect(device.server.nodes).not.toContain(id);
+  });
+
+  it('is not sent by a sync that had read it already', async () => {
+    const id = await device.page();
+    const other = await device.page();
+    // The first batch is under way while what comes after it is undone.
+    for (let i = 0; i < 50; i++) await device.rename(other, `Name ${i}`);
+    await device.nodes.deleteNode(id);
+    let undone: Promise<boolean> | undefined;
+    device.connect(async (mutations) => {
+      undone ??= device.nodes.undoDelete(id);
+      await undone;
+      return device.server.sync(mutations);
+    });
+    expect(await device.sync()).toBe(true);
+    expect(await undone).toBe(true);
+    expect(device.types()).not.toContain('node.delete');
+    expect(device.server.nodes).toContain(id);
+    expect(await device.find(id)).toBeDefined();
+  });
+
+  it('brings back what the server never had, and sends it', async () => {
+    const id = await device.newPage();
+    await device.write(id, 'Written');
+    await device.nodes.deleteNode(id);
+    // It waits for as long as it can be undone.
+    expect(await device.sync()).toBe(false);
+    expect(device.post).not.toHaveBeenCalled();
+
+    expect(await device.nodes.undoDelete(id)).toBe(true);
+    expect(await device.sync()).toBe(true);
+    expect(device.types()).toEqual(['node.create', 'document.update']);
+    expect(device.server.nodes).toContain(id);
+  });
+
+  it('is forgotten after a while if the server never had it', async () => {
+    const id = await device.newPage();
+    const other = await device.newPage();
+    await device.nodes.deleteNode(id);
+    expect(await device.sync()).toBe(false);
+    expect([...device.server.nodes]).toContain(other);
+
+    const later = Date.now() + 31_000;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      expect(await device.sync()).toBe(true);
+    } finally {
+      now.mockRestore();
+    }
+    expect(await device.queued()).toEqual([]);
+    expect(device.server.nodes).not.toContain(id);
+  });
+
+  it('goes on with the upload of a file', async () => {
+    const id = await device.existing(IdType.File, {
+      type: 'file',
+      name: 'photo.png',
+      parentId: device.spaceId,
+      subtype: 'image',
+      originalName: 'photo.png',
+      mimeType: 'image/png',
+      extension: '.png',
+      size: 1,
+      version: 'v',
+      status: 0,
+    } as unknown as NodeAttributes);
+    const now = new Date().toISOString();
+    await device.database
+      .insertInto('local_files')
+      .values({
+        id,
+        version: 'v',
+        path: 'photo.png',
+        created_at: now,
+        opened_at: now,
+        download_status: 2,
+        download_progress: 100,
+        download_retries: 0,
+      } as never)
+      .execute();
+    await device.database
+      .insertInto('uploads')
+      .values({
+        file_id: id,
+        status: 1,
+        retries: 0,
+        created_at: now,
+        progress: 40,
+      })
+      .execute();
+    await device.nodes.deleteNode(id);
+    expect(await device.nodes.undoDelete(id)).toBe(true);
+    expect(device.resumeUpload).toHaveBeenCalledWith({
+      upload: expect.objectContaining({ file_id: id }),
+      localFile: expect.objectContaining({ id, path: 'photo.png' }),
+    });
   });
 });
