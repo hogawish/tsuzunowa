@@ -209,6 +209,7 @@ const require = async (required: SignInProviderSettings['required']) => {
 const reset = async () => {
   await database.deleteFrom('account_identities').execute();
   await database.deleteFrom('account_link_requests').execute();
+  await database.deleteFrom('server_operators').execute();
   await database
     .updateTable('sign_in_provider')
     .set({

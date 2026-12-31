@@ -31,6 +31,9 @@ vi.mock('@colanode/server/lib/config', () => ({
   },
 }));
 vi.mock('@colanode/server/lib/agent-keys', () => ({}));
+vi.mock('@colanode/server/lib/sign-in-provider/settings', () => ({
+  readActiveProvider: async () => null,
+}));
 
 const app = Fastify();
 afterAll(async () => {
