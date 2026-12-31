@@ -267,9 +267,10 @@ describe('a server without a sign-in provider', () => {
   it('shows and changes nothing', async () => {
     const response = await app.inject({ method: 'GET', url: '/config' });
     expect(response.json().account).not.toHaveProperty('provider');
-    const { location } = await start({ challenge: createPair().challenge });
+    const { challenge } = createPair();
+    const { location } = await start({ challenge });
     expect(location).toBe(
-      'https://app.example.test/auth/provider#problem=unavailable'
+      `https://app.example.test/auth/provider#problem=unavailable&for=${challenge}`
     );
     expect(await createOperatorLink(operator.email)).toBe('not-connected');
     const account = await createAccount();
@@ -315,6 +316,7 @@ describe('connecting', () => {
     const response = await app.inject({ method: 'GET', url: '/config' });
     expect(response.json().account.provider).toEqual({
       name: 'Corp ID',
+      startUrl: 'https://app.example.test/client/v1/auth/provider/start',
       webOrigin: 'https://app.example.test',
       otherWays: true,
     });

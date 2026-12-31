@@ -9,7 +9,10 @@ import {
 import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
 import { isAwaitingSetup } from '@colanode/server/lib/server-setup-state';
-import { webOrigin } from '@colanode/server/lib/sign-in-provider/address';
+import {
+  startUrl,
+  webOrigin,
+} from '@colanode/server/lib/sign-in-provider/address';
 import { readActiveProvider } from '@colanode/server/lib/sign-in-provider/settings';
 
 export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
@@ -78,6 +81,7 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
           provider: provider
             ? {
                 name: provider.settings.name,
+                startUrl: startUrl(),
                 webOrigin: webOrigin(),
                 otherWays: provider.settings.required !== 'everyone',
               }

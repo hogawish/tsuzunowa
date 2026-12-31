@@ -75,7 +75,7 @@ export const providerRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
       redirect(
         reply,
         (await startSignIn(request.query)) ?? {
-          location: backTo(request.query.port, { problem: 'unavailable' }),
+          location: backTo(request.query, { problem: 'unavailable' }),
         }
       )
   );

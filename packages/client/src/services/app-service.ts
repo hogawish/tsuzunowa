@@ -375,6 +375,7 @@ export class AppService {
       ).data,
       pathPrefix: config.pathPrefix,
       insecure: url.protocol === 'http:',
+      signInProvider: config.account?.provider,
       account: config.account?.google.enabled
         ? {
             google: {

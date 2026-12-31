@@ -78,6 +78,8 @@ export const signInProviderPolicyKeys = [
 /** What every visitor may know before signing in. */
 export const serverSignInProviderSchema = z.object({
   name: z.string(),
+  /** Where a browser starts to sign in. */
+  startUrl: z.string(),
   /** Where the web app has to be open for the sign-in to come back to it. */
   webOrigin: z.string(),
   /** False when everybody has to use the provider. */
@@ -127,6 +129,8 @@ export const providerLinkNeededSchema = z.object({
   link: providerSecretSchema,
   email: z.string(),
 });
+
+export type ProviderLinkNeeded = z.infer<typeof providerLinkNeededSchema>;
 
 export const providerSignInOutputSchema = z.discriminatedUnion('type', [
   loginSuccessOutputSchema,
@@ -241,6 +245,8 @@ export type SignInProviderOverview = {
   secretSetAt: string | null;
   /** The address to register at the provider. */
   callbackUrl: string;
+  /** Where a browser starts to sign in. */
+  startUrl: string;
   webOrigin: string;
   /** Why this server cannot be connected yet. */
   obstacle: 'not-https' | 'no-key' | null;

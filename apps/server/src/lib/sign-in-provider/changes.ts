@@ -12,6 +12,7 @@ import type { DatabaseSchema } from '@colanode/server/data/schema';
 import {
   callbackUrl,
   isSafeAddress,
+  startUrl,
   webOrigin,
 } from '@colanode/server/lib/sign-in-provider/address';
 import {
@@ -317,6 +318,7 @@ export const readOverview = async (
     active: row.active,
     secretSetAt: row.secret_set_at?.toISOString() ?? null,
     callbackUrl: callbackUrl(),
+    startUrl: startUrl(),
     webOrigin: webOrigin(),
     obstacle: findObstacle(),
     linkedPeople: Number(linked.people),

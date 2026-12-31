@@ -15,6 +15,10 @@ const serverAddress = () => {
   return webOrigin() + (config.pathPrefix ? `/${config.pathPrefix}` : '');
 };
 
+/** Where a browser starts to sign in. */
+export const startUrl = () =>
+  serverAddress() + '/client/v1/auth/provider/start';
+
 /** The one address that a provider may send people back to. */
 export const callbackUrl = () => serverAddress() + CALLBACK_PATH;
 

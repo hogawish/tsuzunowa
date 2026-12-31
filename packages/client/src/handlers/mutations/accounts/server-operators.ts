@@ -37,11 +37,12 @@ export class ServerOperatorChangeMutationHandler implements MutationHandler<Serv
 
   handleMutation(input: ServerOperatorChangeMutationInput) {
     const { accountId, action, targetAccountId } = input;
-    const { currentPassword, googleCode } = input;
+    const { currentPassword, googleCode, providerConfirmation } = input;
     return post(this.app, accountId, action, {
       accountId: targetAccountId,
       currentPassword,
       googleCode,
+      providerConfirmation,
     });
   }
 }

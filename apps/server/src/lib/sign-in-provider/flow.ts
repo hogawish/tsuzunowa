@@ -170,10 +170,15 @@ const readCookie = (header: string | undefined, name: string) => {
  * waiting on this computer. No request can name another place.
  */
 export const backTo = (
-  port: number | undefined,
+  app: { port?: number; challenge: string } | null,
   values: { ticket: string } | { problem: ProviderProblem }
 ) => {
-  const query = new URLSearchParams(values).toString();
+  const port = app?.port;
+  const query = new URLSearchParams({
+    ...values,
+    // Not a secret. Of several open tabs, the one that started this takes it.
+    ...(app && port === undefined && { for: app.challenge }),
+  }).toString();
   return port === undefined
     ? // Browsers keep the part after "#" to themselves.
       `${webOrigin()}/auth/provider#${query}`
@@ -223,7 +228,7 @@ export const startSignIn = async (input: {
     };
   } catch (error) {
     logProviderFailure('start', error);
-    return { location: backTo(port, { problem: 'unavailable' }) };
+    return { location: backTo(input, { problem: 'unavailable' }) };
   }
 };
 
@@ -237,11 +242,11 @@ export const finishSignIn = async (input: {
   const request = state
     ? await takeOnce<StoredRequest>(requestKey(state))
     : null;
-  if (!request) return { location: backTo(undefined, { problem: 'expired' }) };
+  if (!request) return { location: backTo(null, { problem: 'expired' }) };
   const name = cookieName(state);
   const cookie = writeCookie(name, '', 0);
   const end = (values: { ticket: string } | { problem: ProviderProblem }) => ({
-    location: backTo(request.port, values),
+    location: backTo(request, values),
     cookie,
   });
 

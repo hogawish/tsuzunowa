@@ -146,6 +146,7 @@ export class ServerService {
         integrations: serverIntegrationsConfigSchema.safeParse(
           config.integrations
         ).data,
+        signInProvider: config.account?.provider,
         account: config.account?.google.enabled
           ? {
               google: {
