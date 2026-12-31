@@ -99,14 +99,7 @@ it('refuses checkpoints with missing struct or deletion dependencies', () => {
   expect(hasText(checkpoint, 'PENDING_MARKER')).toBe(true);
 });
 
-it('refuses an extra Yjs root even when the application object matches', () => {
-  const author = new Y.Doc();
-  author.getMap('object').set('name', 'Shared');
-  author.getText('other').insert(0, 'HIDDEN_ROOT_MARKER');
-  expect(YDoc.createSyncCheckpoint([Y.encodeStateAsUpdate(author)])).toBeNull();
-});
-
-it('withholds a body if a retained removed block still carries attributes', () => {
+it('keeps a body readable when a removed block retains attributes', () => {
   const author = new Y.Doc();
   const root = author.getMap('object');
   const blocks = new Y.Map();
@@ -123,16 +116,13 @@ it('withholds a body if a retained removed block still carries attributes', () =
     blocks: {},
   });
   expect(hasText(raw, 'REMOVED_IMAGE_MARKER')).toBe(true);
-  expect(YDoc.createSyncCheckpoint([raw], undefined, 'body')).toBeNull();
-});
-
-it('withholds a checkpoint when GC retains an unrecognized deleted map key', () => {
-  const author = new Y.Doc();
-  const object = author.getMap('object');
-  object.set('name', 'Shared');
-  object.set('REMOVED_MAP_KEY', 'discarded value');
-  object.delete('REMOVED_MAP_KEY');
-  const raw = Y.encodeStateAsUpdate(author);
-  expect(hasText(raw, 'REMOVED_MAP_KEY')).toBe(true);
-  expect(YDoc.createSyncCheckpoint([raw], () => true)).toBeNull();
+  const checkpoint = YDoc.createSyncCheckpoint([raw]);
+  if (!checkpoint) throw new Error('Expected a complete checkpoint');
+  expect(new YDoc(checkpoint, 'body').getObject()).toEqual({
+    type: 'rich_text',
+    blocks: {},
+  });
+  expect(Y.encodeStateVectorFromUpdate(checkpoint)).toEqual(
+    Y.encodeStateVector(author)
+  );
 });

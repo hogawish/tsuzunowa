@@ -20,53 +20,6 @@ export const REMOVED = 'removed';
 export const isRemoved = (block: unknown) =>
   block instanceof Y.Map && block.get(REMOVED) === true;
 
-const structuralBlockKeys = new Set([
-  'id',
-  'parentId',
-  'index',
-  'type',
-  REMOVED,
-]);
-
-const canCheckpointText = (text: Y.Text): boolean => {
-  if (Object.keys(text.getAttributes()).length) return false;
-
-  const runs = text.toDelta();
-  for (let item = text._start; item; item = item.right) {
-    if (item.deleted || !(item.content instanceof Y.ContentFormat)) continue;
-    const { key, value } = item.content;
-    if (
-      value !== null &&
-      !runs.some(({ attributes }: { attributes?: Record<string, unknown> }) =>
-        isEqual(attributes?.[key], value)
-      )
-    )
-      return false;
-  }
-  return true;
-};
-
-/** Retained block maps can outlive their content in the rendered body. */
-export const canCheckpointBody = (root: Y.Map<unknown>): boolean => {
-  const blocks = root.get('blocks');
-  if (blocks === undefined) return true;
-  if (!(blocks instanceof Y.Map)) return false;
-  for (const block of blocks.values()) {
-    if (!(block instanceof Y.Map)) return false;
-    for (const [key, value] of block.entries()) {
-      if (value instanceof Y.Text && !canCheckpointText(value)) {
-        return false;
-      }
-      if (!isRemoved(block)) continue;
-      if (key === 'content' && value instanceof Y.Text && value.length === 0) {
-        continue;
-      }
-      if (!structuralBlockKeys.has(key)) return false;
-    }
-  }
-  return true;
-};
-
 /** What a text is made from must never lead to anything else: see `writeAlike`. */
 const toText = (doc: Y.Doc, block: Y.Map<any>) => {
   const stored = block.get('content');

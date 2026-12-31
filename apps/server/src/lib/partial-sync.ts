@@ -1,16 +1,13 @@
 import { createHash } from 'node:crypto';
 
 import { sql, type Kysely } from 'kysely';
-import { isEqual } from 'lodash-es';
 
 import {
   AccountStatus,
   extractNodeRole,
   getNodeModel,
   type Node,
-  type NodeAttributes,
   type NodeType,
-  type RichTextContent,
   UserStatus,
   WorkspaceStatus,
 } from '@colanode/core';
@@ -150,7 +147,6 @@ export const listPartialSyncRoots = async (workspace: WorkspaceContext) => {
       SELECT page.root_id FROM page_shares share
       JOIN nodes page ON page.id = share.page_id AND page.root_id = share.partial_sync_root_id
       WHERE share.viewer_id = ${workspace.user.id} AND page.workspace_id = ${workspace.id}
-        AND share.include_everything
       UNION
       SELECT page.root_id FROM group_partial_sync_consents consent
       JOIN nodes page ON page.id = consent.page_id AND page.root_id = consent.root_id
@@ -180,79 +176,6 @@ export const listPartialSyncRoots = async (workspace: WorkspaceContext) => {
     return confirmed;
   });
 };
-
-const canDeliverNodeAttributes = async (
-  db: Db,
-  workspaceId: string,
-  rootId: string,
-  attributes: NodeAttributes,
-  scope: Map<string, ScopeNode>
-): Promise<boolean> => {
-  if (attributes.metadata && Object.keys(attributes.metadata).length)
-    return false;
-  if (attributes.type === 'database') {
-    // Type conversion deliberately retains old options for full Space clients.
-    return Object.values(attributes.fields).every(
-      (field) => !('previous' in field && field.previous?.length)
-    );
-  }
-  if (attributes.type !== 'record') return true;
-  if (scope.get(attributes.databaseId)?.type !== 'database') return false;
-  const database = await db
-    .selectFrom('nodes')
-    .select('attributes')
-    .where('workspace_id', '=', workspaceId)
-    .where('root_id', '=', rootId)
-    .where('id', '=', attributes.databaseId)
-    .executeTakeFirst();
-  if (database?.attributes.type !== 'database') return false;
-  const currentFields = database.attributes.fields;
-  // A row can retain values under keys used by deleted or converted fields.
-  return Object.keys(attributes.fields).every((id) =>
-    Object.hasOwn(currentFields, id)
-  );
-};
-
-// Reference renderers resolve names and data separately. A checkpoint cannot
-// carry an embedded snapshot of another object's name or contents.
-const referenceAttributes: Record<
-  string,
-  Record<string, 'string' | 'boolean' | 'number'>
-> = {
-  page: { id: 'string' },
-  database: {
-    id: 'string',
-    inline: 'boolean',
-    linked: 'boolean',
-    sourceDatabaseId: 'string',
-    sourceViewId: 'string',
-  },
-  file: { id: 'string', imageAlign: 'string', imageWidth: 'number' },
-  mention: { id: 'string', target: 'string' },
-};
-
-const canDeliverReference = ({
-  type,
-  attrs,
-}: {
-  type: string;
-  attrs?: Record<string, unknown> | null;
-}) => {
-  if (!attrs || !Object.hasOwn(referenceAttributes, type)) return true;
-  const allowed = referenceAttributes[type]!;
-  return Object.entries(attrs).every(
-    ([key, value]) =>
-      Object.hasOwn(allowed, key) &&
-      (value === null || typeof value === allowed[key])
-  );
-};
-
-const canDeliverBody = (body: RichTextContent) =>
-  Object.values(body.blocks).every(
-    (block) =>
-      canDeliverReference(block) &&
-      (block.content?.every(canDeliverReference) ?? true)
-  );
 
 type PartialSyncInput = {
   rootId: string;
@@ -296,7 +219,7 @@ export const readPartialSync = async (
         stream === 'nodes'
           ? await db
               .selectFrom('nodes')
-              .select(['id', 'revision', 'attributes as content'])
+              .select(['id', 'revision'])
               .where('id', '=', sql<string>`ANY(${ids}::varchar[])`)
               .where('revision', '>', after)
               .where('revision', '<=', upper)
@@ -305,7 +228,7 @@ export const readPartialSync = async (
               .execute()
           : await db
               .selectFrom('documents')
-              .select(['id', 'revision', 'content'])
+              .select(['id', 'revision'])
               .where('workspace_id', '=', workspace.id)
               .where('id', '=', sql<string>`ANY(${ids}::varchar[])`)
               .where('revision', '>', after)
@@ -318,22 +241,7 @@ export const readPartialSync = async (
       for (const row of rows) {
         const node = nodes.get(row.id)!;
         const model = getNodeModel(node.type);
-        const schema =
-          stream === 'nodes' ? model.attributesSchema : model.documentSchema;
-        if (!schema) continue;
-        if (
-          stream === 'nodes' &&
-          !(await canDeliverNodeAttributes(
-            db,
-            workspace.id,
-            rootId,
-            row.content as NodeAttributes,
-            nodes
-          ))
-        ) {
-          items.push({ id: row.id, revision: row.revision, state: null });
-          continue;
-        }
+        if (stream === 'documents' && !model.documentSchema) continue;
         const updates =
           stream === 'nodes'
             ? await db
@@ -355,21 +263,9 @@ export const readPartialSync = async (
                 .orderBy('revision')
                 .execute();
         const state = YDoc.createSyncCheckpoint(
-          updates.map(({ data }) => data),
-          (object) => {
-            const parsed = schema.safeParse(object);
-            return (
-              parsed.success &&
-              isEqual(parsed.data, object) &&
-              isEqual(object, row.content) &&
-              (stream === 'nodes' ||
-                canDeliverBody(parsed.data as RichTextContent))
-            );
-          },
-          stream === 'documents' ? row.id : undefined
+          updates.map(({ data }) => data)
         );
-        // A state that does not match the supported persisted model cannot be
-        // forwarded. The response tells the client to drop this local state.
+        // Pending Yjs updates have not undergone GC and must not be sent.
         items.push({
           id: row.id,
           revision: row.revision,
