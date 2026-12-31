@@ -4,6 +4,7 @@ import type {
   ProviderConfirmInput,
   ProviderDisconnectInput,
   ProviderPolicyInput,
+  ProviderRequestApproval,
   ProviderTicketInput,
 } from '@colanode/core';
 
@@ -13,6 +14,8 @@ export type SignInProviderChange =
   | ({ action: 'activate' } & ProviderTicketInput)
   | ({ action: 'policy' } & ProviderPolicyInput)
   | ({ action: 'disconnect' } & ProviderDisconnectInput)
+  | ({ action: 'approve' } & ProviderRequestApproval)
+  | { action: 'decline'; id: string }
   | ({ action: 'link' } & ProviderTicketInput &
       Pick<AccountProof, 'currentPassword' | 'googleCode'>);
 

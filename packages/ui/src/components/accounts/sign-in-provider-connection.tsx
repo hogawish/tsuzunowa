@@ -287,7 +287,7 @@ export const SignInProviderConnection = ({
                 Count when the provider says it checked them
               </option>
               <option value="administrator-managed">
-                Are handed out by our administrators
+                Are set by our administrators; people cannot change their own
               </option>
             </select>
           </label>

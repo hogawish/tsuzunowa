@@ -21,6 +21,8 @@ const targets: Record<
   activate: { url: `${ADMIN}/activate`, method: 'post' },
   policy: { url: `${ADMIN}/policy`, method: 'put' },
   disconnect: { url: `${ADMIN}/disconnect`, method: 'post' },
+  approve: { url: `${ADMIN}/requests/approve`, method: 'post' },
+  decline: { url: `${ADMIN}/requests/decline`, method: 'post' },
   link: { url: `${OWN}/link`, method: 'post' },
 };
 

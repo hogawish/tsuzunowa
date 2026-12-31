@@ -28,6 +28,7 @@ import {
   noteProviderSignIn,
   recordProviderChange,
 } from '@colanode/server/lib/sign-in-provider/linking';
+import { readLinkRequests } from '@colanode/server/lib/sign-in-provider/requests';
 import {
   canStoreClientSecret,
   encryptClientSecret,
@@ -273,6 +274,7 @@ export const disconnect = async (
     .where('id', '=', 1)
     .execute();
   await tx.deleteFrom('operator_sign_in_links').execute();
+  await tx.deleteFrom('account_link_requests').execute();
   await recordProviderChange(tx, { action: 'disconnected', actorId });
   return 'disconnected';
 };
@@ -323,6 +325,7 @@ export const readOverview = async (
     obstacle: findObstacle(),
     linkedPeople: Number(linked.people),
     selfLinked: Number(linked.self) > 0,
+    requests: row.active ? await readLinkRequests() : [],
     history: history.map(({ changed_at, ...entry }) => ({
       ...entry,
       changedAt: changed_at.toISOString(),

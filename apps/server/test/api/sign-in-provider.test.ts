@@ -208,6 +208,7 @@ const require = async (required: SignInProviderSettings['required']) => {
 
 const reset = async () => {
   await database.deleteFrom('account_identities').execute();
+  await database.deleteFrom('account_link_requests').execute();
   await database
     .updateTable('sign_in_provider')
     .set({
@@ -586,6 +587,127 @@ describe('an account that was there before', () => {
       .where('id', '=', body.account.id)
       .execute();
     expect((await signIn(who)).body.code).toBe('account_suspended');
+  });
+});
+
+describe('an account that only an operator can match', () => {
+  beforeEach(async () => {
+    expect((await activate(settings())).statusCode).toBe(204);
+  });
+
+  const waiting = async () =>
+    (await read(operatorToken, ADMIN)).json().requests as {
+      id: string;
+      email: string;
+      isTrusted: boolean;
+      accounts: { id: string; isConfirmed: boolean; isLinked: boolean }[];
+    }[];
+  const approve = (payload: object, token = operatorToken) =>
+    post(`${ADMIN}/requests/approve`, payload, token);
+  const proof = { currentPassword: 'password123' };
+  const attributes = JSON.stringify({ emailVerified: true });
+
+  it('stays closed until an operator connects it', async () => {
+    const name = fresh();
+    const account = await createAccount({ email: `${name}@corp.example` });
+    await database
+      .updateTable('accounts')
+      .set({ attributes })
+      .where('id', '=', account.id)
+      .execute();
+    const { token } = await createDevice({ accountId: account.id });
+    const who = person(name);
+    const { body } = await signIn(who);
+    expect(await waiting()).toEqual([]);
+    const ask = () => post(`${AUTH}/provider/link/ask`, { link: body.link });
+    expect((await ask()).statusCode).toBe(204);
+    expect((await ask()).statusCode).toBe(400);
+
+    const [request] = await waiting();
+    expect(request).toMatchObject({
+      email: account.email,
+      isTrusted: true,
+      accounts: [{ id: account.id, isConfirmed: true, isLinked: false }],
+    });
+    const input = { id: request!.id, accountId: account.id, replace: false };
+    expect((await approve(input)).statusCode).toBe(400);
+    expect((await approve({ ...input, ...proof }, token)).statusCode).toBe(403);
+    expect((await signIn(who)).body.type).toBe('link');
+    expect((await approve({ ...input, ...proof })).statusCode).toBe(204);
+    expect((await approve({ ...input, ...proof })).statusCode).toBe(409);
+    expect((await signIn(who)).body.account.id).toBe(account.id);
+    // It was the owner's before, so nothing they had is taken away.
+    expect((await read(token)).statusCode).toBe(200);
+    expect(await waiting()).toEqual([]);
+  });
+
+  it('keeps no password that nobody confirmed', async () => {
+    const name = fresh();
+    const account = await createAccount({
+      email: `${name}@corp.example`,
+      status: AccountStatus.Unverified,
+    });
+    const { token } = await createDevice({ accountId: account.id });
+    const who = person(name);
+    expect((await signIn(who)).status).toBe(400);
+    const [request] = await waiting();
+    expect(request!.accounts[0]!.isConfirmed).toBe(false);
+    const { statusCode } = await approve({
+      id: request!.id,
+      accountId: account.id,
+      replace: false,
+      ...proof,
+    });
+    expect(statusCode).toBe(204);
+    expect((await read(token)).statusCode).toBe(401);
+    expect(
+      (
+        await post(`${AUTH}/email/login`, {
+          email: account.email,
+          password: 'password123',
+        })
+      ).statusCode
+    ).toBe(400);
+    expect((await signIn(who)).body.account.id).toBe(account.id);
+  });
+
+  it('moves from an earlier sign-in only when that was meant', async () => {
+    const name = fresh();
+    const before = (await signIn(person(name))).body;
+    const who = person(name, { sub: `${name}-new` });
+    await signIn(who);
+    const [request] = await waiting();
+    const input = {
+      id: request!.id,
+      accountId: before.account.id,
+      ...proof,
+    };
+    expect(request!.accounts[0]!.isLinked).toBe(true);
+    expect((await approve({ ...input, replace: false })).statusCode).toBe(409);
+    // The person can still be connected: a refusal does not use it up.
+    expect(await waiting()).toHaveLength(1);
+    expect((await approve({ ...input, replace: true })).statusCode).toBe(204);
+    expect((await read(before.token)).statusCode).toBe(401);
+    expect((await signIn(who)).body.account.id).toBe(before.account.id);
+    expect((await signIn(person(name))).status).toBe(400);
+  });
+
+  it('takes no account with another address, and can be dismissed', async () => {
+    const name = fresh();
+    await invite(`${name}@corp.example`);
+    const other = await createAccount({ email: `${fresh()}@corp.example` });
+    await signIn(person(name, { email_verified: false }));
+    const [request] = await waiting();
+    expect(request!.isTrusted).toBe(false);
+    const { statusCode } = await approve({
+      id: request!.id,
+      accountId: other.id,
+      replace: false,
+      ...proof,
+    });
+    expect(statusCode).toBe(409);
+    await post(`${ADMIN}/requests/decline`, { id: request!.id }, operatorToken);
+    expect(await waiting()).toEqual([]);
   });
 });
 

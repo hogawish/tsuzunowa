@@ -5,8 +5,10 @@ import { MutationHandler } from '@colanode/client/lib/types';
 import {
   MutationError,
   MutationErrorCode,
+  ProviderLinkAskMutationInput,
   ProviderLoginMutationInput,
 } from '@colanode/client/mutations';
+import { AppService } from '@colanode/client/services/app-service';
 import { ProviderSignInOutput } from '@colanode/core';
 
 const paths = {
@@ -14,6 +16,29 @@ const paths = {
   link: 'provider/link',
   'operator-link': 'operator-link',
 };
+
+export class ProviderLinkAskMutationHandler implements MutationHandler<ProviderLinkAskMutationInput> {
+  constructor(private readonly app: AppService) {}
+
+  async handleMutation({ server: domain, link }: ProviderLinkAskMutationInput) {
+    const server = this.app.getServer(domain);
+    if (!server)
+      throw new MutationError(
+        MutationErrorCode.ServerNotFound,
+        `Server ${domain} was not found! Try using a different server.`
+      );
+    try {
+      await this.app.client.post(
+        `${server.httpBaseUrl}/v1/auth/provider/link/ask`,
+        { json: { link }, retry: 0 }
+      );
+      return { success: true };
+    } catch (error) {
+      const apiError = await parseApiError(error);
+      throw new MutationError(MutationErrorCode.ApiError, apiError.message);
+    }
+  }
+}
 
 export class ProviderLoginMutationHandler
   extends AuthMutationHandlerBase

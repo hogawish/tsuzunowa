@@ -6,6 +6,7 @@ import {
   ApiErrorCode,
   operatorLinkInputSchema,
   providerLinkInputSchema,
+  providerLinkRequestInputSchema,
   type ProviderSignInOutput,
   providerStartQuerySchema,
   providerTicketInputSchema,
@@ -29,7 +30,9 @@ import {
 } from '@colanode/server/lib/sign-in-provider/flow';
 import {
   holdTicketProvider,
+  isTrustedAddress,
   linkPerson,
+  requestLink,
   resolvePerson,
 } from '@colanode/server/lib/sign-in-provider/linking';
 import { useOperatorLink } from '@colanode/server/lib/sign-in-provider/operator-link';
@@ -133,7 +136,7 @@ export const providerRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             .code(400)
             .send(
               failed(
-                'Your account here could not be matched. Ask your administrator to connect it.'
+                'Your account here has to be connected by an administrator. They can see that you tried.'
               )
             );
         case 'not-allowed':
@@ -193,6 +196,31 @@ export const providerRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
         { method: 'provider', connectionId: linked.connectionId }
       );
       return output ?? reply.code(400).send(expired);
+    }
+  );
+
+  // They forgot what they used so far, or somebody else set the password.
+  instance.post(
+    '/provider/link/ask',
+    { schema: { body: providerLinkRequestInputSchema } },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const waiting = await takeOnce<WaitingLink>(linkKey(request.body.link));
+      const asked =
+        waiting &&
+        (await database.transaction().execute(async (tx) => {
+          const provider = await holdTicketProvider(tx, waiting);
+          const { person } = waiting;
+          if (!provider || !person.email) return false;
+          await requestLink(tx, {
+            ...person,
+            email: person.email,
+            trusted: isTrustedAddress(provider.settings, person),
+            connectionId: provider.connectionId,
+          });
+          return true;
+        }));
+      return asked ? reply.code(204).send() : reply.code(400).send(expired);
     }
   );
 

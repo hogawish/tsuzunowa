@@ -43,7 +43,10 @@ import { EmailPasswordResetInitMutationHandler } from './auth/email-password-res
 import { EmailRegisterMutationHandler } from './auth/email-register';
 import { EmailVerifyMutationHandler } from './auth/email-verify';
 import { GoogleLoginMutationHandler } from './auth/google-login';
-import { ProviderLoginMutationHandler } from './auth/provider-login';
+import {
+  ProviderLinkAskMutationHandler,
+  ProviderLoginMutationHandler,
+} from './auth/provider-login';
 import { AvatarUploadMutationHandler } from './avatars/avatar-upload';
 import { UndoneChangesClearMutationHandler } from './changes/undone-changes-clear';
 import { ChatCreateMutationHandler } from './chats/chat-create';
@@ -112,6 +115,7 @@ export const buildMutationHandlerMap = (
     'email.verify': new EmailVerifyMutationHandler(app),
     'google.login': new GoogleLoginMutationHandler(app),
     'provider.login': new ProviderLoginMutationHandler(app),
+    'provider.link.ask': new ProviderLinkAskMutationHandler(app),
     'sign-in-provider.change': new SignInProviderChangeMutationHandler(app),
     'sign-in-provider.confirm': new SignInProviderConfirmMutationHandler(app),
     'node.delete': new NodeDeleteMutationHandler(app),

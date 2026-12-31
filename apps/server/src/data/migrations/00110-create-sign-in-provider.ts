@@ -34,6 +34,20 @@ export const createSignInProvider: Migration = {
       UNIQUE (account_id, issuer)
     )`.execute(db);
 
+    // People the provider let in whose account only an operator can point out.
+    await sql`CREATE TABLE account_link_requests (
+      id varchar(36) PRIMARY KEY,
+      issuer text NOT NULL,
+      subject text NOT NULL,
+      stable_id text NOT NULL,
+      name text,
+      email text NOT NULL,
+      email_trusted boolean NOT NULL,
+      connection_id varchar(36) NOT NULL,
+      requested_at timestamptz NOT NULL,
+      UNIQUE (issuer, subject)
+    )`.execute(db);
+
     await sql`CREATE TABLE operator_sign_in_links (
       account_id varchar(30) PRIMARY KEY REFERENCES accounts(id)
         ON DELETE CASCADE,
@@ -79,6 +93,7 @@ export const createSignInProvider: Migration = {
     await db.schema.dropTable('sign_in_provider_audit').execute();
     await sql`DROP FUNCTION record_access_sign_in_provider()`.execute(db);
     await db.schema.dropTable('operator_sign_in_links').execute();
+    await db.schema.dropTable('account_link_requests').execute();
     await db.schema.dropTable('account_identities').execute();
     await db.schema.dropTable('sign_in_provider').execute();
     // Sessions that were to end by themselves would otherwise stay.

@@ -26,6 +26,7 @@ export const ProviderLink = ({
   const { mutate, isPending } = useMutation();
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [asked, setAsked] = useState(false);
 
   const confirm = (
     proof: { currentPassword: string } | { googleCode: string }
@@ -45,6 +46,14 @@ export const ProviderLink = ({
       onError: ({ message }) => setError(message),
     });
   };
+
+  if (asked)
+    return (
+      <p role="status" className="text-sm">
+        Your administrator can see your request. Once they have connected your
+        account, sign in again.
+      </p>
+    );
 
   return (
     <div className="space-y-4">
@@ -91,6 +100,26 @@ export const ProviderLink = ({
           onLogin={(code) => confirm({ googleCode: code })}
         />
       </AuthContext.Provider>
+      <Button
+        type="button"
+        variant="link"
+        className="w-full text-muted-foreground"
+        disabled={isPending}
+        onClick={() => {
+          setError('');
+          void mutate({
+            input: {
+              type: 'provider.link.ask',
+              server: server.domain,
+              link: needed.link,
+            },
+            onSuccess: () => setAsked(true),
+            onError: ({ message }) => setError(message),
+          });
+        }}
+      >
+        I cannot confirm it. Ask the administrator
+      </Button>
       <Button
         type="button"
         variant="link"

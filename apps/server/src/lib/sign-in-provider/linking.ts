@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { type Transaction, sql } from 'kysely';
 
 import {
@@ -97,6 +99,7 @@ export const linkPerson = async (
     person: ProviderPerson;
     connectionId: string;
     actorId: string | null;
+    signedInAt?: Date;
   }
 ): Promise<boolean> => {
   const { accountId, person, connectionId, actorId } = input;
@@ -110,7 +113,7 @@ export const linkPerson = async (
       stable_id: person.stableId,
       linked_at: now,
       linked_by: actorId,
-      last_sign_in_at: now,
+      last_sign_in_at: input.signedInAt ?? now,
       last_connection_id: connectionId,
     })
     .onConflict((oc) => oc.doNothing())
@@ -141,6 +144,42 @@ export const noteProviderSignIn = (
     .where('issuer', '=', person.issuer)
     .where('subject', '=', person.subject)
     .execute();
+
+const REQUEST_MS = 7 * 24 * 60 * 60 * 1000;
+export const oldestLinkRequest = () => new Date(Date.now() - REQUEST_MS);
+
+/** Somebody the provider let in waits for an operator. Changes no account. */
+export const requestLink = async (
+  tx: Tx,
+  input: ProviderPerson & {
+    email: string;
+    trusted: boolean;
+    connectionId: string;
+  }
+) => {
+  await tx
+    .deleteFrom('account_link_requests')
+    .where('requested_at', '<', oldestLinkRequest())
+    .execute();
+  const values = {
+    stable_id: input.stableId,
+    name: input.name,
+    email: input.email,
+    email_trusted: input.trusted,
+    connection_id: input.connectionId,
+    requested_at: new Date(),
+  };
+  await tx
+    .insertInto('account_link_requests')
+    .values({
+      id: randomUUID(),
+      issuer: input.issuer,
+      subject: input.subject,
+      ...values,
+    })
+    .onConflict((oc) => oc.columns(['issuer', 'subject']).doUpdateSet(values))
+    .execute();
+};
 
 const readForUpdate = (tx: Tx, accountId: string) =>
   tx
@@ -213,15 +252,23 @@ export const resolvePerson = (ticket: Ticket): Promise<SignInResult> =>
       .limit(2)
       .forUpdate()
       .execute();
-    if (matches.length > 1) return { type: 'ask-operator' };
+    const askOperator = async (): Promise<SignInResult> => {
+      await requestLink(tx, {
+        ...person,
+        email: person.email!,
+        trusted,
+        connectionId,
+      });
+      return { type: 'ask-operator' };
+    };
+    if (matches.length > 1) return askOperator();
 
     const found = matches[0];
     if (found) {
-      if (await isLinkedTo(tx, found.id, person.issuer))
-        return { type: 'ask-operator' };
+      if (await isLinkedTo(tx, found.id, person.issuer)) return askOperator();
       if (await isOnlyInvited(tx, found)) {
         if (!trusted || !isOrganizationAddress(settings, person.email))
-          return { type: 'ask-operator' };
+          return askOperator();
         const account = await tx
           .updateTable('accounts')
           .set({
@@ -250,7 +297,7 @@ export const resolvePerson = (ticket: Ticket): Promise<SignInResult> =>
       return found.status === AccountStatus.Active &&
         (found.password || found.attributes?.googleId)
         ? { type: 'confirm', account: found }
-        : { type: 'ask-operator' };
+        : askOperator();
     }
 
     if (!trusted) return { type: 'not-allowed' };

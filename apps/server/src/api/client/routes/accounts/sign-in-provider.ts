@@ -9,10 +9,13 @@ import {
   providerDisconnectInputSchema,
   providerPolicyInputSchema,
   providerPreviewInputSchema,
+  providerRequestApprovalSchema,
+  providerRequestDeclineSchema,
   providerTicketInputSchema,
   type SignInProviderOverview,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { publishDevicesSignedOut } from '@colanode/server/lib/accounts';
 import { canDelegateManagement } from '@colanode/server/lib/agent-management';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import {
@@ -40,6 +43,11 @@ import {
   noteProviderSignIn,
 } from '@colanode/server/lib/sign-in-provider/linking';
 import {
+  approveLinkRequest,
+  declineLinkRequest,
+} from '@colanode/server/lib/sign-in-provider/requests';
+import {
+  holdActiveProvider,
   previewRequirement,
   readActiveProvider,
   requiresProvider,
@@ -323,6 +331,52 @@ export const signInProviderRoutes: FastifyPluginCallbackZod = (
             )
           );
       eventBus.publish({ type: 'sign-in-provider.updated' });
+      return reply.code(204).send();
+    }
+  );
+
+  instance.post(
+    '/requests/approve',
+    { schema: { body: providerRequestApprovalSchema } },
+    async (request, reply) => {
+      const { id, accountId, replace, ...proof } = request.body;
+      const refusal = await refuseReauthentication(
+        request.account,
+        proof,
+        'sign-in-provider'
+      );
+      if (refusal) {
+        const { status, ...body } = refusal;
+        return reply.code(status).send(body);
+      }
+      const result = await database.transaction().execute(async (tx) => {
+        if (!(await canDelegateManagement(tx, request.account.id, null)))
+          return 'denied' as const;
+        const provider = await holdActiveProvider(tx);
+        return (
+          provider &&
+          approveLinkRequest(tx, {
+            id,
+            accountId,
+            replace,
+            actorId: request.account.id,
+            provider,
+          })
+        );
+      });
+      if (result === 'denied') return reply.code(403).send(denied);
+      if (!result) return reply.code(409).send(stale);
+      publishDevicesSignedOut(accountId, result.removedDevices);
+      return reply.code(204).send();
+    }
+  );
+
+  // Changes nothing for the person, who can ask again.
+  instance.post(
+    '/requests/decline',
+    { schema: { body: providerRequestDeclineSchema } },
+    async (request, reply) => {
+      await declineLinkRequest(request.body.id);
       return reply.code(204).send();
     }
   );

@@ -10,6 +10,7 @@ import type {
 } from '@colanode/core';
 import { ProofForm } from '@colanode/ui/components/accounts/proof-form';
 import { SignInProviderConnection } from '@colanode/ui/components/accounts/sign-in-provider-connection';
+import { SignInProviderRequests } from '@colanode/ui/components/accounts/sign-in-provider-requests';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import { Input } from '@colanode/ui/components/ui/input';
@@ -360,6 +361,9 @@ export const SignInProviderSettings = ({
             Cancel
           </Button>
         </div>
+      )}
+      {overview && overview.requests.length > 0 && !open && (
+        <SignInProviderRequests accountId={accountId} overview={overview} />
       )}
       {overview && <History entries={overview.history} />}
     </section>

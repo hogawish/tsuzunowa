@@ -197,6 +197,7 @@ const overview: SignInProviderOverview = {
   linkedPeople: 0,
   selfLinked: false,
   verification: { password: true, google: false },
+  requests: [],
   history: [],
 };
 

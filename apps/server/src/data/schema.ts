@@ -789,6 +789,18 @@ export interface DatabaseSchema {
     last_sign_in_at: Date;
     last_connection_id: string;
   };
+  account_link_requests: {
+    id: string;
+    issuer: string;
+    subject: string;
+    stable_id: string;
+    name: string | null;
+    email: string;
+    /** Whether the settings rely on addresses like this one. */
+    email_trusted: boolean;
+    connection_id: string;
+    requested_at: Date;
+  };
   operator_sign_in_links: {
     account_id: string;
     token_hash: string;

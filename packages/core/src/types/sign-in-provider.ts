@@ -161,6 +161,11 @@ export const providerLinkInputSchema = z.strictObject({
   currentPassword: z.string().min(1).optional(),
   googleCode: z.string().min(1).optional(),
 });
+/** Asks an operator, for people who cannot confirm it themselves. */
+export const providerLinkRequestInputSchema = z.strictObject({
+  link: providerSecretSchema,
+});
+
 export type ProviderLinkInput = z.infer<typeof providerLinkInputSchema>;
 
 /** What a confirmation may be used for. It fits one of them only. */
@@ -229,6 +234,37 @@ export type ProviderPreview = {
   keys: number;
 };
 
+/** Somebody who got in at the provider and has to be matched by hand. */
+export type ProviderLinkRequest = {
+  id: string;
+  name: string | null;
+  email: string;
+  /** False when the provider did not say that the address is theirs. */
+  isTrusted: boolean;
+  requestedAt: string;
+  accounts: {
+    id: string;
+    name: string;
+    email: string;
+    /** Otherwise a password set for it may be somebody else's. */
+    isConfirmed: boolean;
+    /** Connected to another sign-in at the provider. */
+    isLinked: boolean;
+  }[];
+};
+
+export const providerRequestApprovalSchema = accountProofSchema.extend({
+  id: z.uuid(),
+  accountId: z.string().min(1).max(30),
+  /** Take the account from the sign-in it is connected to now. */
+  replace: z.boolean(),
+});
+export type ProviderRequestApproval = z.infer<
+  typeof providerRequestApprovalSchema
+>;
+
+export const providerRequestDeclineSchema = z.strictObject({ id: z.uuid() });
+
 export type ProviderChangeAction =
   | 'connected'
   | 'changed'
@@ -253,6 +289,7 @@ export type SignInProviderOverview = {
   linkedPeople: number;
   selfLinked: boolean;
   verification: AccountVerification;
+  requests: ProviderLinkRequest[];
   history: {
     sequence: number;
     action: ProviderChangeAction;
