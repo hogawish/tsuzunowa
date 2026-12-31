@@ -31,40 +31,46 @@ export const cleanupHandler: JobHandler<CleanupInput> = async () => {
     .execute();
 };
 
+/** Those in the trash count too, as they can still be restored. */
+const existingNodes = database
+  .selectFrom('nodes')
+  .select('id')
+  .unionAll(database.selectFrom('deleted_nodes').select('id'));
+
 const cleanNodeRelations = async () => {
   try {
     // clean node relations that are not referenced by any node
     const nodeUpdates = await database
       .deleteFrom('node_updates')
-      .where('node_id', 'not in', (qb) => qb.selectFrom('nodes').select('id'))
+      .where('node_id', 'not in', existingNodes)
       .execute();
 
     logDeletedRows(nodeUpdates, 'node_updates');
 
     const nodeInteractions = await database
       .deleteFrom('node_interactions')
-      .where('node_id', 'not in', (qb) => qb.selectFrom('nodes').select('id'))
+      .where('node_id', 'not in', existingNodes)
       .execute();
 
     logDeletedRows(nodeInteractions, 'node_interactions');
 
     const nodeReactions = await database
       .deleteFrom('node_reactions')
-      .where('node_id', 'not in', (qb) => qb.selectFrom('nodes').select('id'))
+      .where('node_id', 'not in', existingNodes)
       .execute();
 
     logDeletedRows(nodeReactions, 'node_reactions');
 
     const nodeEmbeddings = await database
       .deleteFrom('node_embeddings')
-      .where('node_id', 'not in', (qb) => qb.selectFrom('nodes').select('id'))
+      .where('node_id', 'not in', existingNodes)
       .execute();
 
     logDeletedRows(nodeEmbeddings, 'node_embeddings');
 
     const collaborations = await database
       .deleteFrom('collaborations')
-      .where('node_id', 'not in', (qb) => qb.selectFrom('nodes').select('id'))
+      .where('node_id', 'not in', existingNodes)
       .execute();
 
     logDeletedRows(collaborations, 'collaborations');
@@ -79,25 +85,21 @@ const cleanDocuments = async () => {
     // clean documents that are not referenced by any node
     const documents = await database
       .deleteFrom('documents')
-      .where('id', 'not in', (qb) => qb.selectFrom('nodes').select('id'))
+      .where('id', 'not in', existingNodes)
       .execute();
 
     logDeletedRows(documents, 'documents');
 
     const documentUpdates = await database
       .deleteFrom('document_updates')
-      .where('document_id', 'not in', (qb) =>
-        qb.selectFrom('nodes').select('id')
-      )
+      .where('document_id', 'not in', existingNodes)
       .execute();
 
     logDeletedRows(documentUpdates, 'document_updates');
 
     const documentEmbeddings = await database
       .deleteFrom('document_embeddings')
-      .where('document_id', 'not in', (qb) =>
-        qb.selectFrom('nodes').select('id')
-      )
+      .where('document_id', 'not in', existingNodes)
       .execute();
 
     logDeletedRows(documentEmbeddings, 'document_embeddings');
@@ -116,7 +118,7 @@ const cleanUploads = async () => {
       .selectAll()
       .where((eb) =>
         eb.or([
-          eb('file_id', 'not in', (qb) => qb.selectFrom('nodes').select('id')),
+          eb('file_id', 'not in', existingNodes),
           eb.and([
             eb('uploaded_at', 'is', null),
             eb('created_at', '<', sevenDaysAgo),
@@ -138,6 +140,12 @@ const cleanUploads = async () => {
             .selectFrom('nodes')
             .select('id')
             .where('id', '=', current.file_id)
+            .unionAll(
+              database
+                .selectFrom('deleted_nodes')
+                .select('id')
+                .where('id', '=', current.file_id)
+            )
             .executeTakeFirst();
           return !node;
         });
