@@ -316,7 +316,11 @@ it('asks again for a change that freezing cut off, as the same one', async () =>
   const [input, request] = asked.mock.calls[0] as unknown[];
   // It names the file, so there cannot be two.
   expect(input).toMatchObject({ fileId: expect.any(String) });
-  expect(request).toEqual({ id: expect.any(String), repeated: false });
+  expect(request).toEqual({
+    id: expect.any(String),
+    repeated: false,
+    askedAt: expect.any(String),
+  });
   expect(askedAgain).toHaveBeenCalledExactlyOnceWith(input, {
     ...(request as object),
     repeated: true,
