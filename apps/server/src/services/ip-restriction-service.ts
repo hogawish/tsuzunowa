@@ -78,7 +78,11 @@ export class IpRestrictionService {
       }, RELOAD_MS);
       const log = setInterval(() => this.logRefused(), LOG_MS);
       const subscription = eventBus.subscribe((event) => {
-        if (event.type === 'ip-restriction.updated') void this.reload();
+        if (
+          event.type === 'ip-restriction.updated' ||
+          event.type === 'events.missed'
+        )
+          void this.reload();
       });
       reload.unref();
       log.unref();
