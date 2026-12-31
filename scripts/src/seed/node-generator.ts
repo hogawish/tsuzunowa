@@ -1,6 +1,7 @@
 import { faker } from '@faker-js/faker';
 
 import {
+  BODY_FORM,
   Block,
   generateId,
   IdType,
@@ -903,6 +904,7 @@ export class NodeGenerator {
       updateId: generateId(IdType.Update),
       createdAt: new Date().toISOString(),
       data: encodeState(update),
+      form: BODY_FORM,
     };
 
     return {

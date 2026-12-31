@@ -16,7 +16,8 @@ export class DocumentUpdateMutationHandler
     const workspace = this.getWorkspace(input.userId);
     await workspace.documents.updateDocument(
       input.documentId,
-      decodeState(input.update)
+      decodeState(input.update),
+      input.form
     );
 
     return {

@@ -13,6 +13,7 @@ import {
   ServerState,
 } from '@colanode/client/types/servers';
 import {
+  BODY_FORM,
   createDebugger,
   ServerConfig,
   serverIntegrationsConfigSchema,
@@ -87,6 +88,11 @@ export class ServerService {
     return !!this.state.refused;
   }
 
+  /** Whether bodies can be sent there in the form that this app writes. */
+  public get takesBodies() {
+    return (this.attributes.bodyForm ?? 0) >= BODY_FORM;
+  }
+
   public isFeatureSupported(feature: FeatureKey) {
     return isFeatureSupported(feature, this.version);
   }
@@ -138,6 +144,7 @@ export class ServerService {
         nodeStates: config.nodeStates,
         filesOnOpen: config.filesOnOpen,
         archives: config.archives,
+        bodyForm: config.bodyForm,
         nodeCheck: config.nodeCheck,
         chatEnabled: config.chatEnabled,
         appearance: late
@@ -231,6 +238,7 @@ export class ServerService {
         this.attributes.nodeStates = config?.nodeStates;
         if (config) this.attributes.filesOnOpen = config.filesOnOpen;
         if (config) this.attributes.archives = config.archives;
+        if (config) this.attributes.bodyForm = config.bodyForm;
         if (config) this.attributes.nodeCheck = config.nodeCheck;
         return config?.nodeStates === true;
       });

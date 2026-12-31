@@ -10,6 +10,7 @@ import { DocumentService } from '@colanode/client/services/workspaces/document-s
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
+  BODY_FORM,
   type Block,
   generateId,
   IdType,
@@ -171,7 +172,8 @@ const setup = async () => {
         .executeTakeFirstOrThrow();
       await documents.updateDocument(
         page,
-        new YDoc(state).update(richTextContentSchema, content(page, 'Unsent'))!
+        new YDoc(state).update(richTextContentSchema, content(page, 'Unsent'))!,
+        BODY_FORM
       );
     },
     /** What the server sends about the page in the Space it has left. */

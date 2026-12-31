@@ -19,6 +19,7 @@ import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import type { Event } from '@colanode/client/types';
 import {
+  BODY_FORM,
   type Block,
   generateId,
   getNodeModel,
@@ -116,7 +117,7 @@ const setup = async () => {
       socket: { wake: () => undefined },
       id: 'account',
       token: 'token',
-      server: { isAvailable: true },
+      server: { isAvailable: true, takesBodies: true },
       client: { post },
       app: { jobs: { addJob: vi.fn() } },
     },
@@ -249,7 +250,8 @@ const setup = async () => {
       return (content: RichTextContent) =>
         documents.updateDocument(
           id,
-          doc.update(richTextContentSchema, content)!
+          doc.update(richTextContentSchema, content)!,
+          BODY_FORM
         );
     },
     readBody,
