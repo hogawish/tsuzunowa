@@ -66,13 +66,19 @@ export class StoredHistory {
   private constructor(
     public readonly updates: StoredUpdate[],
     /** The first one from after the cutoff. */
-    public readonly start: number
+    public readonly start: number,
+    /** The page or row whose body it is, if it is that of a body. */
+    public readonly bodyId: string | undefined
   ) {}
 
-  public static of(updates: StoredUpdate[], cutoff: Date) {
+  private static of(updates: StoredUpdate[], cutoff: Date, bodyId?: string) {
     const old = updates.filter((update) => update.received_at <= cutoff);
     const recent = updates.filter((update) => update.received_at > cutoff);
-    return new StoredHistory([...inOrder(old), ...inOrder(recent)], old.length);
+    return new StoredHistory(
+      [...inOrder(old), ...inOrder(recent)],
+      old.length,
+      bodyId
+    );
   }
 
   public static async read(
@@ -101,13 +107,18 @@ export class StoredHistory {
             .select([...columns, received])
             .where('document_id', '=', id)
             .execute();
-    return StoredHistory.of(updates, cutoff);
+    return StoredHistory.of(
+      updates,
+      cutoff,
+      kind === 'document' ? id : undefined
+    );
   }
 
   public readLog() {
     this.log ??= UpdateLog.read(
       this.updates.map(({ data }) => data),
-      pause
+      pause,
+      this.bodyId
     );
     return this.log;
   }

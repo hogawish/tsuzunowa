@@ -10,11 +10,18 @@ const mocks = vi.hoisted(() => ({
   executeQueryAndSubscribe: vi.fn(),
   unsubscribeQuery: vi.fn(),
   subscribe: vi.fn(),
+  readFinished: vi.fn(),
 }));
 
 vi.mock('comlink', () => ({ expose: mocks.expose }));
 vi.mock('@colanode/client/lib', () => ({
   eventBus: { subscribe: mocks.subscribe, publish: vi.fn() },
+}));
+vi.mock('@colanode/client/lib/finished-changes', () => ({
+  announceChange: async () => {},
+  forgetFinishedChanges: async () => {},
+  noteFinishedChange: async () => {},
+  readFinishedChange: mocks.readFinished,
 }));
 vi.mock('@colanode/client/services', () => ({
   AppService: class {
@@ -63,8 +70,7 @@ async function loadWorker({ supportsDiagnostics = false } = {}) {
   let takeOwnership!: () => Promise<void>;
   const lockRequests: Array<{ steal: boolean }> = [];
   let receiveDiagnostics:
-    | ((event: { data: { type: string } }) => void)
-    | undefined;
+    ((event: { data: { type: string } }) => void) | undefined;
   vi.stubGlobal('self', {
     location: { hostname: '127.0.0.1' },
     postMessage: publish,
@@ -426,4 +432,187 @@ it('does not relinquish the owner while a remote or local edit is executing', as
       ([m]) => m.type === 'local_database_worker_failed'
     )
   ).toHaveLength(1);
+});
+
+const change = {
+  type: 'server.create',
+  url: 'http://localhost/config',
+} as const;
+
+const sentChanges = (messages: Array<Record<string, unknown>>) =>
+  messages.filter(({ type }) => type === 'mutation');
+
+const followLeader = async () => {
+  const worker = await loadWorker();
+  const init = worker.api.init();
+  worker.receive({
+    data: { type: 'init_result', leaderId: 'first', result: 'success' },
+  });
+  await init;
+  return worker;
+};
+
+it('keeps a change made between two owners and gives it to the next, once', async () => {
+  const { api, receive, messages } = await followLeader();
+  receive({ data: { type: 'window.closed', windowId: 'first' } });
+  const writing = api.executeMutation(change);
+  expect(sentChanges(messages)).toEqual([]);
+
+  const next = { type: 'init_result', leaderId: 'second', result: 'success' };
+  receive({ data: next });
+  receive({ data: next });
+  const [sent, ...more] = sentChanges(messages);
+  expect(sent).toMatchObject({ leaderId: 'second', input: change });
+  expect(more).toEqual([]);
+  receive({
+    data: {
+      type: 'mutation_result',
+      leaderId: 'second',
+      mutationId: sent!.mutationId,
+      result: { success: true, output: null },
+    },
+  });
+  await expect(writing).resolves.toEqual({ success: true, output: null });
+});
+
+it('makes a change made between two owners when it is the next itself', async () => {
+  const output = { success: true, output: null };
+  mocks.executeMutation.mockResolvedValue(output);
+  const { api, receive, messages, takeOwnership } = await followLeader();
+  receive({ data: { type: 'window.closed', windowId: 'first' } });
+  const writing = api.executeMutation(change);
+  void takeOwnership();
+  await expect(writing).resolves.toEqual(output);
+  expect(mocks.executeMutation).toHaveBeenCalledExactlyOnceWith(change);
+  expect(sentChanges(messages)).toEqual([]);
+});
+
+it.each(['window.closed', 'init_result'])(
+  'says soon that a change is uncertain when its owner went away (%s)',
+  async (type) => {
+    const { api, receive, messages } = await followLeader();
+    const writing = expect(api.executeMutation(change)).rejects.toThrow(
+      'result of this change is unknown'
+    );
+    // Another tab that closes has nothing to do with it.
+    receive({ data: { type: 'window.closed', windowId: 'other' } });
+    expect(sentChanges(messages)).toHaveLength(1);
+    receive({
+      data:
+        type === 'window.closed'
+          ? { type, windowId: 'first' }
+          : { type, leaderId: 'second', result: 'success' },
+    });
+    await writing;
+    expect(sentChanges(messages)).toHaveLength(1);
+  }
+);
+
+it.each([true, false])(
+  'takes the last answer of an owner that went away (next is there: %s)',
+  async (isNextThere) => {
+    const { api, receive, messages } = await followLeader();
+    const writing = api.executeMutation(change);
+    receive({ data: { type: 'window.closed', windowId: 'first' } });
+    if (isNextThere)
+      receive({
+        data: { type: 'init_result', leaderId: 'second', result: 'success' },
+      });
+    receive({
+      data: {
+        type: 'mutation_result',
+        leaderId: 'first',
+        mutationId: sentChanges(messages)[0]!.mutationId,
+        result: { success: true, output: null },
+      },
+    });
+    await expect(writing).resolves.toEqual({ success: true, output: null });
+    expect(sentChanges(messages)).toHaveLength(1);
+  }
+);
+
+it('passes on what changes while it opens the database', async () => {
+  const { messages, takeOwnership } = await loadWorker();
+  mocks.initialize.mockImplementation(async () => {
+    for (const [notify] of mocks.subscribe.mock.calls)
+      notify({ type: 'node.updated' });
+  });
+  void takeOwnership();
+  await vi.waitFor(() =>
+    expect(messages).toContainEqual(
+      expect.objectContaining({ type: 'init_result', result: 'success' })
+    )
+  );
+  expect(messages).toContainEqual(
+    expect.objectContaining({
+      type: 'event',
+      event: { type: 'node.updated' },
+    })
+  );
+});
+
+const reaction = {
+  type: 'node.reaction.create',
+  userId: 'me',
+  nodeId: 'message',
+  reaction: 'like',
+} as const;
+
+it('gives a change to the next owner when the first did not answer', async () => {
+  const { api, receive, messages } = await followLeader();
+  const writing = api.executeMutation(reaction);
+  receive({ data: { type: 'window.closed', windowId: 'first' } });
+  expect(sentChanges(messages)).toHaveLength(1);
+  receive({
+    data: { type: 'init_result', leaderId: 'second', result: 'success' },
+  });
+  const [first, again] = sentChanges(messages);
+  expect(again).toEqual({ ...first, leaderId: 'second', repeated: true });
+  receive({
+    data: {
+      type: 'mutation_result',
+      leaderId: 'second',
+      mutationId: again!.mutationId,
+      result: { success: true, output: null },
+    },
+  });
+  await expect(writing).resolves.toEqual({ success: true, output: null });
+});
+
+const own = async () => {
+  const worker = await loadWorker();
+  const init = worker.api.init();
+  void worker.takeOwnership();
+  await init;
+  return worker;
+};
+
+it('makes a change once when it is asked for again', async () => {
+  const output = { success: true, output: null };
+  mocks.executeMutation.mockResolvedValue(output);
+  const { api } = await own();
+  const first = api.executeMutation(reaction, { id: 'one' });
+  const again = api.executeMutation(reaction, { id: 'one', repeated: true });
+  await expect(Promise.all([first, again])).resolves.toEqual([output, output]);
+  await api.executeMutation(reaction, { id: 'one', repeated: true });
+  expect(mocks.executeMutation).toHaveBeenCalledOnce();
+  await api.executeMutation(reaction, { id: 'two' });
+  expect(mocks.executeMutation).toHaveBeenCalledTimes(2);
+});
+
+it('takes the answer that an earlier owner left behind', async () => {
+  const output = { success: true, output: null };
+  mocks.readFinished.mockResolvedValue(output);
+  const { api } = await own();
+  const request = { id: 'one', repeated: true };
+  await expect(api.executeMutation(reaction, request)).resolves.toBe(output);
+  expect(mocks.executeMutation).not.toHaveBeenCalled();
+});
+
+it('does not ask the server again for what it may have done', async () => {
+  const { api } = await own();
+  await expect(
+    api.executeMutation(change, { id: 'one', repeated: true })
+  ).rejects.toThrow('result of this change is unknown');
+  expect(mocks.executeMutation).not.toHaveBeenCalled();
 });

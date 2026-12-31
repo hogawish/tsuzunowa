@@ -151,6 +151,13 @@ export type SelectAvatar = Selectable<AvatarsTable>;
 export type InsertAvatar = Insertable<AvatarsTable>;
 export type UpdateAvatar = Updateable<AvatarsTable>;
 
+/** Changes this device made, by the id of the request. */
+interface FinishedChangesTable {
+  id: ColumnType<string, string, never>;
+  result: ColumnType<string, string, never>;
+  created_at: ColumnType<string, string, never>;
+}
+
 export interface AppDatabaseSchema {
   servers: ServerTable;
   metadata: MetadataTable;
@@ -161,4 +168,5 @@ export interface AppDatabaseSchema {
   temp_files: TempFileTable;
   avatars: AvatarsTable;
   tabs: TabTable;
+  finished_changes: FinishedChangesTable;
 }

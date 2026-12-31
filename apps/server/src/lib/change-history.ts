@@ -480,7 +480,8 @@ const readBodyAt = async (
           BigInt(update.revision) <= BigInt(revision) ||
           update.received_at <= cutoff
       )
-      .map(({ data }) => data)
+      .map(({ data }) => data),
+    documentId
   );
   return doc.getObject<DocumentContent>();
 };
@@ -688,9 +689,11 @@ export const readChangeHistory = (
     };
   });
 
-const readBlocks = ({ updates }: StoredHistory) =>
-  new YDoc(updates.map(({ data }) => data)).getObject<DocumentContent>()
-    .blocks ?? {};
+const readBlocks = ({ updates, bodyId }: StoredHistory) =>
+  new YDoc(
+    updates.map(({ data }) => data),
+    bodyId
+  ).getObject<DocumentContent>().blocks ?? {};
 
 /** What the lost edits of one entry wrote, or null when none is lost now. */
 const readLostRange = async (
@@ -799,7 +802,10 @@ const tryRestore = async (
     .select('data')
     .where('document_id', '=', nodeId)
     .execute();
-  const doc = new YDoc(updates.map(({ data }) => data));
+  const doc = new YDoc(
+    updates.map(({ data }) => data),
+    nodeId
+  );
   const current = doc.getObject<DocumentContent>();
   const update = doc.update(schema, {
     ...current,

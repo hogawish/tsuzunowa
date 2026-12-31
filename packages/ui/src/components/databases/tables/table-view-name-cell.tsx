@@ -3,6 +3,7 @@ import { SquareArrowOutUpRight } from 'lucide-react';
 import React from 'react';
 
 import { RecordNode } from '@colanode/core';
+import { mergeText } from '@colanode/crdt';
 import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
 import { RecordGrowingText } from '@colanode/ui/components/records/values/record-growing-text';
 import { Link } from '@colanode/ui/components/ui/link';
@@ -20,7 +21,8 @@ interface NameEditorProps {
   inputRef: React.RefObject<NameBox | null>;
   initialValue: string;
   wrap?: boolean;
-  onSave: (value: string) => void;
+  /** Gets the name the person began with too. */
+  onSave: (value: string, before: string) => void;
   onCancel: () => void;
 }
 
@@ -31,7 +33,9 @@ const NameEditor = ({
   onSave,
   onCancel,
 }: NameEditorProps) => {
-  const [value, setValue] = React.useState(initialValue ?? '');
+  // Somebody else can change the name while the box is open.
+  const [before] = React.useState(initialValue);
+  const [value, setValue] = React.useState(before);
 
   React.useEffect(() => {
     inputRef.current?.focus();
@@ -41,10 +45,10 @@ const NameEditor = ({
     // Text still being converted is written to the box just before it is left,
     // too late for the state.
     const value = event.currentTarget.value;
-    if (value === initialValue) {
+    if (value === before) {
       onCancel();
     } else {
-      onSave(value);
+      onSave(value, before);
     }
   };
 
@@ -100,8 +104,9 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
   const canEdit = useRecord().canEdit;
   const hasName = record.name && record.name.length > 0;
 
-  const handleSave = (newName: string) => {
+  const handleSave = (value: string, before: string) => {
     stopEditing();
+    const newName = mergeText(record.name ?? '', before, value);
     if (newName === record.name) return;
 
     const nodes = workspace.collections.nodes;

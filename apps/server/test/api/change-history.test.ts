@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import {
+  BODY_FORM,
   generateId,
   getNodeModel,
   IdType,
@@ -20,7 +21,7 @@ import {
   type NodeAttributes,
   type RecordAttributes,
 } from '@colanode/core';
-import { encodeState, YDoc } from '@colanode/crdt';
+import { encodeState, holdsBlockText, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { initRedis, redis } from '@colanode/server/data/redis';
 import { documentUpdatesMergeHandler } from '@colanode/server/jobs/document-updates-merge';
@@ -167,7 +168,11 @@ const setUp = async (fields: FieldAttributes[] = []) => {
   const readDoc = async (
     table: 'node_updates' | 'document_updates',
     id: string
-  ) => new YDoc(await readUpdates(table, id));
+  ) =>
+    new YDoc(
+      await readUpdates(table, id),
+      table === 'document_updates' ? id : undefined
+    );
   const send = async (person: Person, mutation: object) => {
     const response = await request(person, 'mutations', {
       mutations: [mutation],
@@ -239,6 +244,7 @@ const setUp = async (fields: FieldAttributes[] = []) => {
           updateId: generateId(IdType.Update),
           createdAt,
           data: encodeState(data),
+          form: holdsBlockText(data) ? BODY_FORM : undefined,
         },
       })
     ).toBe(MutationStatus.OK);
@@ -777,6 +783,38 @@ it('keeps what others write while a body is restored', async () => {
   ]);
 });
 
+it('restores beside two boxes that were moved into each other', async () => {
+  const t = await setUp();
+  await t.createBody();
+  await t.write(t.editor, (blocks) => {
+    for (const id of ['c', 'd']) {
+      blocks[id] = {
+        id,
+        type: 'blockquote',
+        parentId: t.recordId,
+        index: `a${id}`,
+      };
+      blocks[`in-${id}`] = line(`in-${id}`, id, `b${id}`, `in ${id}`);
+    }
+  });
+  const moves = [
+    await t.prepareBody(t.editor, (blocks) => {
+      blocks.c!.parentId = 'd';
+    }),
+    await t.prepareBody(t.owner, (blocks) => {
+      blocks.d!.parentId = 'c';
+    }),
+  ];
+  for (const send of moves) await send();
+  await t.passTime();
+  await t.write(t.owner, (blocks) => {
+    blocks.one!.content = [{ type: 'text', text: 'rewritten' }];
+  });
+  const [entry] = await t.bodies();
+  expect((await t.restoreBody(entry!)).statusCode).toBe(200);
+  expect(await t.body()).toEqual(['first', 'second', '', '', 'in c', 'in d']);
+});
+
 it('does not write into a locked page', async () => {
   const t = await setUp();
   const pageId = await t.add(IdType.Page, {
@@ -1002,6 +1040,37 @@ it('lists the value and the title that lost, once', async () => {
       .sort();
     expect(written).toEqual([1, 2, 'note x', 'note y', 'x', 'y']);
   }
+});
+
+it('lists the text of a cell that another one was kept over', async () => {
+  const note = field('text', 'Note');
+  const written = async (t: Awaited<ReturnType<typeof setUp>>) =>
+    shorten((await t.list()).entries).flatMap(([, ...values]) => values);
+  // Which of two edits made at once stays is up to chance.
+  for (let run = 0; run < 4; run += 1) {
+    const t = await setUp([note]);
+    await t.set(t.owner, minute, note, text('mine'));
+    const write = (person: Person, value: string) =>
+      t.prepare<RecordAttributes>(person, 0, ({ fields }) => {
+        fields[note.id] = text(value);
+      });
+    const sends = [
+      await write(t.editor, 'theirs'),
+      await write(t.owner, 'mine goes on'),
+    ];
+    for (const send of run % 2 ? sends.reverse() : sends) await send();
+    expect(await written(t)).toEqual(
+      expect.arrayContaining(['theirs', 'mine goes on'])
+    );
+  }
+  // The other one had arrived when this one was kept over it.
+  const t = await setUp([note]);
+  await t.set(t.owner, minute, note, text('mine'));
+  await t.set(t.editor, minute, note, text('theirs'));
+  await t.set(t.owner, 0, note, text('mine goes on'));
+  expect(await written(t)).toEqual(
+    expect.arrayContaining(['theirs', 'mine goes on'])
+  );
 });
 
 it('lists what one person lost on two devices', async () => {

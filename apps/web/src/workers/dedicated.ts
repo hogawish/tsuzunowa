@@ -2,6 +2,13 @@ import * as Comlink from 'comlink';
 
 import { eventBus } from '@colanode/client/lib';
 import {
+  announceChange,
+  forgetFinishedChanges,
+  noteFinishedChange,
+  readFinishedChange,
+} from '@colanode/client/lib/finished-changes';
+import { getRepeat } from '@colanode/client/lib/repeat-change';
+import {
   enableSyncMetrics,
   syncMetrics,
   syncMetricsWorkerName,
@@ -24,11 +31,12 @@ import {
 import {
   BroadcastInitMessage,
   BroadcastMessage,
-  BroadcastMutationMessage,
   BroadcastQueryMessage,
   BroadcastQueryUnsubscribeMessage,
   ColanodeWorkerApi,
+  ChangeRequest,
   PendingPromise,
+  unknownChange,
   workerDeadline,
 } from '@colanode/web/lib/types';
 import { WebBootstrapService } from '@colanode/web/services/bootstrap';
@@ -42,6 +50,8 @@ const pendingPromises = new Map<string, PendingPromise>();
 const deadlines = new Map<string, ReturnType<typeof setTimeout>>();
 const subscriptions = new Map<string, QueryInput>();
 const retiredLeaders = new Set<string>();
+/** The tab that had the database is gone, and the next one has not answered. */
+let isBetweenLeaders = false;
 
 const fs = new WebFileSystem();
 const path = new WebPathService();
@@ -54,6 +64,8 @@ let activeRequests = 0;
 let requestedHandoffFor: string | undefined;
 let handoffDeadline = 0;
 const takeoverCooldown = 30_000;
+const lastAnswersWait = 1_000;
+const answersKept = 100;
 
 const canReportStartup =
   typeof self !== 'undefined' &&
@@ -115,7 +127,7 @@ function setPending(id: string, pending: PendingPromise) {
     setTimeout(() => {
       const error = new Error(
         pending.type === 'mutation'
-          ? 'The result of this change is unknown. Check the data before trying again.'
+          ? unknownChange
           : 'The local database did not respond. Try again or close an unresponsive tab.'
       );
       error.name = workerDeadline;
@@ -165,6 +177,14 @@ const initializeOwner = async () => {
   recordStartupStage('migrate-start');
   await candidate.migrate();
   recordStartupStage('migrate-end');
+  // Syncing starts with init, and lists on screen only learn of changes here.
+  eventBus.subscribe((event) => {
+    broadcastMessage({
+      type: 'event',
+      windowId,
+      event,
+    });
+  });
   recordStartupStage('init-start');
   await candidate.init();
   recordStartupStage('init-end');
@@ -190,13 +210,7 @@ const initializeOwner = async () => {
     result: appInitOutput,
   });
 
-  eventBus.subscribe((event) => {
-    broadcastMessage({
-      type: 'event',
-      windowId,
-      event,
-    });
-  });
+  void forgetFinishedChanges(candidate).catch(() => {});
   restoreSubscriptions();
 
   for (const [id, pending] of pendingPromises)
@@ -237,9 +251,15 @@ async function settleTakeoverRequest(
           owner.mediator.unsubscribeQuery(pending.key, pending.windowId);
         break;
       case 'mutation':
-        throw new Error(
-          'The result of this change is unknown. Check the data before trying again.'
+        pending.resolve(
+          await withOwnerRequest(() =>
+            makeChange(owner, pending.input, {
+              id: pending.mutationId,
+              repeated: pending.repeated || !pending.unsent,
+            })
+          )
         );
+        break;
     }
   } catch (error) {
     pending.reject(
@@ -310,6 +330,107 @@ const replayPendingReads = () => {
   }
 };
 
+/** Changes asked for by id, which may be asked for again. */
+const answers = new Map<string, Promise<MutationResult<MutationInput>>>();
+const answered: string[] = [];
+
+/** Makes a change once, however often it is asked for. */
+const makeChange = (
+  owner: AppService,
+  input: MutationInput,
+  { id, repeated }: ChangeRequest
+): Promise<MutationResult<MutationInput>> => {
+  const repeat = getRepeat(input);
+  if (repeat === 'freely') return owner.mediator.executeMutation(input);
+  const known = answers.get(id);
+  if (known) return known;
+
+  const make = async () => {
+    if (repeated && repeat === 'never') throw new Error(unknownChange);
+    const finished = repeated ? await readFinishedChange(owner, id) : null;
+    const result = finished ?? (await owner.mediator.executeMutation(input));
+    if (repeated)
+      await announceChange(owner, input, result).catch(() => {
+        console.warn('Could not show a change that was made before.');
+      });
+    if (repeat === 'if-unfinished' && result.success && !finished) {
+      // Nobody waits for this: it only matters when the answer gets lost.
+      void noteFinishedChange(owner, id, result).catch(() => {
+        console.warn('Could not note a change.');
+      });
+    }
+    return result;
+  };
+  const answer = make();
+  answers.set(id, answer);
+  const settle = () => {
+    answered.push(id);
+    if (answered.length > answersKept) answers.delete(answered.shift()!);
+  };
+  answer.then(settle, settle);
+  return answer;
+};
+
+const sendMutation = (
+  input: MutationInput,
+  request?: ChangeRequest
+): Promise<MutationResult<MutationInput>> =>
+  new Promise((resolve, reject) => {
+    const mutationId = request?.id ?? generateId(IdType.Mutation);
+    const repeated = request?.repeated;
+    setPending(mutationId, {
+      type: 'mutation',
+      mutationId,
+      input,
+      unsent: isBetweenLeaders,
+      repeated,
+      resolve,
+      reject,
+    });
+    if (!isBetweenLeaders)
+      broadcastMessage({
+        type: 'mutation',
+        leaderId,
+        mutationId,
+        input,
+        repeated,
+      });
+  });
+
+const sendWaitingMutations = () => {
+  for (const pending of pendingPromises.values()) {
+    if (pending.type !== 'mutation' || !pending.unsent) continue;
+    pending.unsent = false;
+    const { mutationId, input, repeated } = pending;
+    broadcastMessage({
+      type: 'mutation',
+      leaderId,
+      mutationId,
+      input,
+      repeated,
+    });
+  }
+};
+
+/** What was sent to it may have been done, and the next one finds out. */
+const leaderLeft = (id: string) => {
+  retiredLeaders.add(id);
+  leaderId = undefined;
+  isBetweenLeaders = true;
+  const unanswered: string[] = [];
+  for (const [requestId, pending] of pendingPromises) {
+    if (pending.type !== 'mutation' || pending.unsent) continue;
+    if (getRepeat(pending.input) === 'never') unanswered.push(requestId);
+    else Object.assign(pending, { unsent: true, repeated: true });
+  }
+  if (unanswered.length === 0) return;
+  // Its last answers can arrive after the word that it is gone.
+  setTimeout(() => {
+    for (const requestId of unanswered)
+      takePending(requestId)?.reject(new Error(unknownChange));
+  }, lastAnswersWait);
+};
+
 const handleMessage = async (message: BroadcastMessage) => {
   if (yielding) return;
   if (message.type === 'owner.handoff.request') {
@@ -329,10 +450,10 @@ const handleMessage = async (message: BroadcastMessage) => {
     }
     return;
   }
+  // A change is only ever given to one owner, so its answer is always right.
   if (
     (message.type === 'query_result' ||
       message.type === 'query_and_subscribe_result' ||
-      message.type === 'mutation_result' ||
       message.type === 'request_error') &&
     message.leaderId &&
     leaderId &&
@@ -370,7 +491,10 @@ const handleMessage = async (message: BroadcastMessage) => {
       type: 'mutation_result',
       leaderId: windowId,
       mutationId: message.mutationId,
-      result: await owner.mediator.executeMutation(message.input),
+      result: await makeChange(owner, message.input, {
+        id: message.mutationId,
+        repeated: message.repeated,
+      }),
     }));
   } else if (message.type === 'query') {
     if (
@@ -411,6 +535,7 @@ const handleMessage = async (message: BroadcastMessage) => {
       ),
     }));
   } else if (message.type === 'window.closed') {
+    if (!app && message.windowId === leaderId) leaderLeft(message.windowId);
     app?.mediator.unsubscribeWindow(message.windowId);
   } else if (message.type === 'query_unsubscribe') {
     if (!app) {
@@ -426,8 +551,10 @@ const handleMessage = async (message: BroadcastMessage) => {
       message.leaderId !== leaderId &&
       !retiredLeaders.has(message.leaderId)
     ) {
-      if (leaderId) retiredLeaders.add(leaderId);
+      if (leaderId) leaderLeft(leaderId);
       leaderId = message.leaderId;
+      isBetweenLeaders = false;
+      sendWaitingMutations();
       replayPendingReads();
       restoreSubscriptions();
     }
@@ -462,7 +589,11 @@ const handleMessage = async (message: BroadcastMessage) => {
   } else if (message.type === 'request_error') {
     const pending = takePending(message.requestId);
     pending?.reject(
-      new Error('The local database could not complete the request.')
+      new Error(
+        message.isUnknown
+          ? unknownChange
+          : 'The local database could not complete the request.'
+      )
     );
   }
 };
@@ -480,11 +611,12 @@ async function withOwnerRequest<T>(execute: () => Promise<T>): Promise<T> {
 async function respond(id: string, execute: () => Promise<BroadcastMessage>) {
   try {
     broadcastMessage(await withOwnerRequest(execute));
-  } catch {
+  } catch (error) {
     broadcastMessage({
       type: 'request_error',
       requestId: id,
       leaderId: windowId,
+      isUnknown: error instanceof Error && error.message === unknownChange,
     });
   }
 }
@@ -565,31 +697,10 @@ const api: ColanodeWorkerApi = {
   async reset() {
     await withOwnerRequest(() => fs.reset());
   },
-  async executeMutation(input) {
+  async executeMutation(input, request) {
     if (yielding) throw new Error('The local database connection changed.');
     if (!appInitOutput) {
-      const mutationId = generateId(IdType.Mutation);
-      const message: BroadcastMutationMessage = {
-        type: 'mutation',
-        leaderId,
-        mutationId,
-        input,
-      };
-
-      const promise = new Promise<MutationResult<MutationInput>>(
-        (resolve, reject) => {
-          setPending(mutationId, {
-            type: 'mutation',
-            mutationId,
-            input,
-            resolve,
-            reject,
-          });
-        }
-      );
-
-      broadcastMessage(message);
-      return promise;
+      return sendMutation(input, request);
     }
 
     if (!app || appInitOutput !== 'success') {
@@ -597,7 +708,9 @@ const api: ColanodeWorkerApi = {
     }
 
     const owner = app;
-    return withOwnerRequest(() => owner.mediator.executeMutation(input));
+    return withOwnerRequest(() =>
+      makeChange(owner, input, request ?? { id: generateId(IdType.Mutation) })
+    );
   },
   async executeQuery(input) {
     if (yielding) throw new Error('The local database connection changed.');
@@ -673,9 +786,8 @@ const api: ColanodeWorkerApi = {
   publish(event) {
     eventBus.publish(event);
   },
-  async saveTempFile(file) {
+  async saveTempFile(file, id = generateId(IdType.TempFile)) {
     return withOwnerRequest(async () => {
-      const id = generateId(IdType.TempFile);
       const extension = path.extension(file.name);
       const mimeType = file.type;
       const subtype = extractFileSubtype(mimeType);
@@ -699,28 +811,7 @@ const api: ColanodeWorkerApi = {
       if (app && appInitOutput === 'success') {
         await app.mediator.executeMutation(input);
       } else {
-        const mutationId = generateId(IdType.Mutation);
-        const message: BroadcastMutationMessage = {
-          type: 'mutation',
-          leaderId,
-          mutationId,
-          input,
-        };
-
-        const promise = new Promise<MutationResult<MutationInput>>(
-          (resolve, reject) => {
-            setPending(mutationId, {
-              type: 'mutation',
-              mutationId,
-              input,
-              resolve,
-              reject,
-            });
-          }
-        );
-
-        broadcastMessage(message);
-        await promise;
+        await sendMutation(input);
       }
 
       const url = await fs.url(filePath);

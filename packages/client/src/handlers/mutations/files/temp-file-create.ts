@@ -6,9 +6,7 @@ import {
 } from '@colanode/client/mutations';
 import { AppService } from '@colanode/client/services/app-service';
 
-export class TempFileCreateMutationHandler
-  implements MutationHandler<TempFileCreateMutationInput>
-{
+export class TempFileCreateMutationHandler implements MutationHandler<TempFileCreateMutationInput> {
   private readonly app: AppService;
 
   constructor(app: AppService) {
@@ -32,7 +30,9 @@ export class TempFileCreateMutationHandler
         created_at: new Date().toISOString(),
         opened_at: new Date().toISOString(),
       })
-      .onConflict((oc) => oc.doNothing())
+      .onConflict((oc) =>
+        oc.column('id').doUpdateSet({ opened_at: new Date().toISOString() })
+      )
       .executeTakeFirst();
 
     if (!createdTempFile) {

@@ -32,6 +32,18 @@ const leafBlockTypes = new Set([
   EditorNodeTypes.CodeBlock,
 ]);
 
+/** Where an editor holds the attributes that this version does not know. */
+export const KEPT_ATTRS = 'keptAttrs';
+
+const withKeptAttrs = (
+  attrs: Record<string, unknown> | null | undefined
+): Record<string, unknown> | undefined => {
+  if (!attrs || !Object.hasOwn(attrs, KEPT_ATTRS)) return attrs ?? undefined;
+  const { [KEPT_ATTRS]: kept, ...known } = attrs;
+  const all = { ...(kept as Record<string, unknown> | null), ...known };
+  return Object.keys(all).length > 0 ? all : undefined;
+};
+
 export const mapContentsToBlocks = (
   parentId: string,
   contents: JSONContent[],
@@ -78,9 +90,10 @@ const mapAndPushContentToBlock = (
 
   const id = getIdFromContent(content);
   const index = indexMap.get(id);
+  const allAttrs = withKeptAttrs(content.attrs);
   const attrs =
-    (content.attrs &&
-      Object.entries(content.attrs).filter(
+    (allAttrs &&
+      Object.entries(allAttrs).filter(
         // What a block has when nothing was chosen is left out, so saving a
         // page does not rewrite every block in it.
         ([key, value]) =>
@@ -132,11 +145,11 @@ const mapContentsToBlockLeafs = (
     nodeBlocks.push({
       type: content.type,
       text: content.text,
-      attrs: content.attrs,
+      attrs: withKeptAttrs(content.attrs),
       marks: content.marks?.map((mark) => {
         return {
           type: mark.type,
-          attrs: mark.attrs,
+          attrs: withKeptAttrs(mark.attrs),
         };
       }),
     });
@@ -391,9 +404,9 @@ export const getRelativeSelection = (
   }
 
   if (selection instanceof TextSelection) {
-    const { $from, $head } = selection;
+    const { $anchor, $head } = selection;
 
-    const anchor = findBlockFromPos($from);
+    const anchor = findBlockFromPos($anchor);
     const head = findBlockFromPos($head);
 
     if (anchor && head) {
@@ -446,11 +459,9 @@ export const restoreRelativeSelection = (
       return;
     }
 
-    const anchorTextSize = anchorNode.textContent?.length ?? 0;
-    const headTextSize = headNode.textContent?.length ?? 0;
-
-    const anchorOffset = Math.min(anchor.offset, anchorTextSize);
-    const headOffset = Math.min(head.offset, headTextSize);
+    // A line break or a mention takes up a place as well.
+    const anchorOffset = Math.min(anchor.offset, anchorNode.content.size);
+    const headOffset = Math.min(head.offset, headNode.content.size);
 
     const anchorAbsolutePos = anchorNodePos + 1 + anchorOffset;
     const headAbsolutePos = headNodePos + 1 + headOffset;

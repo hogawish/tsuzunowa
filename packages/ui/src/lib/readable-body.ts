@@ -1,6 +1,8 @@
 import type { JSONContent } from '@tiptap/core';
 import type { Mark, Node, Schema } from '@tiptap/pm/model';
 
+import { keepUnknownAttrs } from '@colanode/ui/lib/kept-attrs';
+
 /** The nodes of the parts that this version knows, and of what is in them. */
 const readParts = (schema: Schema, content: JSONContent): Node[] => {
   const type = schema.nodes[content.type ?? ''];
@@ -37,7 +39,10 @@ export const readBody = (
   content: JSONContent
 ): { doc: Node; readable: boolean } => {
   try {
-    return { doc: schema.nodeFromJSON(content), readable: true };
+    return {
+      doc: schema.nodeFromJSON(keepUnknownAttrs(schema, content)),
+      readable: true,
+    };
   } catch {
     const parts = (content.content ?? []).flatMap((child) =>
       readParts(schema, child)

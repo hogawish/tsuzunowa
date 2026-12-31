@@ -141,16 +141,21 @@ export class UpdateLog {
   // Without this what was deleted would no longer say where it was.
   private readonly doc = new Y.Doc({ gc: false });
 
-  private constructor(private readonly updates: Uint8Array[]) {
+  private constructor(
+    private readonly updates: Uint8Array[],
+    private readonly bodyId: string | undefined
+  ) {
     this.decoded = updates.map((update) => Y.decodeUpdate(update));
     this.lost = [];
   }
 
+  /** Give `bodyId` for a body, as for `YDoc`. */
   public static async read(
     updates: Uint8Array[],
-    pause: () => Promise<void> = async () => {}
+    pause: () => Promise<void> = async () => {},
+    bodyId?: string
   ): Promise<UpdateLog> {
-    const log = new UpdateLog(updates);
+    const log = new UpdateLog(updates, bodyId);
     await log.apply(pause);
     log.lost.push(...log.findLost());
     return log;
@@ -444,7 +449,7 @@ export class UpdateLog {
         await pause();
         const view = addView(one);
         state ??= now.getState();
-        const doc = new YDoc(state);
+        const doc = new YDoc(state, this.bodyId);
         const since = [...known].filter((update) => update >= at);
         for (const update of since.sort((a, b) => a - b))
           doc.applyUpdate(this.updates[update]!);
@@ -478,7 +483,7 @@ export class UpdateLog {
   ): Promise<void> {
     const wanted = new Set(points);
     const last = Math.max(-1, ...wanted);
-    const doc = new YDoc();
+    const doc = new YDoc(null, this.bodyId);
     for (let index = 0; index <= last; index += 1) {
       if (wanted.has(index)) await show(index, doc);
       if (index < this.updates.length) doc.applyUpdate(this.updates[index]!);

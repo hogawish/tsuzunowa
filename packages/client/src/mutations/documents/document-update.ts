@@ -3,6 +3,8 @@ export type DocumentUpdateMutationInput = {
   userId: string;
   documentId: string;
   update: string;
+  /** What the window that made this edit can work with. See `BODY_FORM`. */
+  form?: number;
 };
 
 export type DocumentUpdateMutationOutput = {

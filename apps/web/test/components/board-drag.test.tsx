@@ -244,6 +244,7 @@ it('moves a card inside an embedded database and ignores cancelled and cross-vie
     recordId: 'record',
     databaseId: 'database',
     fieldId: 'status',
+    before: { type: 'string', value: 'todo' },
     value: { type: 'string', value: 'done' },
   });
   expect(editor.getJSON()).toEqual(content);

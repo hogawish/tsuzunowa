@@ -8,6 +8,7 @@ import { initRedis, redis } from '@colanode/server/data/redis';
 import { suspendAccount } from '@colanode/server/lib/account-suspension';
 import { runAsActor } from '@colanode/server/lib/change-actor';
 import { config } from '@colanode/server/lib/config';
+import { eventBus } from '@colanode/server/lib/event-bus';
 
 const USAGE = `Usage:
   account-suspensions export          Print the address of every suspended account.
@@ -83,7 +84,13 @@ const applyList = async (path: string) => {
       }
     }
   }
-  if (clustered) await redis.close();
+  if (clustered) {
+    if (!(await eventBus.flush(10_000)))
+      print(
+        'The running servers could not be told. Restart them to end the open sessions.'
+      );
+    if (redis.isOpen) redis.destroy();
+  }
   print(`${emails.length - missed} of ${emails.length} are suspended.`);
   if (missed > 0) process.exitCode = 2;
 };
