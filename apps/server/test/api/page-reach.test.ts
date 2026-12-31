@@ -10,8 +10,9 @@ import {
   type NodeAttributes,
   richTextContentSchema,
 } from '@colanode/core';
-import { encodeState, YDoc } from '@colanode/crdt';
+import { decodeState, encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
+import { config } from '@colanode/server/lib/config';
 import {
   getUserGrantRoles,
   getUserSpaceGroupRoles,
@@ -258,12 +259,15 @@ const setup = async () => {
     folder,
     table: database_,
     record,
+    rowPage,
+    beside,
     besideTable,
     manager,
     reader,
     other,
     outside,
     change,
+    write,
     makeRow,
     makePage,
     remove,
@@ -306,6 +310,13 @@ describe('a page share that reaches everything below', () => {
     };
 
     expect(await states(f.outside.headers)).toEqual([]);
+    const partial = await app.inject({
+      method: 'POST',
+      url: `${base}/partial-sync/v1`,
+      headers: f.outside.headers,
+      payload: { rootId: f.space, stream: 'nodes' },
+    });
+    expect(partial.json()).toEqual({ status: 'unavailable' });
     // A retained flag can exist after the recipient loses Space access.
     await database
       .updateTable('page_shares')
@@ -323,6 +334,133 @@ describe('a page share that reaches everything below', () => {
       headers: f.outside.headers,
     });
     expect(legacy.statusCode, legacy.body).toBe(200);
+  });
+
+  it('delivers only confirmed page scope and invalidates its cursor on archive or revocation', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      expect((await f.share(f.given, f.outside.id)).statusCode).toBe(200);
+      const base = `/client/v1/workspaces/${f.workspaceId}`;
+      const read = async (payload: object = {}) => {
+        const response = await app.inject({
+          method: 'POST',
+          url: `${base}/partial-sync/v1`,
+          headers: f.outside.headers,
+          payload: { rootId: f.space, stream: 'nodes', ...payload },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        return response.json<{
+          status: string;
+          generation: string;
+          anchors: string[];
+          cursor: string;
+          items: { id: string; state: string | null }[];
+        }>();
+      };
+      const grant = () =>
+        database
+          .updateTable('page_shares')
+          .where('page_id', '=', f.given)
+          .where('viewer_id', '=', f.outside.id);
+
+      await grant().set({ include_everything: true }).execute();
+      expect(await read()).toEqual({ status: 'unavailable' });
+      expect(await read({ rootId: f.besideTable })).toEqual({
+        status: 'unavailable',
+      });
+      await grant().set({ partial_sync_root_id: f.space }).execute();
+
+      const first = await read();
+      expect(first.status).toBe('ok');
+      expect(first.anchors).toEqual([f.given]);
+      const ids = first.items.map(({ id }) => id);
+      expect(ids).toEqual(
+        expect.arrayContaining([f.given, f.folder, f.table, f.record])
+      );
+      expect(ids).not.toContain(f.besideTable);
+      expect(ids).not.toContain(f.space);
+      const anchor = first.items.find(({ id }) => id === f.given)?.state;
+      if (!anchor) throw new Error('Expected the shared page checkpoint');
+      expect(new YDoc(decodeState(anchor)).getObject()).toMatchObject({
+        name: 'Given',
+        parentId: f.space,
+      });
+      expect(await f.change(f.manager, f.given, { name: 'Current name' })).toBe(
+        MutationStatus.CREATED
+      );
+      const changed = await read({
+        generation: first.generation,
+        after: first.cursor,
+      });
+      expect(changed.generation).toBe(first.generation);
+      expect(changed.items.map(({ id }) => id)).toEqual([f.given]);
+      const updated = changed.items[0]?.state;
+      if (!updated) throw new Error('Expected the updated checkpoint');
+      expect(
+        Buffer.from(decodeState(updated)).includes(Buffer.from('Given'))
+      ).toBe(false);
+      expect(new YDoc(decodeState(updated)).getObject()).toMatchObject({
+        name: 'Current name',
+      });
+      expect(
+        await f.change(f.manager, f.beside, { name: 'Unshared update' })
+      ).toBe(MutationStatus.CREATED);
+      const gap = await read({
+        generation: changed.generation,
+        after: changed.cursor,
+      });
+      expect(gap.items).toEqual([]);
+      expect(BigInt(gap.cursor) > BigInt(changed.cursor)).toBe(true);
+
+      expect(await f.write(f.manager, f.rowPage)).toBe(MutationStatus.CREATED);
+      expect(await f.write(f.manager, f.beside)).toBe(MutationStatus.CREATED);
+      const documents = await read({ stream: 'documents' });
+      expect(documents.items.map(({ id }) => id)).toEqual([f.rowPage]);
+      expect(documents.items[0]?.state).toEqual(expect.any(String));
+      const hidden = await app.inject({
+        method: 'POST',
+        url: `${base}/node-states`,
+        headers: f.outside.headers,
+        payload: { ids: [f.space, f.besideTable, generateId(IdType.Page)] },
+      });
+      expect(hidden.json()).toEqual({ states: [] });
+
+      await database
+        .insertInto('node_archives')
+        .values({
+          node_id: f.folder,
+          workspace_id: f.workspaceId,
+          archived_at: new Date(),
+          archived_by: f.manager.id,
+        })
+        .execute();
+      const reset = await read({
+        generation: gap.generation,
+        after: gap.cursor,
+      });
+      expect(reset).toEqual({
+        status: 'reset',
+        generation: expect.any(String),
+      });
+      expect(reset.generation).not.toBe(first.generation);
+      expect((await read()).items.map(({ id }) => id)).toEqual([f.given]);
+
+      await grant().set({ include_everything: false }).execute();
+      expect(await read({ generation: reset.generation })).toEqual({
+        status: 'unavailable',
+      });
+      await grant().set({ include_everything: true }).execute();
+      expect(await read()).toEqual({ status: 'unavailable' });
+      const available = await app.inject({
+        url: `${base}/partial-sync/v1/roots`,
+        headers: f.outside.headers,
+      });
+      expect(available.json()).toEqual({ roots: [] });
+    } finally {
+      config.partialPageSync = original;
+    }
   });
 
   it('lets a person who sees the space edit below the page and nowhere else', async () => {
@@ -352,6 +490,92 @@ describe('a page share that reaches everything below', () => {
     const ended = await f.editsBelow(f.reader);
     expect(ended).toEqual(every(ended, MutationStatus.FORBIDDEN));
     expect(await f.pageRoles(f.reader)).toBeUndefined();
+  });
+
+  it('requires confirmation for each group recipient and loses it when they leave', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      const group = await f.manage({
+        action: 'create',
+        name: 'Partial readers',
+        description: '',
+      });
+      expect(group.statusCode, group.body).toBe(200);
+      const { groupId } = group.json<{ groupId: string }>();
+      expect(
+        (
+          await f.manage({
+            action: 'member.add',
+            groupId,
+            targetUserId: f.outside.id,
+          })
+        ).statusCode
+      ).toBe(200);
+      expect(
+        (
+          await f.manage({
+            action: 'grant.set',
+            groupId,
+            targetId: f.given,
+            role: 'viewer',
+          })
+        ).statusCode
+      ).toBe(200);
+      // Model an existing reaching grant. The new delivery still needs explicit consent.
+      await database
+        .updateTable('workspace_group_grants')
+        .set({ include_everything: true })
+        .where('group_id', '=', groupId)
+        .where('target_id', '=', f.given)
+        .execute();
+      const roots = async () => {
+        const response = await app.inject({
+          url: `/client/v1/workspaces/${f.workspaceId}/partial-sync/v1/roots`,
+          headers: f.outside.headers,
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        return response.json<{
+          roots: { rootId: string; anchors: string[] }[];
+        }>().roots;
+      };
+      expect(await roots()).toEqual([]);
+      await database
+        .insertInto('group_partial_sync_consents')
+        .values({
+          group_id: groupId,
+          user_id: f.outside.id,
+          page_id: f.given,
+          root_id: f.space,
+        })
+        .execute();
+      expect(await roots()).toMatchObject([
+        { rootId: f.space, anchors: [f.given] },
+      ]);
+      expect(
+        (
+          await f.manage({
+            action: 'member.remove',
+            groupId,
+            targetUserId: f.outside.id,
+          })
+        ).statusCode
+      ).toBe(200);
+      expect(await roots()).toEqual([]);
+      expect(
+        (
+          await f.manage({
+            action: 'member.add',
+            groupId,
+            targetUserId: f.outside.id,
+          })
+        ).statusCode
+      ).toBe(200);
+      expect(await roots()).toEqual([]);
+    } finally {
+      config.partialPageSync = original;
+    }
   });
 
   it('keeps the reach of every share that did not ask for more', async () => {

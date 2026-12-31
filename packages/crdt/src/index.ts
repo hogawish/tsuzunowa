@@ -10,11 +10,14 @@ import {
   blockSchema,
   databaseViewSortAttributesSchema,
   richTextContentSchema,
+  getIdType,
+  IdType,
   ZOD_TEXT_DESCRIPTION,
 } from '@colanode/core';
 
 import { writeLeaves } from './block-text';
 import {
+  canCheckpointBody,
   prepareBlockText,
   readBody,
   removeBlock,
@@ -41,6 +44,50 @@ export const mergeUpdates = (updates: Uint8Array[]) => {
 
 const ORIGIN = 'this';
 
+const objectIdTypes = new Set(Object.values(IdType));
+const knownDeletedKeys = new Set([
+  'type',
+  'id',
+  'name',
+  'parentId',
+  'index',
+  'avatar',
+  'locked',
+  'attrs',
+  'metadata',
+  'publicationId',
+  'coverFileId',
+  'content',
+  'blocks',
+  'removed',
+  'databaseId',
+  'fields',
+  'options',
+  'nameField',
+  'previous',
+]);
+
+const canCheckpointKeys = (doc: Y.Doc): boolean => {
+  for (const structs of doc.store.clients.values()) {
+    for (const struct of structs) {
+      if (!(struct instanceof Y.Item) || !struct.deleted || !struct.parentSub) {
+        continue;
+      }
+      // GC can remove the value of a map item while retaining its key.
+      const key = struct.parentSub;
+      if (struct.parent instanceof Y.Map && struct.parent.has(key)) continue;
+      if (knownDeletedKeys.has(key)) continue;
+      if (
+        /^[0-9a-hjkmnp-tv-z]{26}[a-z]{2}$/.test(key) &&
+        objectIdTypes.has(getIdType(key))
+      )
+        continue;
+      return false;
+    }
+  }
+  return true;
+};
+
 // Each gets a new id from the one person who makes it. Undoing that takes a
 // block away, and sorts apply in the order in which they were made.
 const MADE_BY_ONE = new Set<unknown>([
@@ -56,13 +103,24 @@ export class YDoc {
 
   /** Re-encode complete state with GC enabled, preserving the original CRDT IDs. */
   public static createSyncCheckpoint(
-    updates: Uint8Array[]
+    updates: Uint8Array[],
+    acceptsObject?: (object: unknown) => boolean,
+    bodyId?: string
   ): Uint8Array | null {
-    const checkpoint = new YDoc();
+    if (!updates.length) return null;
+    const checkpoint = new YDoc(null, bodyId);
     try {
       for (const update of updates) checkpoint.applyUpdate(update);
       // Yjs would also serialize pending data, which has not undergone GC.
-      if (checkpoint.doc.store.pendingStructs || checkpoint.doc.store.pendingDs) {
+      if (
+        checkpoint.doc.store.pendingStructs ||
+        checkpoint.doc.store.pendingDs ||
+        checkpoint.doc.share.size !== 1 ||
+        (bodyId && !canCheckpointBody(checkpoint.doc.getMap('object'))) ||
+        (acceptsObject &&
+          (!acceptsObject(checkpoint.getObject()) ||
+            !canCheckpointKeys(checkpoint.doc)))
+      ) {
         return null;
       }
       return checkpoint.getState();

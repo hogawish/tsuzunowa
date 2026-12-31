@@ -109,7 +109,8 @@ export const readUserGrants = async (
   workspaceId: string,
   userId: string,
   db: Kysely<DatabaseSchema> = database,
-  lock = false
+  lock = false,
+  partialRootId?: string
 ): Promise<{ spaceRoles: GroupRoles; pages: ReachingGrant[] }> => {
   const grants = await getUserGroupGrants(workspaceId, userId, db, lock);
   const spaceRoles: GroupRoles = {};
@@ -120,7 +121,7 @@ export const readUserGrants = async (
         grant.role
       ) as GroupRole;
 
-  const shares = db
+  let shares = db
     .selectFrom('page_shares as share')
     .innerJoin('users as user', 'user.id', 'share.viewer_id')
     .innerJoin('workspaces as workspace', 'workspace.id', 'user.workspace_id')
@@ -131,10 +132,32 @@ export const readUserGrants = async (
     .where('user.status', '=', UserStatus.Active)
     .where('user.role', '!=', 'none')
     .where('workspace.status', '=', WorkspaceStatus.Active);
+
+  // This mode is for the partial read feed only. In particular it must not
+  // add page roles to a mutation's normal authorization context.
+  let confirmedGroupPages: Set<string> | undefined;
+  if (partialRootId) {
+    shares = shares.where('share.partial_sync_root_id', '=', partialRootId);
+    const confirmations = await db
+      .selectFrom('group_partial_sync_consents')
+      .select(['group_id', 'page_id'])
+      .where('user_id', '=', userId)
+      .where('root_id', '=', partialRootId)
+      .execute();
+    confirmedGroupPages = new Set(
+      confirmations.map(({ group_id, page_id }) => `${group_id}/${page_id}`)
+    );
+  }
   const reaching: ReachingGrant[] = [
     ...(await (lock ? shares.forShare(['share']) : shares).execute()),
     ...grants
-      .filter((grant) => grant.type === 'page' && grant.include_everything)
+      .filter(
+        (grant) =>
+          grant.type === 'page' &&
+          grant.include_everything &&
+          (confirmedGroupPages?.has(`${grant.group_id}/${grant.target_id}`) ??
+            true)
+      )
       .map(({ target_id, role, group_id, name }) => ({
         page_id: target_id,
         role,
@@ -142,7 +165,7 @@ export const readUserGrants = async (
         name,
       })),
   ];
-  if (!reaching.length) return { spaceRoles, pages: [] };
+  if (partialRootId || !reaching.length) return { spaceRoles, pages: reaching };
 
   const spaces = await db
     .selectFrom('nodes as page')

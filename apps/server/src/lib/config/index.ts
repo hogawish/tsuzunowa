@@ -44,6 +44,7 @@ const configSchema = z.object({
     .transform(resolveConfigReference),
   pathPrefix: z.string().optional().transform(resolveOptionalConfigReference),
   scopedDocumentSync: z.boolean().default(true),
+  partialPageSync: z.boolean().default(false),
   cors: corsSchema,
   trustedProxies: trustedProxiesConfigSchema,
   account: accountConfigSchema,

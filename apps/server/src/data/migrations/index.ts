@@ -82,6 +82,7 @@ import { createServerOperatorVisits } from './00094-create-server-operator-visit
 import { holdSyncPositions } from './00095-hold-sync-positions';
 import { createDeletedNodes } from './00100-create-deleted-nodes';
 import { addShareEverything } from './00105-add-share-everything';
+import { addPartialSyncConsent } from './00106-partial-sync-consent';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -171,4 +172,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00095_hold_sync_positions': holdSyncPositions,
   '00100_create_deleted_nodes': createDeletedNodes,
   '00105_add_share_everything': addShareEverything,
+  '00106_partial_sync_consent': addPartialSyncConsent,
 };

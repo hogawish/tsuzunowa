@@ -31,7 +31,11 @@ it('re-encodes a live checkpoint without old payloads and keeps both peers edita
   const checkpoint = YDoc.createSyncCheckpoint([firstUpdate, beforeShare]);
   if (!checkpoint) throw new Error('Checkpoint should be complete');
 
-  for (const value of ['OLD_TITLE_MARKER', 'OLD_BODY_MARKER', 'OLD_OPTION_MARKER']) {
+  for (const value of [
+    'OLD_TITLE_MARKER',
+    'OLD_BODY_MARKER',
+    'OLD_OPTION_MARKER',
+  ]) {
     expect(hasText(merged, value)).toBe(true);
     expect(hasText(checkpoint, value)).toBe(false);
   }
@@ -56,7 +60,8 @@ it('re-encodes a live checkpoint without old payloads and keeps both peers edita
 
 it('strips deleted text from an opaque post-share update', () => {
   const author = new Y.Doc({ gc: false });
-  const body = author.getText('body');
+  const body = new Y.Text();
+  author.getMap('object').set('body', body);
   body.insert(0, 'Current');
   const baseline = Y.encodeStateAsUpdate(author);
   const shareVector = Y.encodeStateVector(author);
@@ -70,13 +75,14 @@ it('strips deleted text from an opaque post-share update', () => {
   expect(hasText(checkpoint, 'OFFLINE_REMOVED_MARKER')).toBe(false);
   const compact = new Y.Doc();
   Y.applyUpdate(compact, checkpoint);
-  expect(compact.getText('body').toString()).toBe('Current');
+  expect(compact.getMap('object').get('body')?.toString()).toBe('Current');
   expect(Y.encodeStateVector(compact)).toEqual(Y.encodeStateVector(author));
 });
 
 it('refuses checkpoints with missing struct or deletion dependencies', () => {
   const author = new Y.Doc({ gc: false });
-  const body = author.getText('body');
+  const body = new Y.Text();
+  author.getMap('object').set('body', body);
   body.insert(0, 'BASE_MARKER');
   const baseline = Y.encodeStateAsUpdate(author);
   const vector = Y.encodeStateVector(author);
@@ -91,4 +97,42 @@ it('refuses checkpoints with missing struct or deletion dependencies', () => {
   if (!checkpoint) throw new Error('Dependencies should have been resolved');
   expect(hasText(checkpoint, 'BASE_MARKER')).toBe(false);
   expect(hasText(checkpoint, 'PENDING_MARKER')).toBe(true);
+});
+
+it('refuses an extra Yjs root even when the application object matches', () => {
+  const author = new Y.Doc();
+  author.getMap('object').set('name', 'Shared');
+  author.getText('other').insert(0, 'HIDDEN_ROOT_MARKER');
+  expect(YDoc.createSyncCheckpoint([Y.encodeStateAsUpdate(author)])).toBeNull();
+});
+
+it('withholds a body if a retained removed block still carries attributes', () => {
+  const author = new Y.Doc();
+  const root = author.getMap('object');
+  const blocks = new Y.Map();
+  const image = new Y.Map();
+  root.set('type', 'rich_text');
+  root.set('blocks', blocks);
+  blocks.set('image', image);
+  image.set('type', 'image');
+  image.set('removed', true);
+  image.set('attrs', { name: 'REMOVED_IMAGE_MARKER' });
+  const raw = Y.encodeStateAsUpdate(author);
+  expect(new YDoc(raw, 'body').getObject()).toEqual({
+    type: 'rich_text',
+    blocks: {},
+  });
+  expect(hasText(raw, 'REMOVED_IMAGE_MARKER')).toBe(true);
+  expect(YDoc.createSyncCheckpoint([raw], undefined, 'body')).toBeNull();
+});
+
+it('withholds a checkpoint when GC retains an unrecognized deleted map key', () => {
+  const author = new Y.Doc();
+  const object = author.getMap('object');
+  object.set('name', 'Shared');
+  object.set('REMOVED_MAP_KEY', 'discarded value');
+  object.delete('REMOVED_MAP_KEY');
+  const raw = Y.encodeStateAsUpdate(author);
+  expect(hasText(raw, 'REMOVED_MAP_KEY')).toBe(true);
+  expect(YDoc.createSyncCheckpoint([raw], () => true)).toBeNull();
 });
