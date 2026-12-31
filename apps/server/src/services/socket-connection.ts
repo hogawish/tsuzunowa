@@ -4,6 +4,7 @@ import { WebSocket } from 'ws';
 
 import {
   isChatScopedSync,
+  isOpenDocumentInput,
   Message,
   SynchronizerInput,
   SynchronizerInputMessage,
@@ -68,7 +69,7 @@ type PendingSynchronization = {
   waitingForEvent: boolean;
   fetching?: boolean;
   wakeWindows?: DocumentUpdateWindows;
-  // Null when there is no event, but a held stream to read again.
+  // Null when there is no event, but the stream is to be read again.
   deferredEvent?: Event | null;
   rereadTimer?: NodeJS.Timeout;
   rereadDelay?: number;
@@ -263,7 +264,7 @@ export class SocketConnection {
         const user = await this.getOrCreateUser(message.userId);
         if (traffic) traffic.workspaceId = user?.user.workspaceId;
         const input = user?.synchronizers.get(message.id)?.synchronizer.input;
-        if (user && input?.type === 'document.scoped.updates') {
+        if (user && input && isOpenDocumentInput(input)) {
           this.removePending(user, message.id);
         }
       } else if (
@@ -407,16 +408,82 @@ export class SocketConnection {
     pending.unsubscribe = this.documentUpdates.subscribe(
       user.user.workspaceId,
       synchronizer.input,
-      async (event, windows) => {
-        if (synchronizer.input.type !== 'document.scoped.updates') {
-          await this.wakePending(user, pending, event);
-        } else if (pending.fetching) {
-          pending.wakeWindows = windows;
-        } else {
-          await this.fetchScopedDocument(user, pending, windows);
-        }
-      }
+      (event, windows) => this.wakeRouted(user, pending, event, windows)
     );
+  }
+
+  private async wakeRouted(
+    user: SocketUser,
+    pending: PendingSynchronization,
+    event: Event | null,
+    windows: DocumentUpdateWindows
+  ) {
+    if (!isOpenDocumentInput(pending.synchronizer.input)) {
+      await this.wakePending(user, pending, event);
+    } else if (pending.fetching) {
+      // What others have read already can be older than an event that waits.
+      pending.wakeWindows = event ? windows : new Map();
+    } else {
+      await this.fetchScopedDocument(user, pending, windows);
+    }
+  }
+
+  /**
+   * Makes up for events that did not arrive, as far as they are about what
+   * this account may see. Nothing is assumed about what they were.
+   */
+  public async rereadAccess(): Promise<void> {
+    await Promise.allSettled(this.pendingUsers.values());
+    if (this.closed) return;
+    for (const user of [...this.users.values()]) {
+      const { userId, workspaceId } = user.user;
+      if ((await this.findWatchableWorkspace(userId)) !== workspaceId) {
+        for (const id of user.synchronizers.keys())
+          this.removePending(user, id);
+        this.users.delete(userId);
+        continue;
+      }
+      const rootIds = await this.fetchRootIds(userId);
+      // An event can say the same meanwhile. It is as new as this, or newer.
+      for (const nodeId of [...user.rootIds])
+        if (!rootIds.has(nodeId))
+          await this.handleCollaborationUpdatedEvent({
+            type: 'collaboration.updated',
+            collaboratorId: userId,
+            nodeId,
+            workspaceId,
+          });
+      for (const nodeId of rootIds) user.rootIds.add(nodeId);
+    }
+    if (this.closed) return;
+
+    this.sendMessage({
+      type: 'account.updated',
+      accountId: this.context.accountId,
+    });
+    for (const workspaceId of new Set([
+      ...[...this.users.values()].map(({ user }) => user.workspaceId),
+      ...this.watchedWorkspaces.keys(),
+    ]))
+      await this.handleWorkspaceUpdatedEvent({
+        type: 'workspace.updated',
+        workspaceId,
+      });
+    await this.reread(true, new Map());
+  }
+
+  /** The same for the content. Readers of one document share `windows`. */
+  public async rereadContent(windows: DocumentUpdateWindows): Promise<void> {
+    await this.reread(false, windows);
+  }
+
+  private async reread(access: boolean, windows: DocumentUpdateWindows) {
+    for (const user of [...this.users.values()])
+      for (const pending of [...user.synchronizers.values()]) {
+        const { type } = pending.synchronizer.input;
+        if ((type === 'users' || type === 'collaborations') === access)
+          await this.wakeRouted(user, pending, null, windows);
+      }
   }
 
   private removePending(user: SocketUser, id: string) {
@@ -488,7 +555,7 @@ export class SocketConnection {
       waitingForEvent: false,
     };
     const input = synchronizer.input;
-    if (input.type === 'document.scoped.updates') {
+    if (isOpenDocumentInput(input)) {
       this.setPending(user, pending);
       await this.fetchScopedDocument(user, pending, undefined, traffic);
       return;
@@ -514,7 +581,7 @@ export class SocketConnection {
       if (output === null) {
         pending.waitingForEvent = true;
         this.rereadIfHeld(user, pending);
-        if (pending.deferredEvent)
+        if (pending.deferredEvent !== undefined)
           await this.wakePending(user, pending, pending.deferredEvent);
         if (
           (input.type === 'node.updates' || input.type === 'node.archives') &&
@@ -625,7 +692,7 @@ export class SocketConnection {
     synchronizer: BaseSynchronizer<SynchronizerInput>
   ) {
     const input = synchronizer.input;
-    if (input.type === 'document.scoped.updates') {
+    if (isOpenDocumentInput(input)) {
       return getDocumentSyncAccess(
         user.user.workspaceId,
         user.user.userId,
@@ -665,7 +732,7 @@ export class SocketConnection {
     if (
       (message.input.type === 'record.activity' ||
         message.input.type === 'record.results' ||
-        message.input.type === 'document.scoped.updates') &&
+        isOpenDocumentInput(message.input)) &&
       !isRevision(cursor)
     )
       return { reason: 'invalid-input' };
@@ -769,7 +836,7 @@ export class SocketConnection {
           cursor
         )
       );
-    } else if (message.input.type === 'document.scoped.updates') {
+    } else if (isOpenDocumentInput(message.input)) {
       if (
         typeof message.input.documentId !== 'string' ||
         !/^[A-Za-z0-9_-]{1,30}$/.test(message.input.documentId)
@@ -783,7 +850,10 @@ export class SocketConnection {
           cursor
         )
       );
-    } else if (message.input.type === 'document.updates') {
+    } else if (
+      message.input.type === 'document.updates' ||
+      message.input.type === 'document.updates.text'
+    ) {
       if (!user.rootIds.has(message.input.rootId))
         return { reason: 'root-not-shared' };
       return built(
@@ -838,11 +908,7 @@ export class SocketConnection {
       return null;
     }
 
-    const collaborations = await database
-      .selectFrom('collaborations')
-      .selectAll()
-      .where('collaborator_id', '=', userId)
-      .execute();
+    const rootIds = await this.fetchRootIds(userId);
 
     if (this.closed) return null;
     const addedSocketUser = this.users.get(userId);
@@ -858,15 +924,6 @@ export class SocketConnection {
       deviceId: this.context.deviceId,
     };
 
-    const rootIds = new Set<string>();
-    for (const collaboration of collaborations) {
-      if (collaboration.deleted_at) {
-        continue;
-      }
-
-      rootIds.add(collaboration.node_id);
-    }
-
     const socketUser: SocketUser = {
       user: connectedUser,
       rootIds,
@@ -875,6 +932,16 @@ export class SocketConnection {
 
     this.users.set(userId, socketUser);
     return socketUser;
+  }
+
+  private async fetchRootIds(userId: string): Promise<Set<string>> {
+    const collaborations = await database
+      .selectFrom('collaborations')
+      .select('node_id')
+      .where('collaborator_id', '=', userId)
+      .where('deleted_at', 'is', null)
+      .execute();
+    return new Set(collaborations.map(({ node_id }) => node_id));
   }
 
   private handleAccountUpdatedEvent(event: AccountUpdatedEvent) {

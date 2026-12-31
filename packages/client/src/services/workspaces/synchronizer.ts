@@ -8,6 +8,8 @@ import { SyncWaitError } from '@colanode/client/lib/sync-wait';
 import { AccountSocket } from '@colanode/client/services/accounts/account-socket';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
+  isOpenDocumentInput,
+  readsBlockText,
   SynchronizerOutputMessage,
   SynchronizerInputMessage,
   SynchronizerInput,
@@ -127,9 +129,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   }
 
   private get documentId() {
-    return this.input.type === 'document.scoped.updates'
-      ? this.input.documentId
-      : undefined;
+    return isOpenDocumentInput(this.input) ? this.input.documentId : undefined;
   }
 
   public async init() {
@@ -362,7 +362,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       id: this.id,
       type: 'synchronizer.input',
       userId: this.workspace.userId,
-      input: this.input,
+      input: this.requestedInput(),
       cursor: this.cursor.toString(),
       ...((this.input.type === 'node.updates' ||
         this.input.type === 'node.archives') &&
@@ -376,6 +376,18 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     if (sent) {
       this.status = 'waiting';
     }
+  }
+
+  /** A server from before this app knows bodies by their older names only. */
+  private requestedInput(): SynchronizerInput {
+    if (!readsBlockText(this.input)) return this.input;
+    const { server, takesBodies } = this.workspace.account.server;
+    if (!takesBodies && server.state?.lastCheckedSuccessfullyAt)
+      return {
+        ...this.input,
+        type: this.input.type.replace(/\.text$/, ''),
+      } as SynchronizerInput;
+    return this.input;
   }
 
   private requestedCursorKey(): string {

@@ -1,6 +1,7 @@
 import { afterAll, expect, it } from 'vitest';
 
 import {
+  BODY_FORM,
   generateId,
   IdType,
   MutationStatus,
@@ -240,6 +241,7 @@ it('joins invitees as guests, grants only the invited Space and applies the chos
               updateId: generateId(IdType.Update),
               createdAt,
               data: encodeState(delta!),
+              form: BODY_FORM,
             },
           },
         ],

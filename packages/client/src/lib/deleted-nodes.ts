@@ -54,7 +54,10 @@ export const clearDeletedNode = async (
     await trx.deleteFrom('documents').where('id', '=', nodeId).execute();
     return;
   }
-  const content = new YDoc(confirmed.state).getObject<DocumentContent>();
+  const content = new YDoc(
+    confirmed.state,
+    nodeId
+  ).getObject<DocumentContent>();
   await trx
     .updateTable('documents')
     .set({

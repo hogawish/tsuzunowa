@@ -13,16 +13,29 @@ import { createLogger } from '@colanode/server/lib/logger';
 import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
 import { ipRestriction } from '@colanode/server/services/ip-restriction-service';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
+import type { DocumentUpdateWindows } from '@colanode/server/synchronizers/document-updates';
 import { ClientContext, AccountContext } from '@colanode/server/types/api';
 import { SocketContext } from '@colanode/server/types/sockets';
 
 const SOCKET_SETUP_TIMEOUT_MS = 5000;
+// Reading everything again happens on all servers at the same time, so each
+// one leaves the database room for everybody else.
+const REREAD_TOGETHER = 4;
+const REREAD_REST_MS = 20;
+const REREAD_RETRY_MS = 5_000;
+const DEVICES_AT_ONCE = 1_000;
 const getTicketRedisKey = (id: string) => `socket:${id}`;
 const logger = createLogger('server:service:socket-service');
+
+const rest = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms).unref());
 
 class SocketService {
   private readonly connections: Map<string, SocketConnection> = new Map();
   private readonly documentUpdates = new DocumentUpdateRouter();
+
+  private rereading = false;
+  private rereadAgain = false;
 
   constructor() {
     ipRestriction.onApplied(() => this.closeRefused());
@@ -41,6 +54,10 @@ class SocketService {
 
       if (event.type === 'document.updated') return;
       if (event.type === 'ip-restriction.updated') return;
+      if (event.type === 'events.missed') {
+        void this.rereadAll();
+        return;
+      }
       if (event.type === 'document.update.created') {
         this.documentUpdates
           .publish(event)
@@ -63,6 +80,93 @@ class SocketService {
       if (ipRestriction.check(connection.getAddress()) !== 'refused') continue;
       this.connections.delete(deviceId);
       connection.close(IP_NOT_ALLOWED_SOCKET_CODE);
+    }
+  }
+
+  /**
+   * Makes up for events that did not arrive. Who must not see something any
+   * more comes first, on every connection, and the content after that.
+   */
+  private async rereadAll() {
+    if (this.rereading) {
+      this.rereadAgain = true;
+      // Those who were signed out do not wait for the round that is running.
+      await this.closeSignedOut().catch(() => undefined);
+      return;
+    }
+    this.rereading = true;
+    try {
+      do {
+        this.rereadAgain = false;
+        let complete = true;
+        try {
+          await this.closeSignedOut();
+        } catch (error) {
+          complete = false;
+          logger.warn(error, 'Could not look for devices that were signed out');
+        }
+        const windows: DocumentUpdateWindows = new Map();
+        for (const read of [
+          (connection: SocketConnection) => connection.rereadAccess(),
+          (connection: SocketConnection) => connection.rereadContent(windows),
+        ])
+          complete = (await this.forEachConnection(read)) && complete;
+        if (!complete) {
+          this.rereadAgain = true;
+          await rest(REREAD_RETRY_MS);
+        }
+      } while (this.rereadAgain);
+    } finally {
+      this.rereading = false;
+    }
+  }
+
+  /** Tells whether it worked for all of them. */
+  private async forEachConnection(
+    work: (connection: SocketConnection) => Promise<void>
+  ): Promise<boolean> {
+    const connections = [...this.connections.values()];
+    let complete = true;
+    await Promise.all(
+      Array.from({ length: REREAD_TOGETHER }, async () => {
+        for (
+          let connection = connections.shift();
+          connection;
+          connection = connections.shift()
+        ) {
+          try {
+            await work(connection);
+          } catch (error) {
+            complete = false;
+            connection.logEventFailure(error);
+          }
+          await rest(REREAD_REST_MS);
+        }
+      })
+    );
+    return complete;
+  }
+
+  private async closeSignedOut() {
+    const connections = [...this.connections];
+    for (let i = 0; i < connections.length; i += DEVICES_AT_ONCE) {
+      const some = connections.slice(i, i + DEVICES_AT_ONCE);
+      const devices = await database
+        .selectFrom('devices')
+        .select('id')
+        .where(
+          'id',
+          'in',
+          some.map(([deviceId]) => deviceId)
+        )
+        .execute();
+      const known = new Set(devices.map(({ id }) => id));
+      for (const [deviceId, connection] of some) {
+        if (known.has(deviceId)) continue;
+        if (this.connections.get(deviceId) === connection)
+          this.connections.delete(deviceId);
+        connection.close(SESSION_EXPIRED_SOCKET_CODE);
+      }
     }
   }
 

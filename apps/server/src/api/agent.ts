@@ -402,7 +402,10 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             .where('document_id', '=', leaf.id)
             .orderBy('revision')
             .execute();
-          const ydoc = new YDoc(updates.map((row) => row.data));
+          const ydoc = new YDoc(
+            updates.map((row) => row.data),
+            leaf.id
+          );
           const current = doc
             ? richTextContentSchema.safeParse(ydoc.getObject())
             : null;
