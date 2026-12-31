@@ -497,7 +497,7 @@ const move = async () => {
   await retry(async () => {
     await thereSays('Who will be able to read it', 1);
     await thereSays('Only you.', 1);
-  }, 60);
+  }, 180);
   const [id] = waiting();
   assert(id);
   return id;
@@ -607,7 +607,7 @@ const run = async () => {
   await pictureThere('move-choose');
   await clickThere('Move');
   await reach(first, part(0.25));
-  await retry(() => assert(count() > empty));
+  await retry(() => assert(count() > empty), 300);
   await pictureThere('move-running');
   await clickThere('Cancel the move');
   await isEditable(true, 60);

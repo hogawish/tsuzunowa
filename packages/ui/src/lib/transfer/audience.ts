@@ -12,17 +12,10 @@ export type Audience = {
   isPartial: boolean;
 };
 
-const run = async <T>(ask: () => Promise<T>): Promise<T | null> => {
-  try {
-    return await ask();
-  } catch {
-    return null;
-  }
-};
-
 /**
  * Who can read what is put into the last of these nodes, apart from the person
- * who asks. Only somebody who manages a space can see all of it.
+ * who asks. Only somebody who manages a space can see all of it. Throws when it
+ * could not be looked up, which says nothing about who manages the space.
  */
 export const readAudience = async (
   userId: string,
@@ -36,37 +29,30 @@ export const readAudience = async (
   );
   const people = new Map<string, string>();
   const groups = new Map<string, string>();
-  let isPartial = extractNodeRole(path, userId, groupRoles) !== 'admin';
+  const isPartial = extractNodeRole(path, userId, groupRoles) !== 'admin';
   for (const id of Object.keys(extractNodeCollaborators(path)))
     people.set(id, users.get(id) ?? 'Unknown person');
   if (!isPartial)
     for (const node of path) {
-      const target = await run(() =>
-        window.colanode.executeQuery({
-          type: 'group.target',
-          userId,
-          targetId: node.id,
-        })
-      );
-      if (target)
-        for (const grant of target.grants)
-          groups.set(grant.groupId, grant.name);
-      else isPartial = true;
+      const target = await window.colanode.executeQuery({
+        type: 'group.target',
+        userId,
+        targetId: node.id,
+      });
+      for (const grant of target.grants) groups.set(grant.groupId, grant.name);
       if (node.type !== 'page') continue;
-      const shares = await run(() =>
-        window.colanode.executeMutation({
-          type: 'page.share',
-          action: 'list',
-          userId,
-          pageId: node.id,
-        })
-      );
-      if (shares?.success && shares.output.action === 'list') {
-        for (const viewer of shares.output.viewers)
-          people.set(viewer.id, viewer.name);
-        for (const { email } of shares.output.invitations ?? [])
-          people.set(email, `${email} (invited)`);
-      } else isPartial = true;
+      const shares = await window.colanode.executeMutation({
+        type: 'page.share',
+        action: 'list',
+        userId,
+        pageId: node.id,
+      });
+      if (!shares.success) throw new Error(shares.error.message);
+      if (shares.output.action !== 'list') continue;
+      for (const viewer of shares.output.viewers)
+        people.set(viewer.id, viewer.name);
+      for (const { email } of shares.output.invitations ?? [])
+        people.set(email, `${email} (invited)`);
     }
   people.delete(userId);
   const sorted = (names: Map<string, string>) =>

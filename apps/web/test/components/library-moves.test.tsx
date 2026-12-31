@@ -170,6 +170,20 @@ it('says what it means, and moves with one press', async () => {
   );
 });
 
+it('says when the readers could not be looked up, and looks again', async () => {
+  const query = window.colanode.executeQuery;
+  let isAway = true;
+  window.colanode.executeQuery = (async (input: { type: string }) => {
+    if (input.type === 'group.target' && isAway) throw new Error('No answer.');
+    return query(input as never);
+  }) as typeof query;
+  open();
+  await screen.findByText(/This could not be checked/);
+  expect(screen.queryByText(/Only those who manage the space/)).toBeNull();
+  isAway = false;
+  await screen.findByText('Design', {}, { timeout: 8_000 });
+  expect(screen.queryByText(/This could not be checked/)).toBeNull();
+}, 15_000);
 it('does not start when an attachment is too large', async () => {
   maxFileSize = '5';
   open();

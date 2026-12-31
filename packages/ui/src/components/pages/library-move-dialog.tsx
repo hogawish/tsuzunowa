@@ -120,6 +120,7 @@ export const LibraryMoveDialog = ({
     queryKey: ['library-move-audience', userId, path.map((node) => node.id)],
     enabled: !!destination,
     retry: false,
+    refetchInterval: ({ state }) => (state.status === 'error' ? 5_000 : false),
     gcTime: 0,
     queryFn: () => readAudience(userId, path, groupRoles),
   });
@@ -240,7 +241,9 @@ export const LibraryMoveDialog = ({
                 <p className="font-medium">Who will be able to read it</p>
                 {audience.isPending && <p>Checking…</p>}
                 {audience.isError && (
-                  <p role="alert">This could not be checked.</p>
+                  <p role="alert">
+                    This could not be checked. It tries again by itself.
+                  </p>
                 )}
                 {audience.data && (
                   <>
