@@ -15,7 +15,7 @@ export class FileCreateMutationHandler
   ): Promise<FileCreateMutationOutput> {
     const workspace = this.getWorkspace(input.userId);
 
-    const fileId = generateId(IdType.File);
+    const fileId = input.fileId ?? generateId(IdType.File);
     await workspace.files.createFile(fileId, input.tempFileId, input.parentId);
 
     return {

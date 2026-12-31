@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 
 import { EditorCommand } from '@colanode/client/types';
 import { BEGUN_EARLIER } from '@colanode/ui/editor/unsaved-block';
+import { addFiles, addFileToPage } from '@colanode/ui/lib/add-files';
 import { openFileDialog } from '@colanode/ui/lib/files';
 
 export const FileCommand: EditorCommand = {
@@ -21,32 +22,16 @@ export const FileCommand: EditorCommand = {
     const result = await openFileDialog();
 
     if (result.type === 'success') {
-      result.files.forEach(async (tempFile) => {
-        const output = await window.colanode.executeMutation({
-          type: 'file.create',
-          tempFileId: tempFile.id,
-          userId,
-          parentId: documentId,
-        });
-
-        if (!output.success) {
-          toast.error(output.error.message);
-          return;
-        }
-
-        editor
-          .chain()
-          .setMeta(BEGUN_EARLIER, true)
-          .focus()
-          .deleteRange(range)
-          .insertContent({
-            type: 'file',
-            attrs: {
-              id: output.output.id,
-            },
-          })
-          .run();
-      });
+      // What was typed to get here is replaced once.
+      let isFirst = true;
+      await addFiles(result.files, (tempFile) =>
+        addFileToPage(editor, { userId, documentId }, tempFile, (block) => {
+          const chain = editor.chain().setMeta(BEGUN_EARLIER, true).focus();
+          if (isFirst) chain.deleteRange(range);
+          isFirst = false;
+          return chain.insertContent(block).run();
+        })
+      );
     } else if (result.type === 'error') {
       toast.error(result.error);
     }

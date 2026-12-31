@@ -3,6 +3,8 @@ export type FileCreateMutationInput = {
   userId: string;
   parentId: string;
   tempFileId: string;
+  /** The id the file gets. Asking again with the same id makes no second one. */
+  fileId?: string;
 };
 
 export type FileCreateMutationOutput = {

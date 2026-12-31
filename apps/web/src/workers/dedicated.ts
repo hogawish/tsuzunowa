@@ -2,6 +2,13 @@ import * as Comlink from 'comlink';
 
 import { eventBus } from '@colanode/client/lib';
 import {
+  announceChange,
+  forgetFinishedChanges,
+  noteFinishedChange,
+  readFinishedChange,
+} from '@colanode/client/lib/finished-changes';
+import { getRepeat } from '@colanode/client/lib/repeat-change';
+import {
   enableSyncMetrics,
   syncMetrics,
   syncMetricsWorkerName,
@@ -27,7 +34,9 @@ import {
   BroadcastQueryMessage,
   BroadcastQueryUnsubscribeMessage,
   ColanodeWorkerApi,
+  ChangeRequest,
   PendingPromise,
+  unknownChange,
   workerDeadline,
 } from '@colanode/web/lib/types';
 import { WebBootstrapService } from '@colanode/web/services/bootstrap';
@@ -56,8 +65,7 @@ let requestedHandoffFor: string | undefined;
 let handoffDeadline = 0;
 const takeoverCooldown = 30_000;
 const lastAnswersWait = 1_000;
-const unknownChange =
-  'The result of this change is unknown. Check the data before trying again.';
+const answersKept = 100;
 
 const canReportStartup =
   typeof self !== 'undefined' &&
@@ -202,6 +210,7 @@ const initializeOwner = async () => {
     result: appInitOutput,
   });
 
+  void forgetFinishedChanges(candidate).catch(() => {});
   restoreSubscriptions();
 
   for (const [id, pending] of pendingPromises)
@@ -242,10 +251,12 @@ async function settleTakeoverRequest(
           owner.mediator.unsubscribeQuery(pending.key, pending.windowId);
         break;
       case 'mutation':
-        if (!pending.unsent) throw new Error(unknownChange);
         pending.resolve(
           await withOwnerRequest(() =>
-            owner.mediator.executeMutation(pending.input)
+            makeChange(owner, pending.input, {
+              id: pending.mutationId,
+              repeated: pending.repeated || !pending.unsent,
+            })
           )
         );
         break;
@@ -319,40 +330,99 @@ const replayPendingReads = () => {
   }
 };
 
+/** Changes asked for by id, which may be asked for again. */
+const answers = new Map<string, Promise<MutationResult<MutationInput>>>();
+const answered: string[] = [];
+
+/** Makes a change once, however often it is asked for. */
+const makeChange = (
+  owner: AppService,
+  input: MutationInput,
+  { id, repeated }: ChangeRequest
+): Promise<MutationResult<MutationInput>> => {
+  const repeat = getRepeat(input);
+  if (repeat === 'freely') return owner.mediator.executeMutation(input);
+  const known = answers.get(id);
+  if (known) return known;
+
+  const make = async () => {
+    if (repeated && repeat === 'never') throw new Error(unknownChange);
+    const finished = repeated ? await readFinishedChange(owner, id) : null;
+    const result = finished ?? (await owner.mediator.executeMutation(input));
+    if (repeated)
+      await announceChange(owner, input, result).catch(() => {
+        console.warn('Could not show a change that was made before.');
+      });
+    if (repeat === 'if-unfinished' && result.success && !finished) {
+      // Nobody waits for this: it only matters when the answer gets lost.
+      void noteFinishedChange(owner, id, result).catch(() => {
+        console.warn('Could not note a change.');
+      });
+    }
+    return result;
+  };
+  const answer = make();
+  answers.set(id, answer);
+  const settle = () => {
+    answered.push(id);
+    if (answered.length > answersKept) answers.delete(answered.shift()!);
+  };
+  answer.then(settle, settle);
+  return answer;
+};
+
 const sendMutation = (
-  input: MutationInput
+  input: MutationInput,
+  request?: ChangeRequest
 ): Promise<MutationResult<MutationInput>> =>
   new Promise((resolve, reject) => {
-    const mutationId = generateId(IdType.Mutation);
+    const mutationId = request?.id ?? generateId(IdType.Mutation);
+    const repeated = request?.repeated;
     setPending(mutationId, {
       type: 'mutation',
       mutationId,
       input,
       unsent: isBetweenLeaders,
+      repeated,
       resolve,
       reject,
     });
     if (!isBetweenLeaders)
-      broadcastMessage({ type: 'mutation', leaderId, mutationId, input });
+      broadcastMessage({
+        type: 'mutation',
+        leaderId,
+        mutationId,
+        input,
+        repeated,
+      });
   });
 
 const sendWaitingMutations = () => {
   for (const pending of pendingPromises.values()) {
     if (pending.type !== 'mutation' || !pending.unsent) continue;
     pending.unsent = false;
-    const { mutationId, input } = pending;
-    broadcastMessage({ type: 'mutation', leaderId, mutationId, input });
+    const { mutationId, input, repeated } = pending;
+    broadcastMessage({
+      type: 'mutation',
+      leaderId,
+      mutationId,
+      input,
+      repeated,
+    });
   }
 };
 
-/** What was sent to it may have been done. What comes now waits for the next. */
+/** What was sent to it may have been done, and the next one finds out. */
 const leaderLeft = (id: string) => {
   retiredLeaders.add(id);
   leaderId = undefined;
   isBetweenLeaders = true;
-  const unanswered = [...pendingPromises].flatMap(([requestId, pending]) =>
-    pending.type === 'mutation' && !pending.unsent ? [requestId] : []
-  );
+  const unanswered: string[] = [];
+  for (const [requestId, pending] of pendingPromises) {
+    if (pending.type !== 'mutation' || pending.unsent) continue;
+    if (getRepeat(pending.input) === 'never') unanswered.push(requestId);
+    else Object.assign(pending, { unsent: true, repeated: true });
+  }
   if (unanswered.length === 0) return;
   // Its last answers can arrive after the word that it is gone.
   setTimeout(() => {
@@ -421,7 +491,10 @@ const handleMessage = async (message: BroadcastMessage) => {
       type: 'mutation_result',
       leaderId: windowId,
       mutationId: message.mutationId,
-      result: await owner.mediator.executeMutation(message.input),
+      result: await makeChange(owner, message.input, {
+        id: message.mutationId,
+        repeated: message.repeated,
+      }),
     }));
   } else if (message.type === 'query') {
     if (
@@ -516,7 +589,11 @@ const handleMessage = async (message: BroadcastMessage) => {
   } else if (message.type === 'request_error') {
     const pending = takePending(message.requestId);
     pending?.reject(
-      new Error('The local database could not complete the request.')
+      new Error(
+        message.isUnknown
+          ? unknownChange
+          : 'The local database could not complete the request.'
+      )
     );
   }
 };
@@ -534,11 +611,12 @@ async function withOwnerRequest<T>(execute: () => Promise<T>): Promise<T> {
 async function respond(id: string, execute: () => Promise<BroadcastMessage>) {
   try {
     broadcastMessage(await withOwnerRequest(execute));
-  } catch {
+  } catch (error) {
     broadcastMessage({
       type: 'request_error',
       requestId: id,
       leaderId: windowId,
+      isUnknown: error instanceof Error && error.message === unknownChange,
     });
   }
 }
@@ -619,10 +697,10 @@ const api: ColanodeWorkerApi = {
   async reset() {
     await withOwnerRequest(() => fs.reset());
   },
-  async executeMutation(input) {
+  async executeMutation(input, request) {
     if (yielding) throw new Error('The local database connection changed.');
     if (!appInitOutput) {
-      return sendMutation(input);
+      return sendMutation(input, request);
     }
 
     if (!app || appInitOutput !== 'success') {
@@ -630,7 +708,9 @@ const api: ColanodeWorkerApi = {
     }
 
     const owner = app;
-    return withOwnerRequest(() => owner.mediator.executeMutation(input));
+    return withOwnerRequest(() =>
+      makeChange(owner, input, request ?? { id: generateId(IdType.Mutation) })
+    );
   },
   async executeQuery(input) {
     if (yielding) throw new Error('The local database connection changed.');
@@ -706,9 +786,8 @@ const api: ColanodeWorkerApi = {
   publish(event) {
     eventBus.publish(event);
   },
-  async saveTempFile(file) {
+  async saveTempFile(file, id = generateId(IdType.TempFile)) {
     return withOwnerRequest(async () => {
-      const id = generateId(IdType.TempFile);
       const extension = path.extension(file.name);
       const mimeType = file.type;
       const subtype = extractFileSubtype(mimeType);

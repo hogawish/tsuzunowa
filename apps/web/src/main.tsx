@@ -118,8 +118,7 @@ const initializeApp = async () => {
       await connection.call((api) => api.reset(), true);
       window.location.reload();
     },
-    executeMutation: (input) =>
-      connection.call((api) => api.executeMutation(input), true),
+    executeMutation: (input) => connection.change(input),
     executeQuery: (input) =>
       diagnostics.track(
         'read',
@@ -133,8 +132,7 @@ const initializeApp = async () => {
           : 'subscribe',
         connection.subscribe(key, input)
       ),
-    saveTempFile: (file) =>
-      connection.call((api) => api.saveTempFile(file), true),
+    saveTempFile: (file) => connection.saveTempFile(file),
     unsubscribeQuery: (key) => connection.unsubscribe(key),
     openExternalUrl: async (url) => {
       openExternalUrl(url);

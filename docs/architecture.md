@@ -238,6 +238,11 @@ sequenceDiagram
   read and write for them. When it is closed, or the browser is about to stop
   it in the background, another tab takes over. See
   [`local-database-connection.ts`](../apps/web/src/lib/local-database-connection.ts).
+- **A change that this cuts off is asked for again under the same id.** Which
+  changes can be repeated is in
+  [`repeat-change.ts`](../packages/client/src/lib/repeat-change.ts). What was
+  done is noted in `finished_changes`, so that it is not done twice. A new kind
+  of change counts as one that is not repeated until it is listed there.
 
 | Step                           | Files                                                                                                                                                                                                            |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
+import type { MutationInput } from '@colanode/client/mutations';
 import type { Event as ClientEvent } from '@colanode/client/types';
 import { LocalDatabaseConnection } from '@colanode/web/lib/local-database-connection';
 
@@ -241,7 +242,7 @@ it('lets go of the database while frozen and opens it again afterwards', async (
   expect(publish).not.toHaveBeenCalled();
 });
 
-it('repeats a read that freezing cut off, but not a write', async () => {
+it('repeats a read that freezing cut off, but not just any write', async () => {
   const { bridge } = setup();
   await bridge.connect();
   const never = () => new Promise<string>(() => {});
@@ -288,4 +289,53 @@ it('says that it is reconnecting when coming back takes long', async () => {
   await vi.advanceTimersByTimeAsync(200);
   expect(notify.mock.calls).toEqual([['connecting']]);
   init.mockRestore();
+});
+
+const cutOff = async (input: MutationInput) => {
+  const { bridge, workers } = setup();
+  await bridge.connect();
+  const changing = bridge.change(input);
+  const asked = workers[0]!.api.executeMutation;
+  await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce());
+  bridge.suspend();
+  const answers = async () => ({ success: true, output: null });
+  bridge.resume();
+  await vi.waitFor(() => expect(workers).toHaveLength(2));
+  workers[1]!.api.executeMutation.mockImplementation(answers);
+  return { changing, asked, askedAgain: workers[1]!.api.executeMutation };
+};
+
+it('asks again for a change that freezing cut off, as the same one', async () => {
+  const { changing, asked, askedAgain } = await cutOff({
+    type: 'file.create',
+    userId: 'me',
+    parentId: 'page',
+    tempFileId: 'temp',
+  });
+  await expect(changing).resolves.toEqual({ success: true, output: null });
+  const [input, request] = asked.mock.calls[0] as unknown[];
+  // It names the file, so there cannot be two.
+  expect(input).toMatchObject({ fileId: expect.any(String) });
+  expect(request).toEqual({ id: expect.any(String), repeated: false });
+  expect(askedAgain).toHaveBeenCalledExactlyOnceWith(input, {
+    ...(request as object),
+    repeated: true,
+  });
+});
+
+it('writes the same temporary file again after freezing', async () => {
+  const { bridge, workers } = setup();
+  await bridge.connect();
+  const save = vi.fn(() => new Promise(() => {}));
+  Object.assign(workers[0]!.api, { saveTempFile: save });
+  const file = new File(['text'], 'a.txt');
+  const saving = bridge.saveTempFile(file);
+  await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+  const again = vi.fn(async () => ({ id: 'saved' }));
+  bridge.suspend();
+  bridge.resume();
+  await vi.waitFor(() => expect(workers).toHaveLength(2));
+  Object.assign(workers[1]!.api, { saveTempFile: again });
+  await expect(saving).resolves.toEqual({ id: 'saved' });
+  expect(again.mock.calls[0]).toEqual(save.mock.calls[0]);
 });

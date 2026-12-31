@@ -1,15 +1,21 @@
 import * as Comlink from 'comlink';
 
-import type { QueryInput } from '@colanode/client/queries';
-import type { AppInitOutput, Event } from '@colanode/client/types';
+import { getRepeat, nameCreated } from '@colanode/client/lib/repeat-change';
 import {
+  MutationErrorCode,
+  type MutationInput,
+  type MutationResult,
+} from '@colanode/client/mutations';
+import type { QueryInput } from '@colanode/client/queries';
+import type { AppInitOutput, Event, TempFile } from '@colanode/client/types';
+import { generateId, IdType } from '@colanode/core';
+import {
+  unknownChange,
   workerDeadline,
   type ColanodeWorkerApi,
 } from '@colanode/web/lib/types';
 const readTimeout = 30_000;
 const resumeNoticeDelay = 3_000;
-const unknownChange =
-  'The result of this change is unknown. Check the data before trying again.';
 
 type Status = 'connecting' | 'ready' | 'failed';
 
@@ -308,10 +314,47 @@ export class LocalDatabaseConnection {
     });
   }
 
+  /**
+   * Makes a change. Cut off because the page was stopped, it is asked for again
+   * under the same id, and made once.
+   */
+  public async change<T extends MutationInput>(
+    asked: T
+  ): Promise<MutationResult<T>> {
+    const input = nameCreated(asked);
+    const id = generateId(IdType.Mutation);
+    try {
+      return await this.call(
+        (api, repeated) => api.executeMutation(input, { id, repeated }),
+        true,
+        true
+      );
+    } catch (error) {
+      // Its caller knows how to say what the server refused, and this as well.
+      if (
+        getRepeat(input) === 'never' &&
+        error instanceof Error &&
+        error.message === unknownChange
+      )
+        return {
+          success: false,
+          error: { code: MutationErrorCode.Unknown, message: unknownChange },
+        };
+      throw error;
+    }
+  }
+
+  public saveTempFile(file: File): Promise<TempFile> {
+    const id = generateId(IdType.TempFile);
+    return this.call((api) => api.saveTempFile(file, id), true, true);
+  }
+
   public async call<T>(
-    execute: (api: ColanodeWorkerApi) => Promise<T>,
-    write = false
+    execute: (api: ColanodeWorkerApi, repeated: boolean) => Promise<T>,
+    write = false,
+    canRepeat = !write
   ): Promise<T> {
+    let repeated = false;
     for (;;) {
       await this.connect();
       const session = this.session;
@@ -320,10 +363,15 @@ export class LocalDatabaseConnection {
         throw new Error('The local database is unavailable.');
       }
       try {
-        return await this.request(session, () => execute(session.api), write);
+        return await this.request(
+          session,
+          () => execute(session.api, repeated),
+          write
+        );
       } catch (error) {
-        // A write may have been made, so only whoever asked can repeat it.
-        if (write || !session.suspended) throw error;
+        // A write may have been made, so not every one can be repeated.
+        if (!canRepeat || !session.suspended) throw error;
+        repeated = true;
       }
     }
   }

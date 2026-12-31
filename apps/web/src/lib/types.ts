@@ -7,13 +7,24 @@ import type { WorkerSnapshot } from '@colanode/web/lib/sync-metrics';
 
 export const workerDeadline = 'LocalDatabaseDeadline';
 
+/** One request for a change, however often it is sent. */
+export type ChangeRequest = {
+  id: string;
+  /** Sent before, without an answer. */
+  repeated?: boolean;
+};
+
+export const unknownChange =
+  'The result of this change is unknown. Check the data before trying again.';
+
 export interface ColanodeWorkerApi {
   readSyncMetrics(): Promise<WorkerSnapshot>;
   init: () => Promise<AppInitOutput>;
   getWindowId: () => Promise<string>;
   reset: () => Promise<void>;
   executeMutation: <T extends MutationInput>(
-    input: T
+    input: T,
+    request?: ChangeRequest
   ) => Promise<MutationResult<T>>;
   executeQuery: <T extends QueryInput>(
     input: T
@@ -26,7 +37,8 @@ export interface ColanodeWorkerApi {
   subscribe: (callback: (event: Event) => void) => Promise<string>;
   unsubscribe: (subscriptionId: string) => Promise<void>;
   publish: (event: Event) => void;
-  saveTempFile: (file: File) => Promise<TempFile>;
+  /** The same id again writes the same file again. */
+  saveTempFile: (file: File, id?: string) => Promise<TempFile>;
 }
 
 declare global {
@@ -51,6 +63,8 @@ export type BroadcastMutationMessage = {
   leaderId?: string;
   mutationId: string;
   input: MutationInput;
+  /** Sent before, without an answer. */
+  repeated?: boolean;
 };
 
 export type BroadcastMutationResultMessage = {
@@ -116,7 +130,13 @@ export type BroadcastMessage =
   | BroadcastQueryUnsubscribeMessage
   | BroadcastEventMessage
   | { type: 'owner.handoff.request'; leaderId: string; requesterId: string }
-  | { type: 'request_error'; requestId: string; leaderId: string }
+  | {
+      type: 'request_error';
+      requestId: string;
+      leaderId: string;
+      /** Whether a change was made is not known. */
+      isUnknown?: boolean;
+    }
   | { type: 'window.closed'; windowId: string };
 
 export type PendingInit = {
@@ -147,14 +167,13 @@ export type PendingMutation = {
   type: 'mutation';
   mutationId: string;
   input: MutationInput;
-  /** Nobody was there to make this change, so it is certain that nobody did. */
+  /** Waits for the next owner. */
   unsent?: boolean;
+  /** An owner that is gone had it, and may have made it. */
+  repeated?: boolean;
   resolve: (result: MutationResult<MutationInput>) => void;
   reject: (error: Error) => void;
 };
 
 export type PendingPromise =
-  | PendingInit
-  | PendingQuery
-  | PendingQueryAndSubscribe
-  | PendingMutation;
+  PendingInit | PendingQuery | PendingQueryAndSubscribe | PendingMutation;
