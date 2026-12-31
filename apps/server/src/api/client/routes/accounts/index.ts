@@ -22,6 +22,7 @@ import { ipRestrictionRoutes } from './ip-restriction';
 import { serverAppearanceRoutes } from './server-appearance';
 import { serverBrowserStorageRoutes } from './server-browser-storage';
 import { serverNoticeRoutes } from './server-notice';
+import { serverOperatorRoutes } from './server-operators';
 import { serverStorageRoutes } from './server-storage';
 import { serverUsageRoutes } from './server-usage';
 import { workspaceCreationGrantRoutes } from './workspace-creation-grants';
@@ -90,6 +91,9 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     });
     subInstance.register(accountSuspensionRoutes, {
       prefix: '/server-administration/accounts',
+    });
+    subInstance.register(serverOperatorRoutes, {
+      prefix: '/server-administration/operators',
     });
     subInstance.register(accountRecoveryInventoryRoutes, {
       prefix: '/server-administration/account-recovery-inventory',

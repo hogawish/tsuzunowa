@@ -13,7 +13,10 @@ import { recordAgentEvent } from '@colanode/server/lib/agent-keys';
 import { canDelegateManagement } from '@colanode/server/lib/agent-management';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { stopMemberPageOperations } from '@colanode/server/lib/notion-page-transfer';
-import { readServerOperatorIds } from '@colanode/server/lib/server-operators';
+import {
+  lockServerOperators,
+  readServerOperatorIds,
+} from '@colanode/server/lib/server-operators';
 
 type Tx = Transaction<DatabaseSchema>;
 
@@ -35,7 +38,9 @@ const MAX_ATTEMPTS = 5;
 // A suspension touches everything the account is using, so it can meet work in
 // progress that locked the same rows in another order. PostgreSQL then ends
 // one of the two, and starting over is safe because nothing was stored.
-const withRetry = async <T>(work: (tx: Tx) => Promise<T>): Promise<T> => {
+export const withRetry = async <T>(
+  work: (tx: Tx) => Promise<T>
+): Promise<T> => {
   for (let attempt = 1; ; attempt++) {
     try {
       return await database.transaction().execute(work);
@@ -219,6 +224,7 @@ export const suspendAccount = async (input: {
   const { accountId, actorId } = input;
 
   const result = await withRetry(async (tx) => {
+    await lockServerOperators(tx);
     const operators = await readServerOperatorIds(tx);
     // Requests made with a key lock the key first and its account second.
     for (const table of ['agent_keys', 'agent_management_keys'] as const)
@@ -231,9 +237,9 @@ export const suspendAccount = async (input: {
         .forUpdate()
         .execute();
 
-    // Every suspension locks all operators, always in the same order. Two
-    // operators who suspend each other, or two owners of one Workspace, are
-    // therefore handled one after the other.
+    // Every suspension waits for the one before it, so two operators who
+    // suspend each other, or two owners of one Workspace, are handled one after
+    // the other. The order of these locks is for other work on accounts.
     const accounts = await tx
       .selectFrom('accounts')
       .select(['id', 'status'])
