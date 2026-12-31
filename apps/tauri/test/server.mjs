@@ -98,9 +98,9 @@ const picture = (name) =>
 
 const run = async () => {
   app = await startApp(folder, { port: 9336 });
-  await visible('button', 'Open a shared workspace…');
+  await visible('button', 'Add a server…');
   await picture('servers-none');
-  await app.click('button', 'Open a shared workspace…');
+  await app.click('button', 'Add a server…');
   await retry(async () =>
     assert.equal(
       await evaluate(
@@ -137,7 +137,7 @@ const run = async () => {
     )
     .then((answer) => assert.equal(answer, 'refused'));
 
-  await app.click('input', 'Name of the new library');
+  await app.click('input', 'Name of the new workspace');
   await app.type('試しの書庫');
   await app.click('button', 'Create');
   await app.click('button', 'Home options');
@@ -154,10 +154,10 @@ const run = async () => {
   const move = async () => {
     await app.click('button', 'Page settings');
     await app.click('[role=menuitem]', 'Move to…');
-    await app.click('[role=dialog] button', 'Shared workspace…');
+    await app.click('[role=dialog] button', 'Server workspace…');
     await says('1 page');
     await app.click('[role=dialog] button', 'Continue');
-    await says('is being moved to a shared workspace');
+    await says('is being moved to a server workspace');
     // The only server there is, so nobody is asked.
     return retry(async () => {
       const [found] = await evaluate(id, 'tsuzunowaMoves.list()');
@@ -228,7 +228,7 @@ const run = async () => {
     await isEditable();
     await app.click('button', 'Page settings');
     await app.click('[role=menuitem]', 'Move to…');
-    await app.click('[role=dialog] button', 'Shared workspace…');
+    await app.click('[role=dialog] button', 'Server workspace…');
   };
   for (const [next, reason] of [
     ['outdated', 'The server has to be updated'],
@@ -265,7 +265,7 @@ const run = async () => {
 
     // It was changed on the server, and the dialog goes on by itself.
     kind = 'yes';
-    await app.click('[role=dialog] button', 'Open shared workspaces');
+    await app.click('[role=dialog] button', 'Open the list of servers');
     await sleep(500);
     await evaluate(id, 'void location.reload()');
     await says('1 page');

@@ -1,10 +1,11 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { useNavigate } from '@tanstack/react-router';
-import { Check, Library, Plus } from 'lucide-react';
+import { Check, Laptop, Plus } from 'lucide-react';
 import { useState } from 'react';
 
 import { collections } from '@colanode/ui/collections';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
+import { DeviceWorkspaces } from '@colanode/ui/components/libraries/device-workspace-mark';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -80,7 +81,7 @@ export const SidebarMenuHeader = () => {
         sideOffset={4}
       >
         <DropdownMenuLabel className="mb-1">
-          {hasServer ? 'Workspaces' : 'Library'}
+          {hasServer ? 'Workspaces' : <DeviceWorkspaces />}
         </DropdownMenuLabel>
         {workspaces.map((workspaceItem) => {
           const workspaceUnreadState = radar.getWorkspaceState(
@@ -132,10 +133,10 @@ export const SidebarMenuHeader = () => {
           {hasServer ? (
             <Plus className="size-4" />
           ) : (
-            <Library className="size-4" />
+            <Laptop className="size-4" />
           )}
           <p className="font-medium">
-            {hasServer ? 'Create workspace' : 'All libraries'}
+            {hasServer ? 'Create workspace' : 'All workspaces'}
           </p>
         </DropdownMenuItem>
       </DropdownMenuContent>

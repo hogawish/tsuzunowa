@@ -489,10 +489,10 @@ const move = async () => {
   await isEditable(true);
   await app.click('button', 'Page settings');
   await app.click('[role=menuitem]', 'Move to…');
-  await app.click('[role=dialog] button', 'Shared workspace…');
+  await app.click('[role=dialog] button', 'Server workspace…');
   await says('1 database', 60);
   await app.click('[role=dialog] button', 'Continue');
-  await says('is being moved to a shared workspace', 120);
+  await says('is being moved to a server workspace', 120);
   await isEditable(false);
   await retry(async () => {
     await thereSays('Who will be able to read it', 1);
@@ -514,7 +514,7 @@ const count = () =>
 
 const run = async () => {
   app = await startApp(folder, { port: 9337 });
-  await app.click('input', 'Name of the new library');
+  await app.click('input', 'Name of the new workspace');
   await app.type('試しの書庫');
   await app.click('button', 'Create');
   await app.click('button', 'Home options');
@@ -536,10 +536,10 @@ const run = async () => {
   // Without a server that takes pages, nothing in the library changes.
   await app.click('button', 'Page settings');
   await app.click('[role=menuitem]', 'Move to…');
-  await app.click('[role=dialog] button', 'Shared workspace…');
+  await app.click('[role=dialog] button', 'Server workspace…');
   await says('Open the shared workspace in this app and sign in first.');
   await picture('move-unopened');
-  await app.click('[role=dialog] button', 'Open shared workspaces');
+  await app.click('[role=dialog] button', 'Open the list of servers');
   await retry(async () =>
     assert(await there(`document.querySelector('form').checkVisibility()`))
   );
@@ -709,7 +709,7 @@ const run = async () => {
     await isEditable(true);
     await app.click('button', 'Page settings');
     await app.click('[role=menuitem]', 'Move to…');
-    await app.click('[role=dialog] button', 'Shared workspace…');
+    await app.click('[role=dialog] button', 'Server workspace…');
     await says('1 page', 60);
     killServerApp();
     execSync(`${change} ${kind}`, { stdio: 'ignore' });

@@ -55,7 +55,7 @@ unsafe fn choose(owner: HWND, ask: &Ask) -> Result<Option<PathBuf>> {
         }
         if matches!(ask, Ask::OpenLibrary | Ask::Save { library: true, .. }) {
             dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                pszName: w!("Tsuzunowa library"),
+                pszName: w!("Tsuzunowa workspace"),
                 pszSpec: w!("*.zip"),
             }])?;
             dialog.SetDefaultExtension(w!("zip"))?;

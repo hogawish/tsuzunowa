@@ -16,6 +16,7 @@ import {
   type MoveProgress,
 } from '@colanode/ui/lib/transfer/moves';
 import { readTransfer } from '@colanode/ui/lib/transfer/read';
+import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 
 const RETRY_AFTER = 30_000;
 const SHOWN = 50;
@@ -213,7 +214,7 @@ const LibraryMoveCard = ({
           <p>
             {state.removing
               ? 'What was already here could not be removed.'
-              : 'Not everything is here yet. The pages are still in the library.'}
+              : `Not everything is here yet. The pages are still in the ${deviceWorkspace.inText}.`}
             {state.retries && ' It tries again by itself.'}
           </p>
           <ul className="max-h-40 list-disc overflow-auto pl-5">

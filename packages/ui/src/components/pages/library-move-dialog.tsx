@@ -39,6 +39,7 @@ import {
 } from '@colanode/ui/lib/transfer/moves';
 import { previewBodies } from '@colanode/ui/lib/transfer/plan';
 import { readTransfer } from '@colanode/ui/lib/transfer/read';
+import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 
 const nameOf = (node: LocalNode) => ('name' in node && node.name) || 'Untitled';
 
@@ -282,13 +283,16 @@ export const LibraryMoveDialog = ({
                     (item) => `${item.name} (${formatMegabytes(item.size)})`
                   )}
                 />
-                <p>Cancel, and take them out of the pages in the library.</p>
+                <p>
+                  Cancel, and take them out of the pages in the{' '}
+                  {deviceWorkspace.inText}.
+                </p>
               </section>
             )}
             <TsuzunowaNotes title="Will be different here" notes={notes} />
             <p className="text-muted-foreground">
-              History and comments stay behind. The pages leave the library once
-              all of them are here.
+              History and comments stay behind. The pages leave the{' '}
+              {deviceWorkspace.inText} once all of them are here.
             </p>
           </>
         )}

@@ -149,8 +149,8 @@ export const LibraryTrash = () => {
                 : `Delete ${asked?.name || 'this item'} for good?`}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              This cannot be undone. Attachments in it are removed from this PC.
-              An export or an earlier copy may still hold the text.
+              This cannot be undone. Attachments in it are removed from this
+              device. An export or an earlier copy may still hold the text.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

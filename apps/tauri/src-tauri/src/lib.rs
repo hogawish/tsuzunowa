@@ -4,10 +4,12 @@ mod dialog;
 mod failure;
 mod files;
 mod handoff;
+mod mark;
 mod places;
 mod shell;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value as Json;
 use tauri::ipc::{InvokeBody, Request, Response};
@@ -19,6 +21,25 @@ use dialog::Ask;
 use failure::{Failure, Outcome};
 use handoff::{Open, Server};
 use places::Places;
+
+/// Whether a link started the app, which is for its first screen. True once: a
+/// workspace that is opened there loads the page anew.
+struct AtStart(AtomicBool);
+
+/// What the installer writes into the link. The address itself is not passed
+/// on, and nothing but this is looked at.
+const START: &str = "--start";
+
+#[tauri::command]
+fn shows_start(at_start: State<AtStart>) -> bool {
+    at_start.0.swap(false, Ordering::Relaxed)
+}
+
+/// Tells apart the windows of the taskbar while a workspace is open.
+#[tauri::command]
+fn mark_window(window: WebviewWindow, is_open: bool) -> Outcome<()> {
+    mark::set(&window, is_open)
+}
 
 #[tauri::command]
 fn data_folder(places: State<Places>) -> String {
@@ -313,6 +334,9 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
     let config = &app.config().app.windows[0];
     let mut window = WebviewWindowBuilder::from_config(app, config)?
         .additional_browser_args(&browser_args())
+        .on_document_title_changed(|window, title| {
+            let _ = window.set_title(&title);
+        })
         .on_navigation(|url| url.host_str() == Some("tauri.localhost"))
         .on_new_window(|url, _| {
             // A link in a page. Its address may be anything.
@@ -366,6 +390,9 @@ pub fn run() {
             Ok(())
         })
         .manage(Databases::default())
+        .manage(AtStart(AtomicBool::new(
+            std::env::args().skip(1).any(|arg| arg == START),
+        )))
         .on_page_load(|webview, load| {
             if load.event() == PageLoadEvent::Started {
                 webview.state::<Databases>().close_all();
@@ -373,6 +400,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             data_folder,
+            shows_start,
+            mark_window,
             database_open,
             database_query,
             database_close,

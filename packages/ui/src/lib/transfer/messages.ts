@@ -1,3 +1,5 @@
+import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
+
 import type { TransferManifest } from './format';
 import type { ImportNote, ImportNoteCode } from './plan';
 
@@ -53,15 +55,11 @@ const messages: Record<ImportNoteCode, string> = {
 
 /** What differs when the source is a library, whose pages have no address. */
 export const libraryMessages: Partial<Record<ImportNoteCode, string>> = {
-  'link-outside': 'Links to pages that stay in the library become text.',
-  'page-outside':
-    'Pages shown in a body that stay in the library become a line with the name.',
-  'database-outside':
-    'Embedded databases that stay in the library become a line with the name.',
-  'record-not-linked':
-    'Related rows that stay in the library are kept by name in a text column.',
-  'relation-without-database':
-    'Relation columns to a database that stays in the library have no database to choose from.',
+  'link-outside': `Links to pages that stay in the ${deviceWorkspace.inText} become text.`,
+  'page-outside': `Pages shown in a body that stay in the ${deviceWorkspace.inText} become a line with the name.`,
+  'database-outside': `Embedded databases that stay in the ${deviceWorkspace.inText} become a line with the name.`,
+  'record-not-linked': `Related rows that stay in the ${deviceWorkspace.inText} are kept by name in a text column.`,
+  'relation-without-database': `Relation columns to a database that stays in the ${deviceWorkspace.inText} have no database to choose from.`,
 };
 
 export type NoteSummary = {

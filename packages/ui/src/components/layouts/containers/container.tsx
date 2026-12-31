@@ -2,6 +2,7 @@ import { Fullscreen } from 'lucide-react';
 import { useRef } from 'react';
 
 import { SidebarMobile } from '@colanode/ui/components/layouts/sidebars/sidebar-mobile';
+import { DeviceWorkspaceMark } from '@colanode/ui/components/libraries/device-workspace-mark';
 import {
   ScrollArea,
   ScrollBar,
@@ -12,6 +13,7 @@ import {
   ContainerContext,
   ContainerType,
 } from '@colanode/ui/contexts/container';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useIsMobile } from '@colanode/ui/hooks/use-is-mobile';
 import { useReadingPosition } from '@colanode/ui/hooks/use-reading-position';
 import { cn } from '@colanode/ui/lib/utils';
@@ -36,6 +38,7 @@ export const Container = ({
 }: ContainerProps) => {
   const app = useApp();
   const isMobile = useIsMobile();
+  const hasServer = useHasServer();
 
   const scrollAreaRef = useRef<HTMLDivElement>(null!);
   const scrollViewportRef = useRef<HTMLDivElement>(null!);
@@ -67,6 +70,7 @@ export const Container = ({
               onClick={onFullscreen}
             />
           )}
+          {!hasServer && type === 'full' && <DeviceWorkspaceMark />}
           <div className="flex-1 flex justify-between items-center">
             <div>{type === 'full' ? breadcrumb : null}</div>
             <div>{actions}</div>

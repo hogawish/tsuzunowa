@@ -8,6 +8,7 @@ import type { CreationCapabilityQueryInput } from '@colanode/client/queries';
 const workspaceOutput = z.object({
   createWorkspace: z.boolean(),
   manageWorkspaceCreation: z.boolean().optional(),
+  requestWorkspace: z.boolean().optional(),
   personalWorkspace: z
     .object({
       used: z.int().nonnegative(),

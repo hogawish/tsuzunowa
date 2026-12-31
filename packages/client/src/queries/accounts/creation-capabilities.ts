@@ -8,6 +8,8 @@ export type CreationCapabilityQueryInput = {
 
 export type WorkspaceCreationCapability = {
   createWorkspace: boolean;
+  /** The server takes requests from people who may not create one. */
+  requestWorkspace?: boolean;
   personalWorkspace?: { used: number; limit: number };
 };
 

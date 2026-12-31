@@ -86,7 +86,7 @@ pub fn delete_copy(folder: &Path, name: &str, id: &str) -> Outcome<()> {
     if read_list(&mut open(&path)?)?.1 != id {
         return Err(Failure::new(
             "refused",
-            "This is not a copy of the library.",
+            "This is not a copy of the workspace.",
         ));
     }
     crate::files::delete(&path)
@@ -163,7 +163,7 @@ pub fn restore(source: &Path, libraries: &Path, replace: bool) -> Outcome<Json> 
     if home.exists() && !replace {
         return Err(Failure::new(
             "already_exists",
-            "This library is already here.",
+            "This workspace is already here.",
         ));
     }
 
@@ -215,7 +215,7 @@ fn read_list<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Outcome<(Contents, Stri
         serde_json::from_reader(BufReader::new(entry.take(LONGEST_CONTENTS))).map_err(broken)?
     };
     if contents.format != FORMAT {
-        return Err(broken("It is not an exported library."));
+        return Err(broken("It is not an exported workspace."));
     }
     if contents.version > VERSION {
         return Err(Failure::new(
@@ -232,7 +232,7 @@ fn read_list<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Outcome<(Contents, Stri
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
     {
-        return Err(broken("It does not say which library it is."));
+        return Err(broken("It does not say which workspace it is."));
     }
 
     let mut seen = HashSet::new();

@@ -150,7 +150,9 @@ it('says what it means, and moves with one press', async () => {
   await screen.findByText('Nia');
   expect(screen.getByText('Design')).toBeVisible();
   expect(
-    screen.getByText('Links to pages that stay in the library become text. (1)')
+    screen.getByText(
+      'Links to pages that stay in the device workspace become text. (1)'
+    )
   ).toBeVisible();
   // Only the space where pages can be added is offered.
   expect(screen.queryByText('Read only')).toBeNull();

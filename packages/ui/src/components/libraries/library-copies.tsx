@@ -55,7 +55,7 @@ export const LibraryCopies = () => {
         <p className="text-sm text-muted-foreground">
           The same file as an export, made while the app is open and something
           has changed. The last three are kept. Pick a folder on another drive,
-          so that a copy is left when this PC is lost. The files are not
+          so that a copy is left when this device is lost. The files are not
           encrypted.
         </p>
         {data.folder && <p className="break-all text-sm">{data.folder}</p>}

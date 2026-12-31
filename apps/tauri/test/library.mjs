@@ -61,7 +61,7 @@ const remove = async (name) => {
 
 const run = async () => {
   app = await startApp(folder, { port: 9334 });
-  await app.click('input', 'Name of the new library');
+  await app.click('input', 'Name of the new workspace');
   await app.type('試しの書庫');
   await app.click('button', 'Create');
   await visible('button', 'Home options');
@@ -101,23 +101,23 @@ const run = async () => {
   await picture('moved');
 
   await settings('General');
-  await visible('input', 'Name of the library');
+  await visible('input', 'Name of the workspace');
   await picture('settings');
   assert.doesNotMatch(
     await shown(),
     /Users|Groups|Uploads|Downloads|Account|Integrations|Logout|Danger|Notion/
   );
-  await app.click('input', 'Name of the library');
+  await app.click('input', 'Name of the workspace');
   await app.press('End', 'End', 35);
   await app.type('2');
   await app.click('button', 'Rename');
-  await says('Library renamed');
+  await says('Workspace renamed');
 
   const file = join(folder, '控え.zip');
   await says('Last exported: never');
   await answer(file);
   await app.click('button', 'Export…');
-  await says('The library was exported.');
+  await says('The workspace was exported.');
   await gone('p', 'Last exported: never');
   assert.ok(statSync(file).size > 1000);
 
@@ -196,10 +196,10 @@ const run = async () => {
   // The file takes the place of the library, which had another page since.
   await create('消える予定');
   await app.click('.workspace-sidebar button', '試');
-  await app.click('[role=menuitem]', 'All libraries');
+  await app.click('[role=menuitem]', 'All workspaces');
   await answer(file);
   await app.click('button', 'Restore from an exported file…');
-  await says('This library is on this PC already');
+  await says('This workspace is on this device already');
   await picture('restore');
   await app.click('[role=alertdialog] button', 'Use the one in the file');
   await visible('button', 'Home options');

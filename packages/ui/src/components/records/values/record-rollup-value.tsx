@@ -16,6 +16,7 @@ import { useHasServer } from '@colanode/ui/contexts/server';
 import { useServerConnection } from '@colanode/ui/hooks/use-server-connection';
 import { showResult } from '@colanode/ui/lib/rollups';
 import { cn } from '@colanode/ui/lib/utils';
+import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 
 /** Says that a result does not take every change into account yet. */
 const Calculating = ({ text }: { text: string }) => {
@@ -90,7 +91,7 @@ export const RecordRollupValue = ({
         data-field={field.id}
         title={
           !hasServer
-            ? 'Only a server calculates this column. In a library it stays empty.'
+            ? `Only a server calculates this column. In a ${deviceWorkspace.inText} it stays empty.`
             : !isUnavailable
               ? 'Choose a relation and a calculation in the field settings.'
               : isFormula(field)

@@ -12,6 +12,7 @@ import { useApp } from '@colanode/ui/contexts/app';
 import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { cycleReason, reviewMove } from '@colanode/ui/lib/move-node';
+import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 
 const DRAG_TYPE = 'application/x-colanode-sidebar-node';
 const HOLD_MS = 700;
@@ -79,7 +80,7 @@ export const useSidebarMove = () => {
         ? null
         : 'Only people who manage this Space can move things in it.';
     if (!hasServer)
-      return 'In a library, things can only be moved within their Space.';
+      return `In a ${deviceWorkspace.inText}, things can only be moved within their Space.`;
     if (!manages(parent.rootId))
       return 'You need to manage the other Space to move something there or to put a reference there.';
     // The dialog says which of the two is possible.

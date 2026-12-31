@@ -83,7 +83,7 @@ export const SidebarSettings = () => {
   return (
     <div className="flex flex-col gap-4 h-full px-2 group/sidebar">
       <div className="flex w-full min-w-0 flex-col gap-1">
-        <SidebarHeader title={hasServer ? 'Workspace settings' : 'Library'} />
+        <SidebarHeader title="Workspace settings" />
         <Link from="/workspace/$userId" to="settings">
           {({ isActive }) => (
             <SidebarSettingsItem

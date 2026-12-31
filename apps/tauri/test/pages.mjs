@@ -31,7 +31,7 @@ const create = async (kind, name) => {
   await app.click('[role=dialog] button[type=submit]');
 };
 const newLibrary = async (name) => {
-  await app.click('input', 'Name of the new library');
+  await app.click('input', 'Name of the new workspace');
   await app.type(name);
   await app.click('button', 'Create');
   await visible('button', 'Home options');
@@ -40,7 +40,7 @@ const newLibrary = async (name) => {
 const run = async () => {
   await measure('first start', async () => {
     app = await startApp(folder);
-    await visible('input', 'Name of the new library');
+    await visible('input', 'Name of the new workspace');
   });
   await measure('create a library', () => newLibrary('試しの書庫'));
 
@@ -114,7 +114,7 @@ const run = async () => {
 
   // Another library shows nothing of the first one.
   await app.click('.workspace-sidebar button', '試');
-  await app.click('[role=menuitem]', 'All libraries');
+  await app.click('[role=menuitem]', 'All workspaces');
   await visible('button', '試しの書庫');
   await newLibrary('別の書庫');
   await sleep(500);

@@ -29,11 +29,11 @@ const LibraryName = ({ name }: { name: string }) => {
         event.preventDefault();
         window.colanode
           .library!.rename(trimmed)
-          .then(() => toast.success('Library renamed'), report);
+          .then(() => toast.success('Workspace renamed'), report);
       }}
     >
       <Input
-        aria-label="Name of the library"
+        aria-label="Name of the workspace"
         value={value}
         onChange={(event) => setValue(event.target.value)}
       />
@@ -82,13 +82,13 @@ export const LibrarySettings = () => {
             <h3 className="font-semibold">Go back to an earlier day</h3>
             <p className="text-sm text-muted-foreground">
               The app keeps a copy of the text for each of the last days it was
-              used. The copies are on this PC, next to the library, so they do
-              not help when the PC is lost.
+              used. The copies are on this device, next to the workspace, so
+              they do not help when the device is lost.
             </p>
             {backups.data && (
               <LibraryBackups
                 backups={backups.data}
-                fate="The library as it is now becomes another copy in this list."
+                fate="The workspace as it is now becomes another copy in this list."
                 onRestore={(backup) =>
                   window.colanode.library!.restoreBackup(backup).catch(report)
                 }

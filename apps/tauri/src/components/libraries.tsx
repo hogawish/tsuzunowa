@@ -1,4 +1,4 @@
-import { FolderInput, Globe, LibraryBig, Plus } from 'lucide-react';
+import { FolderInput, Globe, Laptop, Plus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import {
@@ -8,6 +8,7 @@ import {
   LibraryManifest,
 } from '@colanode/client/services';
 import { KnownServer, LibraryApp } from '@colanode/tauri/services/start';
+import { DeviceWorkspaces } from '@colanode/ui/components/libraries/device-workspace-mark';
 import { LibraryBackups } from '@colanode/ui/components/libraries/library-backups';
 import {
   AlertDialog,
@@ -19,18 +20,19 @@ import {
   AlertDialogTitle,
 } from '@colanode/ui/components/ui/alert-dialog';
 import { Button } from '@colanode/ui/components/ui/button';
+import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import { Input } from '@colanode/ui/components/ui/input';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
 
 const messages: Partial<Record<LibraryErrorCode, string>> = {
-  damaged: 'This library is damaged and could not be opened.',
-  invalid_archive: 'This file is not an exported library.',
-  no_space: 'There is not enough space on this PC.',
-  in_use: 'This library is open in another window. Close it there first.',
-  not_found: 'This library is no longer on this PC.',
-  too_new: 'This library needs a newer version of the app.',
+  damaged: 'This workspace is damaged and could not be opened.',
+  invalid_archive: 'This file is not an exported workspace.',
+  no_space: 'There is not enough space on this device.',
+  in_use: 'This workspace is open in another window. Close it there first.',
+  not_found: 'This workspace is no longer on this device.',
+  too_new: 'This workspace needs a newer version of the app.',
   upgrade_failed:
-    'This library could not be converted for this version. It was left as it was.',
+    'This workspace could not be converted for this version. It was left as it was.',
 };
 
 const describe = (error: unknown) =>
@@ -41,6 +43,7 @@ const describe = (error: unknown) =>
 export const Libraries = ({ app }: { app: LibraryApp }) => {
   const [libraries, setLibraries] = useState<LibraryManifest[]>();
   const [name, setName] = useState('');
+  const [folder, setFolder] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(app.failure);
   // A file whose library is on this PC already.
@@ -95,10 +98,10 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
     <main className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
       <div className="flex w-full max-w-md flex-col gap-6">
         <div className="flex flex-col gap-2">
-          <h1 className="text-2xl font-semibold">Libraries</h1>
+          <h1 className="text-2xl font-semibold">Workspaces</h1>
+          <DeviceWorkspaces />
           <p className="text-sm text-muted-foreground">
-            A library is kept on this PC only. There is no copy anywhere else
-            unless you make one.
+            Only you can open these, and only on this device.
           </p>
         </div>
         {!!failure && (
@@ -113,7 +116,7 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
             </p>
             <LibraryBackups
               backups={backups}
-              fate="The damaged library is set aside in the data folder and not removed."
+              fate="The damaged workspace is set aside in the data folder and not removed."
               onRestore={(name) =>
                 enter(async () => {
                   await app.libraries.restoreBackup(app.failedId!, name);
@@ -134,7 +137,7 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
                   disabled={busy}
                   onClick={() => void enter(async () => id)}
                 >
-                  <LibraryBig />
+                  <Laptop />
                   <span className="truncate">{name}</span>
                 </Button>
               </li>
@@ -142,17 +145,25 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
           </ul>
         )}
         <form
-          className="flex gap-2"
+          className="flex flex-wrap gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            void enter(
-              async () => (await app.libraries.create(name)).workspaceId
-            );
+            void enter(async () => {
+              const { workspaceId } = await app.libraries.create(name);
+              if (folder)
+                await app.libraries.setCopies(workspaceId, {
+                  isOn: true,
+                  folder,
+                });
+              return workspaceId;
+            });
           }}
         >
           <Input
-            aria-label="Name of the new library"
-            placeholder="Name of the new library"
+            className="min-w-0 flex-1"
+            aria-label="Name of the new workspace"
+            autoFocus={app.isAsked}
+            placeholder="Name of the new workspace"
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
@@ -160,6 +171,26 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
             {busy ? <Spinner /> : <Plus />}
             Create
           </Button>
+          {!!name.trim() && (
+            <div className="w-full space-y-1 text-sm">
+              <label className="flex items-center gap-2">
+                <Checkbox
+                  checked={folder !== null}
+                  disabled={busy}
+                  onCheckedChange={(checked) => {
+                    if (checked === true)
+                      void app.chooseFolder().then(setFolder, setFailure);
+                    else setFolder(null);
+                  }}
+                />
+                Copy to a folder every day
+              </label>
+              <p className="break-all text-muted-foreground">
+                {folder ??
+                  'Pick a folder on another drive. Without a copy, it is lost if this device breaks.'}
+              </p>
+            </div>
+          )}
         </form>
         <Button
           variant="outline"
@@ -180,11 +211,11 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              This library is on this PC already
+              This workspace is on this device already
             </AlertDialogTitle>
             <AlertDialogDescription>
               The one in the file takes its place. What was written here after
-              the file was made will no longer be shown. The library that is
+              the file was made will no longer be shown. The workspace that is
               here now is set aside in the data folder and not removed.
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -206,7 +237,7 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
   );
 };
 
-/** Shared workspaces, which another app opens. */
+/** Servers, which another app opens. */
 const Servers = ({
   servers,
   open,
@@ -223,10 +254,14 @@ const Servers = ({
     });
   };
   return (
-    <section
-      aria-label="Shared workspaces"
-      className="flex flex-col gap-1 border-t pt-6"
-    >
+    <section aria-label="Servers" className="flex flex-col gap-1 border-t pt-6">
+      <h2 className="flex items-center gap-1.5 font-semibold">
+        <Globe className="size-4" />
+        Servers
+      </h2>
+      <p className="mb-1 text-sm text-muted-foreground">
+        For working with others.
+      </p>
       {servers.map(({ id, origin }) => (
         <Button
           key={id}
@@ -239,7 +274,7 @@ const Servers = ({
         </Button>
       ))}
       <Button variant="ghost" onClick={() => start()}>
-        {servers.length > 0 ? 'Edit servers…' : 'Open a shared workspace…'}
+        {servers.length > 0 ? 'Edit servers…' : 'Add a server…'}
       </Button>
       {failed && (
         <p role="alert" className="text-sm text-destructive">

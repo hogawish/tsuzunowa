@@ -14,6 +14,7 @@ import {
   explainReceiver,
   useHandoffs,
 } from '@colanode/ui/lib/library-handoffs';
+import { serverWorkspace } from '@colanode/ui/lib/workspace-names';
 
 const CHECK_EVERY = 3_000;
 
@@ -103,8 +104,8 @@ export const LibraryHandoffNotice = ({
       className="mb-4 flex flex-wrap items-center gap-2 rounded border p-2 text-sm"
     >
       <p className="min-w-0 flex-1 text-muted-foreground">
-        “{handoff.name || 'Untitled'}” is being moved to a shared workspace. It
-        cannot be changed until that is done.
+        “{handoff.name || 'Untitled'}” is being moved to a{' '}
+        {serverWorkspace.inText}. It cannot be changed until that is done.
       </p>
       <Button
         size="sm"

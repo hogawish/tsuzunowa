@@ -1,6 +1,7 @@
 import {
   ServerAppearance,
   ServerBrowserStorage,
+  ServerDesktopApp,
   ServerIntegrationsConfig,
   ServerNotice,
 } from '@colanode/core';
@@ -21,6 +22,8 @@ export type ServerAttributes = {
   account?: ServerAccountAttributes;
   sha?: string | null;
   integrations?: ServerIntegrationsConfig;
+  /** Only from a server that hands out the desktop app. */
+  desktopApp?: ServerDesktopApp;
   /** Nobody can sign in until the first operator has registered. */
   awaitingSetup?: boolean;
   bodySearch?: boolean;

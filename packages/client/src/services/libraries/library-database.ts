@@ -241,7 +241,7 @@ export const checkLibraryDatabase = async (
   if (found !== 'ok') {
     throw new LibraryError(
       'damaged',
-      'The database of this library is damaged.'
+      'The database of this workspace is damaged.'
     );
   }
 };
@@ -267,14 +267,14 @@ export const asLibraryError = (error: unknown): unknown => {
   if (/database is locked|busy/i.test(text)) {
     return new LibraryError(
       'in_use',
-      'This library is open in another window of the app.',
+      'This workspace is open in another window of the app.',
       { cause: error }
     );
   }
   if (/malformed|not a database|corrupt/i.test(text)) {
     return new LibraryError(
       'damaged',
-      'The database of this library is damaged.',
+      'The database of this workspace is damaged.',
       { cause: error }
     );
   }

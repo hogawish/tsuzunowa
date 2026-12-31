@@ -90,6 +90,12 @@ export const serverNoticeSchema = z.object({
 });
 export type ServerNotice = z.infer<typeof serverNoticeSchema>;
 
+/** Where people get the app that keeps a workspace on their device. */
+export const serverDesktopAppSchema = z.object({
+  url: z.url({ protocol: /^https?$/ }),
+});
+export type ServerDesktopApp = z.infer<typeof serverDesktopAppSchema>;
+
 export const serverConfigSchema = z.object({
   appearance: serverAppearanceSchema.optional(),
   notice: serverNoticeSchema.optional(),
@@ -102,6 +108,8 @@ export const serverConfigSchema = z.object({
   pathPrefix: z.string().nullable().optional(),
   account: serverAccountConfigSchema.nullable().optional(),
   integrations: serverIntegrationsConfigSchema.optional(),
+  /** Left out by a server that does not hand out the app. */
+  desktopApp: serverDesktopAppSchema.optional(),
   /** Nobody can sign in until the first operator has registered. */
   awaitingSetup: z.boolean().optional(),
   bodySearch: z.boolean().optional(),

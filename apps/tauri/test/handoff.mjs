@@ -92,14 +92,14 @@ const move = async (name, counts = '1 page') => {
   const before = existsSync(moves) ? readdirSync(moves) : [];
   await app.click('button', 'Page settings');
   await app.click('[role=menuitem]', 'Move to…');
-  await app.click('[role=dialog] button', 'Shared workspace…');
+  await app.click('[role=dialog] button', 'Server workspace…');
   await says(counts);
   await picture(`handoff-${name}`);
   const start = performance.now();
   await app.click('[role=dialog] button', 'Continue');
   await app.until(`!document.querySelector('[role=dialog]')`, 300);
   console.log(name, `${Math.round(performance.now() - start)} ms`);
-  await says('is being moved to a shared workspace');
+  await says('is being moved to a server workspace');
   await isEditable(false);
   const id = readdirSync(moves).find((id) => !before.includes(id));
   return join(moves, id);
@@ -109,7 +109,7 @@ const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
 const run = async () => {
   // Nothing is offered while there is no app to take it.
   app = await startApp(folder, { port: 9335 });
-  await app.click('input', 'Name of the new library');
+  await app.click('input', 'Name of the new workspace');
   await app.type('試しの書庫');
   await app.click('button', 'Create');
   await visible('button', 'Home options');
@@ -119,7 +119,7 @@ const run = async () => {
   await app.click('[role=menuitem]', 'Move to…');
   await visible('[role=dialog] li button', '来週の予定');
   await sleep(300);
-  await gone('[role=dialog] button', 'Shared workspace…');
+  await gone('[role=dialog] button', 'Server workspace…');
   await app.close();
 
   // Any program does here. It is started, and what it does is played below.
@@ -152,7 +152,7 @@ const run = async () => {
   app = await startApp(folder, { port: 9335 });
   await visible('button', 'Home options');
   await open('古い資料');
-  await says('is being moved to a shared workspace');
+  await says('is being moved to a server workspace');
   await isEditable(false);
   await app.click('button', 'Cancel the move');
   await says('was not moved');
@@ -192,7 +192,7 @@ const run = async () => {
   await picture('handoff-arrived');
   await gone('.sidebar-row a, .sidebar-row, a', '古い資料');
   await app.until(
-    `!document.body.innerText.includes('is being moved to a shared workspace')`
+    `!document.body.innerText.includes('is being moved to a server workspace')`
   );
   assert.deepEqual(readdirSync(moves), []);
   await open('来週の予定');

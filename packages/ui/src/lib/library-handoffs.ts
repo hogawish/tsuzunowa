@@ -7,6 +7,7 @@ import {
   type TransferDraft,
   writeTransfer,
 } from '@colanode/ui/lib/transfer/collect';
+import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 import type { LibraryReceiver } from '@colanode/ui/window';
 
 type Waiting = ReadonlyMap<string, LibraryHandoff>;
@@ -44,13 +45,13 @@ export const explainReceiver = (
 ): string => {
   switch (receiver) {
     case 'unopened':
-      return 'Open the shared workspace in this app and sign in first. After that, pages can be moved there.';
+      return 'Open the server in this app and sign in first. After that, pages can be moved there.';
     case 'outdated':
-      return 'The server has to be updated before it can take pages from a library. If that was done, open it once more.';
+      return `The server has to be updated before it can take pages from a ${deviceWorkspace.inText}. If that was done, open it once more.`;
     case 'on-demand':
-      return 'The server shows pages without keeping them on this device. It cannot take pages from a library that way yet.';
+      return `The server shows pages without keeping them on this device. It cannot take pages from a ${deviceWorkspace.inText} that way yet.`;
     case null:
-      return 'The app that opens shared workspaces is not installed.';
+      return 'The app that opens servers is not installed.';
   }
 };
 

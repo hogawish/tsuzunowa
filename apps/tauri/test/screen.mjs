@@ -16,7 +16,10 @@ const program = process.env.TSUZUNOWA_PROGRAM;
 export const awake =
   '--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling';
 
-export const startApp = async (folder, { args = '', port = 9333 } = {}) => {
+export const startApp = async (
+  folder,
+  { args = '', port = 9333, start = [] } = {}
+) => {
   const debug = join(home, 'src-tauri/target/debug/tsuzunowa.exe');
   const more = `--remote-debugging-port=${port} ${awake} ${args}`;
   // The runners of GitHub work as an administrator, and WebView2 then takes
@@ -27,7 +30,18 @@ export const startApp = async (folder, { args = '', port = 9333 } = {}) => {
     const value = ['/v', basename(program), '/t', 'REG_SZ', '/d', more];
     execFileSync('reg', ['add', key, ...value, '/f']);
   }
-  const child = spawn(program ?? debug, [], {
+  // One that is still closing, or left over from another test, would answer in
+  // place of this one.
+  const isTaken = () =>
+    fetch(`http://127.0.0.1:${port}/json`).then(
+      () => true,
+      () => false
+    );
+  for (let tries = 0; await isTaken(); tries++) {
+    if (tries > 100) throw new Error(`Another app answers on port ${port}.`);
+    await sleep(100);
+  }
+  const child = spawn(program ?? debug, start, {
     env: {
       ...process.env,
       TSUZUNOWA_TEST_DATA: join(folder, 'data'),

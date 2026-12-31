@@ -24,6 +24,7 @@ import {
   describeCounts,
   summarizeNotes,
 } from '@colanode/ui/lib/transfer/messages';
+import { serverWorkspace } from '@colanode/ui/lib/workspace-names';
 
 /** Shows what would be moved to a shared workspace, and hands it over. */
 export const LibraryHandoffDialog = (props: {
@@ -44,7 +45,7 @@ export const LibraryHandoffDialog = (props: {
     <Dialog open onOpenChange={(open) => !open && props.onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Move to a shared workspace</DialogTitle>
+          <DialogTitle>Move to a {serverWorkspace.inText}</DialogTitle>
           <DialogDescription>
             {explainReceiver(receiver ?? null)} Nothing was changed here.
           </DialogDescription>
@@ -57,11 +58,11 @@ export const LibraryHandoffDialog = (props: {
             <Button
               onClick={() =>
                 void window.colanode.library!.openServers().catch(() => {
-                  toast.error('The shared workspaces could not be opened.');
+                  toast.error('The list of servers could not be opened.');
                 })
               }
             >
-              Open shared workspaces
+              Open the list of servers
             </Button>
           )}
         </div>
@@ -151,7 +152,7 @@ const HandOver = ({
         }}
       >
         <DialogHeader>
-          <DialogTitle>Move to a shared workspace</DialogTitle>
+          <DialogTitle>Move to a {serverWorkspace.inText}</DialogTitle>
           <DialogDescription>
             {node.name || 'This item'} moves with everything inside it. You pick
             the place in the next step, and are shown there who will be able to
@@ -175,8 +176,8 @@ const HandOver = ({
             />
             <p className="text-muted-foreground">
               Until all of it has arrived it stays here, and cannot be changed.
-              Then it goes to the trash of this library, where it is kept for 30
-              days.
+              Then it goes to the trash of this workspace, where it is kept for
+              30 days.
             </p>
           </div>
         )}

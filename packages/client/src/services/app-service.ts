@@ -37,6 +37,7 @@ import {
   serverIntegrationsConfigSchema,
   serverAppearanceSchema,
   serverBrowserStorageSchema,
+  serverDesktopAppSchema,
   serverNoticeSchema,
 } from '@colanode/core';
 
@@ -379,6 +380,7 @@ export class AppService {
       filesOnOpen: config.filesOnOpen,
       archives: config.archives,
       chatEnabled: config.chatEnabled,
+      desktopApp: serverDesktopAppSchema.safeParse(config.desktopApp).data,
       appearance: serverAppearanceSchema.safeParse(config.appearance).data,
       browserStorage: serverBrowserStorageSchema.safeParse(
         config.browserStorage

@@ -66,7 +66,7 @@ const close = async () => {
 const done = (text) => console.log(`ok: ${text}`);
 
 const write = async () => {
-  await app.click('input', 'Name of the new library');
+  await app.click('input', 'Name of the new workspace');
   await app.type('試しの書庫');
   await app.click('button', 'Create');
   await visible('button', 'Home options');
@@ -98,7 +98,7 @@ const write = async () => {
   await says('Last exported: never');
   await app.click('button', 'Export…');
   await answer(file);
-  await says('The library was exported.');
+  await says('The workspace was exported.');
   // Where Windows hides the endings of files, the dialog may keep to the place
   // and the name it came up with.
   if (!existsSync(file)) {
@@ -115,7 +115,7 @@ const write = async () => {
   await app.click('button', 'Show Spaces navigation');
   await create('page', '消える予定');
   await app.click('.workspace-sidebar button', '試');
-  await app.click('[role=menuitem]', 'All libraries');
+  await app.click('[role=menuitem]', 'All workspaces');
   await app.click('button', 'Restore from an exported file…');
   await answer(file);
   await app.click('[role=alertdialog] button', 'Use the one in the file');

@@ -62,6 +62,7 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
         integrations: config.integrations?.bridge
           ? { bridge: { baseUrl: config.integrations.bridge.baseUrl } }
           : undefined,
+        desktopApp: config.desktopApp,
         account: {
           google: config.account.google.enabled
             ? {

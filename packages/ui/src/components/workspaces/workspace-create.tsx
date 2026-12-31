@@ -8,8 +8,16 @@ import { collections } from '@colanode/ui/collections';
 import { WorkspaceCreationManagement } from '@colanode/ui/components/accounts/workspace-creation-management';
 import { Button } from '@colanode/ui/components/ui/button';
 import { WorkspaceForm } from '@colanode/ui/components/workspaces/workspace-form';
+import {
+  DeviceWorkspaceCreate,
+  type WorkspacePlace,
+  WorkspacePlaceChoice,
+} from '@colanode/ui/components/workspaces/workspace-place';
+import { WorkspaceRequest } from '@colanode/ui/components/workspaces/workspace-request';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 import { useQuery } from '@colanode/ui/hooks/use-query';
+import { isInDesktopApp } from '@colanode/ui/lib/desktop-app';
+import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 
 interface WorkspaceCreateProps {
   accountId: string;
@@ -18,11 +26,28 @@ interface WorkspaceCreateProps {
 export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
   const router = useRouter();
   const { mutate, isPending } = useMutation();
+  const [selectedPlace, setSelectedPlace] = useState<WorkspacePlace>();
   const [selectedKind, setSelectedKind] = useState<WorkspaceKind>();
   const capability = useQuery(
     { type: 'creation.capability', accountId, detail: true },
     { retry: false }
   );
+
+  const server = useLiveQuery(
+    (q) =>
+      q
+        .from({ accounts: collections.accounts })
+        .innerJoin({ servers: collections.servers }, ({ accounts, servers }) =>
+          eq(accounts.server, servers.domain)
+        )
+        .where(({ accounts }) => eq(accounts.id, accountId))
+        .select(({ servers }) => ({
+          domain: servers.domain,
+          attributes: servers.attributes,
+        }))
+        .findOne(),
+    [accountId]
+  ).data;
 
   const workspacesQuery = useLiveQuery(
     (q) =>
@@ -60,8 +85,28 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
       ? 'team'
       : 'personal';
 
-  if (!canCreateTeam && !canCreatePersonal) {
-    const joined = workspaces[0];
+  const canCreate = canCreateTeam || canCreatePersonal;
+  // A page cannot find out whether the app is there. Where nobody hands it
+  // out, a button for it would most likely do nothing.
+  const appUrl = server?.attributes.desktopApp?.url;
+  const offersDevice = isInDesktopApp() || appUrl !== undefined;
+  const place = !offersDevice
+    ? 'server'
+    : (selectedPlace ?? (canCreate ? 'server' : 'device'));
+  const choice = offersDevice && (
+    <WorkspacePlaceChoice
+      place={place}
+      onChange={setSelectedPlace}
+      server={server?.domain ?? ''}
+      needsApproval={!canCreate && policy?.requestWorkspace === true}
+    />
+  );
+  const deviceCreate = (
+    <DeviceWorkspaceCreate appUrl={appUrl} onCancel={handleCancel} />
+  );
+
+  if (!canCreate) {
+    const isJoined = workspaces.length > 0;
     return (
       <main className="mx-auto max-w-xl space-y-4 px-6 py-10">
         {capability.isPending ? (
@@ -73,26 +118,26 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
               Try again
             </Button>
           </>
-        ) : joined ? (
+        ) : isJoined ? (
           <>
-            <h1 className="text-2xl font-semibold">
-              Workspace creation is managed
-            </h1>
-            <p>
-              {personal
-                ? `Personal workspaces used: ${personal.used} of ${personal.limit}. Contact your server administrator if you need a team workspace.`
-                : 'Contact your server administrator if you need a new workspace.'}
-            </p>
-            <Button
-              onClick={() =>
-                router.navigate({
-                  to: '/workspace/$userId',
-                  params: { userId: joined.userId },
-                })
-              }
-            >
-              Open your workspace
-            </Button>
+            <h1 className="text-2xl font-semibold">New workspace</h1>
+            {choice}
+            {place === 'device' ? (
+              deviceCreate
+            ) : (
+              <>
+                {personal && (
+                  <p className="text-sm text-muted-foreground">
+                    Personal workspaces used: {personal.used} of{' '}
+                    {personal.limit}
+                  </p>
+                )}
+                <WorkspaceRequest
+                  accountId={accountId}
+                  onCancel={handleCancel}
+                />
+              </>
+            )}
           </>
         ) : (
           <>
@@ -117,6 +162,16 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
             >
               Sign out
             </Button>
+            {offersDevice && (
+              <section className="space-y-3 border-t pt-4">
+                <h2 className="font-semibold">{deviceWorkspace.one}</h2>
+                <p className="text-sm">
+                  You need no invitation for one that only you can open, and
+                  only on this device.
+                </p>
+                {deviceCreate}
+              </section>
+            )}
           </>
         )}
         <WorkspaceCreationManagement
@@ -133,10 +188,11 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
         <div className="w-full max-w-[700px]">
           <div className="flex flex-row justify-center py-8">
             <h1 className="text-center text-4xl font-bold leading-tight tracking-tighter lg:leading-[1.1]">
-              Setup your workspace
+              {offersDevice ? 'New workspace' : 'Setup your workspace'}
             </h1>
           </div>
-          {personal && (
+          {choice && <div className="mb-5">{choice}</div>}
+          {place === 'server' && personal && (
             <fieldset className="mx-auto mb-5 max-w-xl space-y-2 px-6">
               <label className="flex items-center gap-2 text-sm">
                 Workspace type
@@ -162,33 +218,37 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
               </p>
             </fieldset>
           )}
-          <WorkspaceForm
-            onSubmit={(values) => {
-              mutate({
-                input: {
-                  type: 'workspace.create',
-                  kind: personal ? kind : undefined,
-                  name: values.name,
-                  description: values.description,
-                  accountId: accountId,
-                  avatar: values.avatar ?? null,
-                },
-                onSuccess(output) {
-                  router.navigate({
-                    to: '/workspace/$userId',
-                    params: { userId: output.userId },
-                  });
-                },
-                onError(error) {
-                  toast.error(error.message);
-                  void capability.refetch();
-                },
-              });
-            }}
-            isSaving={isPending}
-            onCancel={handleCancel}
-            saveText="Create"
-          />
+          {place === 'device' ? (
+            deviceCreate
+          ) : (
+            <WorkspaceForm
+              onSubmit={(values) => {
+                mutate({
+                  input: {
+                    type: 'workspace.create',
+                    kind: personal ? kind : undefined,
+                    name: values.name,
+                    description: values.description,
+                    accountId: accountId,
+                    avatar: values.avatar ?? null,
+                  },
+                  onSuccess(output) {
+                    router.navigate({
+                      to: '/workspace/$userId',
+                      params: { userId: output.userId },
+                    });
+                  },
+                  onError(error) {
+                    toast.error(error.message);
+                    void capability.refetch();
+                  },
+                });
+              }}
+              isSaving={isPending}
+              onCancel={handleCancel}
+              saveText="Create"
+            />
+          )}
           <WorkspaceCreationManagement
             accountId={accountId}
             onOwnGrantChanged={() => void capability.refetch()}

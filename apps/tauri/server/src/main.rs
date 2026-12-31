@@ -48,7 +48,7 @@ fn refuse(app: &AppHandle, ids: &[String], origin: &str, reason: Receives) {
     };
     let host = origin.trim_start_matches("https://");
     let problem = format!(
-        "{} was not moved. {host} cannot take pages from a library yet: {why}. The page can be changed in the library again.",
+        "{} was not moved. {host} cannot take pages from a device workspace yet: {why}. The page can be changed there again.",
         refused.join(", ")
     );
     if let Ok(mut place) = state.problem.lock() {

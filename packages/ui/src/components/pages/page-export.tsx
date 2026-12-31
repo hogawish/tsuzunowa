@@ -211,7 +211,7 @@ export const PageExport = ({
               attachments.{' '}
               {hasServer
                 ? 'Notion may import video, audio and PDFs as links; use direct transfer for native media blocks.'
-                : 'Pages inside this one are not included. To keep the whole library, export it in the settings.'}
+                : 'Pages inside this one are not included. To keep the whole workspace, export it in the settings.'}
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-wrap gap-2">

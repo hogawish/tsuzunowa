@@ -100,6 +100,8 @@ jobs:
           foreach ($name in 'tsuzunowa-server.exe', 'LICENSE.txt', 'licenses/notices.txt', 'licenses/packages.txt', 'licenses/rust.txt') {
             if (-not (Test-Path (Join-Path $folder $name))) { throw "$name is missing." }
           }
+          $link = 'HKCU:/Software/Classes/tsuzunowa/shell/open/command'
+          if ((Get-ItemProperty $link).'(default)' -ne "`"$env:TSUZUNOWA_PROGRAM`" --start") { throw 'The link does not lead to the app.' }
           node apps/tauri/test/installed.mjs write
           if ($LASTEXITCODE -ne 0) { throw 'It could not be used.' }
 
@@ -123,6 +125,7 @@ jobs:
           }
           if (Test-Path $env:TSUZUNOWA_PROGRAM) { throw 'The app was not removed.' }
           if (Test-Path (Join-Path $folder 'tsuzunowa-server.exe')) { throw 'The app that opens servers was not removed.' }
+          if (Test-Path $link) { throw 'The link was not removed.' }
           if (-not (Test-Path $servers)) { throw 'Removing the app removed what it keeps of servers.' }
           $kept = @(Get-ChildItem (Join-Path $env:APPDATA 'Tsuzunowa') -Recurse -Filter '*.db')
           if ($kept.Count -eq 0) { throw 'Removing the app removed the libraries.' }

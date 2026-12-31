@@ -8,6 +8,7 @@ import { App } from '@colanode/ui';
 import { AppLoading } from '@colanode/ui/components/app/app-loading';
 import { AppStartupError } from '@colanode/ui/components/app/app-startup-error';
 import { AppThemeProviderUninitialized } from '@colanode/ui/components/app/app-theme-provider';
+import { DeviceWorkspaceLine } from '@colanode/ui/components/libraries/device-workspace-mark';
 
 const root = createRoot(document.getElementById('root') as HTMLElement);
 const show = (children: React.ReactNode) =>
@@ -18,7 +19,13 @@ const show = (children: React.ReactNode) =>
 show(<AppLoading />);
 startApp().then(
   (app) => {
-    if (app.opened) root.render(<App type="desktop" />);
+    if (app.opened)
+      root.render(
+        <>
+          <DeviceWorkspaceLine />
+          <App type="desktop" />
+        </>
+      );
     else show(<Libraries app={app} />);
   },
   (error) => {

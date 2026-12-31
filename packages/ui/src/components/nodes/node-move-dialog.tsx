@@ -29,6 +29,7 @@ import {
   type NodeMovePreview,
   type NodeMoveRequest,
 } from '@colanode/ui/lib/move-node';
+import { serverWorkspace } from '@colanode/ui/lib/workspace-names';
 
 /** Moves within this workspace, or from a library to a shared one. */
 export const NodeMoveDialog = (props: {
@@ -338,7 +339,7 @@ const MoveDialog = ({
               disabled={busy}
               onClick={onLeave}
             >
-              Shared workspace…
+              {serverWorkspace.one}…
             </Button>
           )}
           <Button variant="outline" disabled={busy} onClick={onClose}>

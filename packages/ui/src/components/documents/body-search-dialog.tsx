@@ -138,9 +138,8 @@ const BodySearchContents = ({
       <DialogHeader>
         <DialogTitle>Search</DialogTitle>
         <DialogDescription>
-          Search this {hasServer ? 'workspace' : 'library'} by the names of
-          pages, databases and rows, and by the text inside them. A single
-          character searches names only.
+          Search this workspace by the names of pages, databases and rows, and
+          by the text inside them. A single character searches names only.
           {hasServer && ' Requires a server connection.'}
         </DialogDescription>
       </DialogHeader>

@@ -83,7 +83,7 @@ export class LibraryService {
         exportedAt: null,
         exportedRevision: null,
       };
-      if (!manifest.name) throw new Error('A library needs a name.');
+      if (!manifest.name) throw new Error('A workspace needs a name.');
 
       const library = await this.start(manifest);
       try {
@@ -132,7 +132,7 @@ export class LibraryService {
         // Opening it would make a new, empty database under the old name.
         throw new LibraryError(
           'damaged',
-          'The database of this library is missing.'
+          'The database of this workspace is missing.'
         );
       }
 
@@ -160,9 +160,9 @@ export class LibraryService {
     return this.inTurn(async () => {
       const library = this.opened.get(id);
       if (!library)
-        throw new LibraryError('not_found', 'This library is not open.');
+        throw new LibraryError('not_found', 'This workspace is not open.');
       const renamed = name.trim();
-      if (!renamed) throw new Error('A library needs a name.');
+      if (!renamed) throw new Error('A workspace needs a name.');
       await this.storage.writeManifest({
         ...(await this.readManifest(id)),
         name: renamed,
@@ -243,7 +243,7 @@ export class LibraryService {
     return this.inTurn(async () => {
       const library = this.opened.get(id);
       if (!library)
-        throw new LibraryError('not_found', 'This library is not open.');
+        throw new LibraryError('not_found', 'This workspace is not open.');
       const paths = this.storage.paths(id);
       await library.mutations.sync();
       // Read before the copy is made. A change in between is then asked for
@@ -502,7 +502,7 @@ export class LibraryService {
     return this.inTurn(async () => {
       const library = this.opened.get(id);
       if (!library)
-        throw new LibraryError('not_found', 'This library is not open.');
+        throw new LibraryError('not_found', 'This workspace is not open.');
       return work(library);
     });
   }
@@ -516,7 +516,7 @@ export class LibraryService {
   private async readManifest(id: string): Promise<LibraryManifest> {
     const manifest = await this.storage.readManifest(id);
     if (!manifest)
-      throw new LibraryError('not_found', 'This library does not exist.');
+      throw new LibraryError('not_found', 'This workspace does not exist.');
     return manifest;
   }
 
@@ -533,7 +533,7 @@ export class LibraryService {
       if (version === 'ahead') {
         throw new LibraryError(
           'too_new',
-          'This library was opened with a newer version of the app. Update the app to open it.'
+          'This workspace was opened with a newer version of the app. Update the app to open it.'
         );
       }
       if (version === 'behind') await this.upgrade(library);
@@ -578,7 +578,7 @@ export class LibraryService {
       await this.replaceDatabase(id, name);
       throw new LibraryError(
         'upgrade_failed',
-        'This library could not be converted for this version of the app. It was left as it was.',
+        'This workspace could not be converted for this version of the app. It was left as it was.',
         { cause: error }
       );
     }

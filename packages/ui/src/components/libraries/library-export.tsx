@@ -19,17 +19,17 @@ const useExport = () => {
       const result = await window.colanode.library!.export();
       if (result?.missing) {
         toast.warning(
-          `The library was exported, but ${result.missing} attachment(s) are missing from this PC and could not be included.`,
+          `The workspace was exported, but ${result.missing} attachment(s) are missing from this device and could not be included.`,
           { duration: Infinity, closeButton: true }
         );
       } else if (result) {
-        toast.success('The library was exported.');
+        toast.success('The workspace was exported.');
       }
     } catch (error) {
       toast.error(
         error instanceof Error
           ? error.message
-          : 'The library could not be exported.'
+          : 'The workspace could not be exported.'
       );
     } finally {
       setIsPending(false);
@@ -51,8 +51,8 @@ export const LibraryExport = () => {
       <div className="flex-1 space-y-1">
         <h3 className="font-semibold">Export to a file</h3>
         <p className="text-sm text-muted-foreground">
-          Everything in this library, with its attachments, in one file. This
-          library is on this PC only, so keep the file somewhere else. It is not
+          Everything in this workspace, with its attachments, in one file. It is
+          on this device only, so keep the file somewhere else. It is not
           encrypted: whoever has it can read it.
         </p>
         {state.data && (
@@ -72,7 +72,7 @@ export const LibraryExport = () => {
   );
 };
 
-/** Says so when the only copy of recent work is on this PC. */
+/** Says so when the only copy of recent work is on this device. */
 export const LibraryExportReminder = () => {
   const { run } = useExport();
   const latest = useRef(run);
@@ -86,14 +86,14 @@ export const LibraryExportReminder = () => {
         if (left) return;
         if (copyProblem) {
           id = toast.warning(
-            `No automatic copy of this library could be made since ${formatDate(copyProblem.since)}. ${copyProblem.message}`,
+            `No automatic copy of this workspace could be made since ${formatDate(copyProblem.since)}. ${copyProblem.message}`,
             { duration: Infinity, closeButton: true }
           );
           return;
         }
         if (!isDue) return;
         id = toast.info(
-          'This library has changes that are on this PC only. Export it to keep a copy.',
+          'This workspace has changes that are on this device only. Export it to keep a copy.',
           {
             duration: Infinity,
             closeButton: true,

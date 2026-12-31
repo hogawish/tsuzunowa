@@ -1,6 +1,8 @@
 import { sha256 } from 'js-sha256';
 import { z } from 'zod/v4';
 
+import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
+
 /** A page of the library on this computer that waits to be moved here. */
 export type LibraryMove = {
   id: string;
@@ -114,7 +116,7 @@ export const readMoveFile = async (
   }
   if (hash.hex() !== move.sha256)
     throw new Error(
-      'The file with the pages is not complete. Cancel the move and start it again in the library.'
+      `The file with the pages is not complete. Cancel the move and start it again in the ${deviceWorkspace.inText}.`
     );
   return bytes;
 };

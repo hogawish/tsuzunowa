@@ -349,6 +349,14 @@ the web app, and the same services write its pages, databases, and bodies. The
 parts a server is needed for are replaced in
 [`packages/client/src/services/libraries/`](../packages/client/src/services/libraries/):
 
+On the screen it is called a **Device workspace**. Every text takes that name from
+`packages/ui/src/lib/workspace-names.ts`. The screen that creates a workspace on
+a server offers one as well, and leads to the app with a `tsuzunowa:` link, which
+does no more than show the first screen of the app. A page cannot find out whether
+the app is installed, so this is only offered inside the app, and by a server that
+says where people get it: `"desktopApp": { "url": "https://…" }` in its
+configuration.
+
 ```mermaid
 flowchart LR
   UI["packages/ui"] --> WS["workspace services<br>in packages/client"]

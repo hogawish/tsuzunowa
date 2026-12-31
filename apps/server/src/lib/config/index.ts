@@ -2,7 +2,10 @@ import fs from 'fs';
 
 import { z } from 'zod/v4';
 
-import { serverIntegrationsConfigSchema } from '@colanode/core';
+import {
+  serverDesktopAppSchema,
+  serverIntegrationsConfigSchema,
+} from '@colanode/core';
 
 import { accountConfigSchema } from './account';
 import { administrationConfigSchema } from './administration';
@@ -49,6 +52,7 @@ const configSchema = z.object({
   administration: administrationConfigSchema,
   chat: chatConfigSchema,
   integrations: serverIntegrationsConfigSchema.optional(),
+  desktopApp: serverDesktopAppSchema.optional(),
   postgres: postgresConfigSchema,
   redis: redisConfigSchema,
   rateLimits: rateLimitsConfigSchema,

@@ -23,6 +23,7 @@ import {
 } from '@colanode/tauri/services/library-controls';
 import { TauriLibraryStorage } from '@colanode/tauri/services/library-storage';
 import { TauriPathService } from '@colanode/tauri/services/path-service';
+import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 
 import emojisUrl from '../../../../assets/emojis/emojis.db?url';
 import iconsUrl from '../../../../assets/icons/icons.db?url';
@@ -47,6 +48,8 @@ export type LibraryApp = {
   /** The one that is open, or why the last one could not be opened. */
   opened: LibraryWorkspace | null;
   failure: unknown;
+  /** Whether a link led here, to create one. */
+  isAsked: boolean;
   /** The id of the one that could not be opened. */
   failedId: string | null;
   /**
@@ -54,6 +57,8 @@ export type LibraryApp = {
    * nothing of the one before can stay on the screen or in memory.
    */
   enter: (id: string) => Promise<void>;
+  /** Asks for a folder to copy to every day. */
+  chooseFolder: () => Promise<string | null>;
   /** Asks for an exported file. Null when the person changed their mind. */
   chooseLibrary: () => Promise<string | null>;
   restore: (source: string, replace: boolean) => Promise<LibraryManifest>;
@@ -126,7 +131,8 @@ export const startApp = async (): Promise<LibraryApp> => {
     showFileSaveDialog: ({ name }) => chooseSave(invoke, name),
   };
 
-  const last = await app.metadata.get(...LAST);
+  const isAsked = await invoke<boolean>('shows_start');
+  const last = isAsked ? null : await app.metadata.get(...LAST);
   const lastId = last ? (JSON.parse(last.value) as string) : null;
   let failure = readFailure();
   if (lastId && !failure) {
@@ -136,6 +142,10 @@ export const startApp = async (): Promise<LibraryApp> => {
       failure = error;
     }
   }
+  if (opened) document.title = `${deviceWorkspace.one} · Tsuzunowa`;
+  await invoke('mark_window', { isOpen: opened !== null }).catch((error) => {
+    console.error('The window could not be marked.', error);
+  });
   if (opened) {
     const { workspaceId } = opened;
     const check = () => void libraries.copyIfDue(workspaceId);
@@ -146,8 +156,10 @@ export const startApp = async (): Promise<LibraryApp> => {
     libraries,
     opened,
     failure,
+    isAsked,
     failedId: failure ? lastId : null,
     enter: reload,
+    chooseFolder: () => invoke<string | null>('choose_folder'),
     chooseLibrary: () => invoke<string | null>('choose_library'),
     restore: (source, replace) => libraries.restore(source, replace),
     listServers: async () =>

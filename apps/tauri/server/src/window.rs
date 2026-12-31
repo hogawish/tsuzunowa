@@ -45,7 +45,23 @@ pub fn browser_args(origin: Option<&Url>) -> String {
 }
 
 /// Hands an address to the browser of the person.
+/// The app next to this one, on its first screen. The link says no more.
+fn open_library_app() {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("TSUZUNOWA_TEST_DATA").is_some() {
+        println!("start of the other app");
+        return;
+    }
+    if let Ok(path) = std::env::current_exe() {
+        let app = path.with_file_name("tsuzunowa.exe");
+        let _ = std::process::Command::new(app).arg("--start").spawn();
+    }
+}
+
 fn open_outside(url: &Url) {
+    if url.scheme() == "tsuzunowa" {
+        return open_library_app();
+    }
     if !matches!(url.scheme(), "http" | "https" | "mailto") {
         return;
     }
