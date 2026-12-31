@@ -286,8 +286,10 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
         type: 'success',
       };
     } catch (error) {
+      // It can have been deleted or restored since the upload began.
+      const isGone = !(await this.fetchNode(workspace, upload.file_id));
       const quotaError = personalQuotaError(error);
-      if (quotaError) {
+      if (quotaError && !isGone) {
         await this.updateUpload(workspace, upload.file_id, {
           status: UploadStatus.Failed,
           completed_at: new Date().toISOString(),
@@ -312,13 +314,12 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
       }
 
       // It was deleted forever, or it may not be sent any more.
-      if (!file && isRefusedForGood(error)) {
+      if (!file && isGone && isRefusedForGood(error)) {
         await this.forgetFile(workspace, upload.file_id);
         return { type: 'cancel' };
       }
 
       // Nobody would see that a deleted one failed, so it is not given up.
-      const isGone = !(await this.fetchNode(workspace, upload.file_id));
       const newRetries = upload.retries + (isGone ? 0 : 1);
 
       if (!isGone && newRetries >= UPLOAD_RETRIES_LIMIT) {
