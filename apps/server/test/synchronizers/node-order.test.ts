@@ -126,9 +126,14 @@ it('does not let an edit follow updates that were merged meanwhile', async () =>
     await trx.rollback().execute();
   }
 
+  // Rows come back in any order, so the merged one is read while it is alone.
+  const [merged] = await readUpdates();
   expect(await rename(id, 'Later')).toBe(true);
-  const [merged, later] = await readUpdates();
-  expect(BigInt(later!.revision)).toBeGreaterThan(BigInt(merged!.revision));
+  const later = (await readUpdates()).filter(
+    ({ revision }) => revision !== merged!.revision
+  );
+  expect(later).toHaveLength(1);
+  expect(BigInt(later[0]!.revision)).toBeGreaterThan(BigInt(merged!.revision));
 });
 
 it('starts over when a body changes while it is being written', async () => {
