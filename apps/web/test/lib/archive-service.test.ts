@@ -247,6 +247,10 @@ it('keeps what was written here until it is sent, and what is above it', async (
   await f.archive();
   expect(await f.held()).toEqual(all);
   await sent();
+  await queue('node.edit', { nodeId: grandchildId });
+  await f.startAgain();
+  expect(await f.held()).toEqual(all);
+  await sent();
   await queue('document.update', { documentId: grandchildId });
   await f.startAgain();
   expect(await f.held()).toEqual(all);

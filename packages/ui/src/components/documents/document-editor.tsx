@@ -121,6 +121,7 @@ import {
   Markdown,
 } from '@colanode/ui/editor/extensions';
 import { COLUMNS_RESIZED } from '@colanode/ui/editor/extensions/column-resize';
+import { ForeignEditsExtension } from '@colanode/ui/editor/extensions/foreign-edits';
 import { PageClipboardExtension } from '@colanode/ui/editor/extensions/page-clipboard';
 import { ToolbarMenu, ActionMenu } from '@colanode/ui/editor/menus';
 import { BEGUN_EARLIER } from '@colanode/ui/editor/unsaved-block';
@@ -235,12 +236,14 @@ const performUndoRedo = (
     return;
   }
 
+  // The document has taken the step back already. What is saved later builds on
+  // it, so this is saved whether or not it can be drawn.
+  saveBody(userId, nodeId, update);
+
   const editorContent = buildEditorContent(nodeId, afterContent);
   // Replacing the content would leave the caret somewhere else in the text.
   showBody(editor, editorContent);
   restoreSelection();
-
-  saveBody(userId, nodeId, update);
 };
 
 export const DocumentEditor = ({
@@ -433,6 +436,7 @@ export const DocumentEditor = ({
           getNode: (id) => workspace.collections.nodes.get(id),
         }),
         ParserExtension,
+        ForeignEditsExtension,
         Markdown,
         DocumentNode,
         PageNode,

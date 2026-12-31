@@ -12,6 +12,8 @@ export type ChangeRequest = {
   id: string;
   /** Sent before, without an answer. */
   repeated?: boolean;
+  /** When it was first asked for, which stays the same when it is repeated. */
+  askedAt?: string;
 };
 
 export const unknownChange =
@@ -65,6 +67,7 @@ export type BroadcastMutationMessage = {
   input: MutationInput;
   /** Sent before, without an answer. */
   repeated?: boolean;
+  askedAt?: string;
 };
 
 export type BroadcastMutationResultMessage = {
@@ -171,6 +174,7 @@ export type PendingMutation = {
   unsent?: boolean;
   /** An owner that is gone had it, and may have made it. */
   repeated?: boolean;
+  askedAt?: string;
   resolve: (result: MutationResult<MutationInput>) => void;
   reject: (error: Error) => void;
 };

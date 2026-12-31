@@ -11,31 +11,32 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useDraft } from '@colanode/ui/hooks/use-draft';
 import { isInputMethodKey } from '@colanode/ui/lib/ime';
 import { overThisPage } from '@colanode/ui/lib/node-modal';
+import { isOwnInput } from '@colanode/ui/lib/own-input';
 import { cn } from '@colanode/ui/lib/utils';
 
 type NameBox = HTMLInputElement | HTMLTextAreaElement;
 
 interface NameEditorProps {
   inputRef: React.RefObject<NameBox | null>;
-  initialValue: string;
+  name: string;
   wrap?: boolean;
   /** Gets the name the person began with too. */
   onSave: (value: string, before: string) => void;
-  onCancel: () => void;
+  onClose: () => void;
 }
 
 const NameEditor = ({
   inputRef,
-  initialValue,
+  name,
   wrap,
   onSave,
-  onCancel,
+  onClose,
 }: NameEditorProps) => {
-  // Somebody else can change the name while the box is open.
-  const [before] = React.useState(initialValue);
-  const [value, setValue] = React.useState(before);
+  const draft = useDraft(onSave);
+  const value = draft.text ?? name;
 
   React.useEffect(() => {
     inputRef.current?.focus();
@@ -44,12 +45,10 @@ const NameEditor = ({
   const handleBlur = (event: React.FocusEvent<NameBox>) => {
     // Text still being converted is written to the box just before it is left,
     // too late for the state.
-    const value = event.currentTarget.value;
-    if (value === before) {
-      onCancel();
-    } else {
-      onSave(value, before);
-    }
+    const last = event.currentTarget.value;
+    if (last !== value) draft.type(last, name);
+    draft.save();
+    onClose();
   };
 
   // Enter leaves the box, which saves the name. The row takes care of it.
@@ -58,7 +57,8 @@ const NameEditor = ({
 
     if (isHotkey('esc', e)) {
       e.preventDefault();
-      onCancel();
+      draft.drop();
+      onClose();
     }
   };
 
@@ -67,7 +67,10 @@ const NameEditor = ({
       <RecordGrowingText
         ref={inputRef as React.RefObject<HTMLTextAreaElement | null>}
         value={value}
-        onChange={(e) => setValue(e.target.value.replace(/[\r\n]+/g, ''))}
+        onChange={(e) => {
+          if (isOwnInput(e))
+            draft.type(e.target.value.replace(/[\r\n]+/g, ''), name);
+        }}
         onBlur={handleBlur}
         onKeyDown={handleKeyDown}
         className="h-full w-full p-1 pr-20"
@@ -78,7 +81,9 @@ const NameEditor = ({
     <input
       ref={inputRef as React.RefObject<HTMLInputElement | null>}
       value={value}
-      onChange={(e) => setValue(e.target.value)}
+      onChange={(e) => {
+        if (isOwnInput(e)) draft.type(e.target.value, name);
+      }}
       onBlur={handleBlur}
       onKeyDown={handleKeyDown}
       className="flex h-full w-full cursor-text flex-row items-center gap-1 p-1 pr-20 text-sm"
@@ -105,16 +110,14 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
   const hasName = record.name && record.name.length > 0;
 
   const handleSave = (value: string, before: string) => {
-    stopEditing();
-    const newName = mergeText(record.name ?? '', before, value);
-    if (newName === record.name) return;
-
     const nodes = workspace.collections.nodes;
+    if (value === before || !nodes.has(record.id)) return;
+
     nodes.update(record.id, (draft) => {
       if (draft.type !== 'record') {
         return;
       }
-      draft.name = newName;
+      draft.name = mergeText(draft.name ?? '', before, value);
     });
   };
 
@@ -143,10 +146,10 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
       {isEditing ? (
         <NameEditor
           inputRef={input}
-          initialValue={record.name ?? ''}
+          name={record.name ?? ''}
           wrap={wrapCells}
           onSave={handleSave}
-          onCancel={stopEditing}
+          onClose={stopEditing}
         />
       ) : (
         <div

@@ -15,6 +15,7 @@ import type {
   AccessState,
   AccessSubjectType,
   AccessTargetType,
+  Block,
   BrowserStoragePolicy,
   ContentReviewStatus,
   IpRange,
@@ -212,6 +213,50 @@ interface NodeTombstoneTable {
 export type SelectNodeTombstone = Selectable<NodeTombstoneTable>;
 export type CreateNodeTombstone = Insertable<NodeTombstoneTable>;
 export type UpdateNodeTombstone = Updateable<NodeTombstoneTable>;
+
+/** A deletion that can be undone. See migration 00100. */
+interface NodeDeletionTable {
+  node_id: ColumnType<string, string, never>;
+  workspace_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, string>;
+  parent_id: ColumnType<string | null, string | null, string | null>;
+  ancestor_ids: ColumnType<string[], string[], string[]>;
+  deleted_at: ColumnType<Date, Date | undefined, Date>;
+  deleted_by: ColumnType<string, string, string>;
+  block: ColumnType<Block | null, string | null | undefined, string | null>;
+  collected_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  purging_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  restored_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  restored_by: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
+}
+
+export type SelectNodeDeletion = Selectable<NodeDeletionTable>;
+
+type KeptRows<Row> = ColumnType<Row[] | null, string | null, string | null>;
+
+interface DeletedNodeTable {
+  id: ColumnType<string, string, never>;
+  deletion_id: ColumnType<string, string, never>;
+  workspace_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, never>;
+  parent_id: ColumnType<string | null, never, never>;
+  revision: ColumnType<string, string, string>;
+  attributes: JSONColumnType<NodeAttributes, string, string>;
+  created_at: ColumnType<Date, Date, never>;
+  created_by: ColumnType<string, string, never>;
+  updated_at: ColumnType<Date | null, Date | null, Date | null>;
+  updated_by: ColumnType<string | null, string | null, string | null>;
+  page_shares: KeptRows<{ viewer_id: string; role: 'viewer' | 'editor' }>;
+  group_grants: KeptRows<{ group_id: string; role: 'viewer' | 'editor' }>;
+  content_reviews: KeptRows<{ id: string }>;
+  download_limit: ColumnType<object | null, string | null, string | null>;
+}
+
+export type SelectDeletedNode = Selectable<DeletedNodeTable>;
 
 interface NodeArchiveTable {
   node_id: ColumnType<string, string, never>;
@@ -970,6 +1015,8 @@ export interface DatabaseSchema {
   node_interactions: NodeInteractionTable;
   node_reactions: NodeReactionTable;
   node_archives: NodeArchiveTable;
+  node_deletions: NodeDeletionTable;
+  deleted_nodes: DeletedNodeTable;
   node_paths: NodePathTable;
   node_tombstones: NodeTombstoneTable;
   record_results: RecordResultTable;

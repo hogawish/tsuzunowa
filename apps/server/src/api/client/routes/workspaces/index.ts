@@ -10,6 +10,7 @@ import { cachedNodeAccessRoute } from './cached-node-access';
 import { changeHistoryRoutes } from './change-history';
 import { contentReviewsRoutes } from './content-reviews';
 import { databaseAheadRoute } from './database-ahead';
+import { deletedNodeRoutes } from './deleted-nodes';
 import { fieldChangeRoutes } from './field-changes';
 import { fileAheadRoutes } from './file-ahead';
 import { fileRoutes } from './files';
@@ -106,6 +107,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(notionRepairRoutes, { prefix: '/notion-repairs' });
       subInstance.register(spaceMoveRoutes, { prefix: '/space-moves' });
       subInstance.register(nodeArchiveRoutes, { prefix: '/node-archives' });
+      subInstance.register(deletedNodeRoutes, { prefix: '/deleted-nodes' });
       subInstance.register(fieldChangeRoutes, { prefix: '/field-changes' });
       subInstance.register(notionPageRoutes, { prefix: '/notion-pages' });
       subInstance.register(userRoutes, { prefix: '/users' });

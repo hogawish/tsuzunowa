@@ -26,7 +26,12 @@ export const workspaceCleanHandler: JobHandler<WorkspaceCleanInput> = async (
 
   try {
     await deleteWorkspaceUsers(input.workspaceId);
-    await deleteWorkspaceNodes(input.workspaceId);
+    await deleteWorkspaceNodes(input.workspaceId, 'nodes');
+    await deleteWorkspaceNodes(input.workspaceId, 'deleted_nodes');
+    await database
+      .deleteFrom('node_deletions')
+      .where('workspace_id', '=', input.workspaceId)
+      .execute();
     await deleteWorkspaceUploads(input.workspaceId);
   } catch (error) {
     logger.error(error, `Error cleaning workspace data`);
@@ -61,12 +66,15 @@ const deleteWorkspaceUsers = async (workspaceId: string) => {
   }
 };
 
-const deleteWorkspaceNodes = async (workspaceId: string) => {
+const deleteWorkspaceNodes = async (
+  workspaceId: string,
+  table: 'nodes' | 'deleted_nodes'
+) => {
   let hasMore = true;
 
   while (hasMore) {
     const nodes = await database
-      .selectFrom('nodes')
+      .selectFrom(table)
       .select('id')
       .where('workspace_id', '=', workspaceId)
       .limit(BATCH_SIZE)
@@ -137,7 +145,7 @@ const deleteWorkspaceNodes = async (workspaceId: string) => {
     await database
       .transaction()
       .execute((trx) =>
-        trx.deleteFrom('nodes').where('id', 'in', nodeIds).execute()
+        trx.deleteFrom(table).where('id', 'in', nodeIds).execute()
       );
   }
 };

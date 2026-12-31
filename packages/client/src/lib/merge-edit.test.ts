@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { mergeEdit, mergeFieldValue } from './merge-edit';
+import { isStillBefore, mergeEdit, mergeFieldValue } from './merge-edit';
 
 const before = {
   type: 'record',
@@ -147,5 +147,27 @@ describe('one edit on top of what someone else changed meanwhile', () => {
         { rows: ['a'], name: 'view' }
       )
     ).toEqual({ rows: ['a'], name: 'theirs' });
+  });
+});
+
+describe('whether an edit can still be made as it was', () => {
+  const after = {
+    ...before,
+    fields: { ...before.fields, tel: { type: 'string', value: '1' } },
+  };
+  const now = (tel: object, name = 'Row') => ({
+    ...before,
+    name,
+    fields: { ...before.fields, tel },
+  });
+
+  it.each([
+    ['nothing else', before, true],
+    ['others changed something else', now(before.fields.tel!, 'New'), true],
+    ['it was made already', after, false],
+    ['others changed the same', now({ type: 'string', value: '2' }), false],
+    ['the cell is gone', { ...before, fields: {} }, false],
+  ])('%s', (_name, current, expected) => {
+    expect(isStillBefore(current, before, after)).toBe(expected);
   });
 });

@@ -104,6 +104,9 @@
       "cron": "0 5 */2 * * *"
     }
   },
+  "trash": {
+    "days": 0
+  },
   "workspace": {
     "maxFileSize": "524288000"
   },

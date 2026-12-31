@@ -72,7 +72,7 @@ vi.mock('@colanode/server/lib/logger', () => ({
   createLogger: () => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn() }),
 }));
 vi.mock('@colanode/server/lib/event-bus', () => ({
-  eventBus: { publish: mocks.publish },
+  eventBus: { publish: mocks.publish, subscribe: () => '' },
 }));
 vi.mock('@colanode/server/lib/groups', () => ({
   getUserSpaceGroupRoles: async () => ({}),
@@ -2336,9 +2336,9 @@ it('imports a view whose condition could not be converted, and reports what it l
   expect(
     differences.filter((entry) => entry.data.code === 'view-filter')
   ).not.toHaveLength(0);
-  expect(
-    differences.every((entry) => entry.data.approximate === true)
-  ).toBe(true);
+  expect(differences.every((entry) => entry.data.approximate === true)).toBe(
+    true
+  );
 });
 
 it('stops a stale worker after lock loss, then resumes using the same operation IDs', async () => {

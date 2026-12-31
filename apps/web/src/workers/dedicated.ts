@@ -256,6 +256,7 @@ async function settleTakeoverRequest(
             makeChange(owner, pending.input, {
               id: pending.mutationId,
               repeated: pending.repeated || !pending.unsent,
+              askedAt: pending.askedAt,
             })
           )
         );
@@ -334,11 +335,20 @@ const replayPendingReads = () => {
 const answers = new Map<string, Promise<MutationResult<MutationInput>>>();
 const answered: string[] = [];
 
+/**
+ * What to do when a change is asked for again and nobody noted that it was made.
+ * Somebody else can have changed the same thing since, and that stays.
+ */
+const besideOthers = (input: MutationInput, askedAt?: string): MutationInput =>
+  input.type === 'node.update' && input.before
+    ? { ...input, unlessChangedSince: input.unlessChangedSince ?? askedAt }
+    : input;
+
 /** Makes a change once, however often it is asked for. */
 const makeChange = (
   owner: AppService,
   input: MutationInput,
-  { id, repeated }: ChangeRequest
+  { id, repeated, askedAt }: ChangeRequest
 ): Promise<MutationResult<MutationInput>> => {
   const repeat = getRepeat(input);
   if (repeat === 'freely') return owner.mediator.executeMutation(input);
@@ -348,7 +358,11 @@ const makeChange = (
   const make = async () => {
     if (repeated && repeat === 'never') throw new Error(unknownChange);
     const finished = repeated ? await readFinishedChange(owner, id) : null;
-    const result = finished ?? (await owner.mediator.executeMutation(input));
+    const result =
+      finished ??
+      (await owner.mediator.executeMutation(
+        repeated ? besideOthers(input, askedAt) : input
+      ));
     if (repeated)
       await announceChange(owner, input, result).catch(() => {
         console.warn('Could not show a change that was made before.');
@@ -378,12 +392,14 @@ const sendMutation = (
   new Promise((resolve, reject) => {
     const mutationId = request?.id ?? generateId(IdType.Mutation);
     const repeated = request?.repeated;
+    const askedAt = request?.askedAt ?? new Date().toISOString();
     setPending(mutationId, {
       type: 'mutation',
       mutationId,
       input,
       unsent: isBetweenLeaders,
       repeated,
+      askedAt,
       resolve,
       reject,
     });
@@ -394,6 +410,7 @@ const sendMutation = (
         mutationId,
         input,
         repeated,
+        askedAt,
       });
   });
 
@@ -401,13 +418,14 @@ const sendWaitingMutations = () => {
   for (const pending of pendingPromises.values()) {
     if (pending.type !== 'mutation' || !pending.unsent) continue;
     pending.unsent = false;
-    const { mutationId, input, repeated } = pending;
+    const { mutationId, input, repeated, askedAt } = pending;
     broadcastMessage({
       type: 'mutation',
       leaderId,
       mutationId,
       input,
       repeated,
+      askedAt,
     });
   }
 };
@@ -494,6 +512,7 @@ const handleMessage = async (message: BroadcastMessage) => {
       result: await makeChange(owner, message.input, {
         id: message.mutationId,
         repeated: message.repeated,
+        askedAt: message.askedAt,
       }),
     }));
   } else if (message.type === 'query') {
