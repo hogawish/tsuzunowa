@@ -17,11 +17,13 @@ import {
 } from '@colanode/ui/components/ui/dialog';
 import { Input } from '@colanode/ui/components/ui/input';
 import { useDatabase } from '@colanode/ui/contexts/database';
+import { useServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   bulkEditableField,
   bulkFieldValue,
 } from '@colanode/ui/lib/record-bulk';
+import { restoreNote } from '@colanode/ui/lib/trash';
 
 export const TableBulkActions = ({
   records,
@@ -34,6 +36,7 @@ export const TableBulkActions = ({
 }) => {
   const workspace = useWorkspace();
   const database = useDatabase();
+  const days = useServer().attributes?.trashDays;
   const [dialog, setDialog] = useState<'edit' | 'delete' | null>(null);
   const [fieldId, setFieldId] = useState('');
   const [value, setValue] = useState('');
@@ -231,7 +234,7 @@ export const TableBulkActions = ({
             </DialogTitle>
             <DialogDescription>
               {dialog === 'delete'
-                ? 'These records and their contents will be deleted. This cannot be undone from this table.'
+                ? `These records and their contents will be deleted. ${days ? restoreNote(days, 'them') : 'This cannot be undone from this table.'}`
                 : 'Set one field to the same value for every selected row. Other fields and page contents stay as they are.'}
             </DialogDescription>
           </DialogHeader>

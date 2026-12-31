@@ -235,6 +235,14 @@ sequenceDiagram
   is not on the device for most nodes. Without it, the values before and after the
   edit are queued as a `node.edit`, which stays on the device. Once the state can
   be fetched, the edit becomes a `node.update` in the same place of the queue.
+- **A value that gave way to someone else's can be kept on the device.** The
+  `kept_values` table holds what the person entered, by node and by column or
+  title. The value everyone sees is not affected. A small mark beside it lets the
+  person enter their own again. An entry goes away once it is chosen, given up,
+  or the same as the current value. See
+  [`kept-value-service.ts`](../packages/client/src/services/workspaces/kept-value-service.ts).
+- **A stream that cannot go on keeps trying.** After five failures it tries once
+  a minute, and the status says `Not up to date` until it gets through.
 - **Receiving works by position.** Every stored change gets a `revision` number.
   The client remembers the last one it read in its `cursors` table and asks for
   what comes after it.
@@ -346,12 +354,14 @@ not confirmed yet, so that they can be undone. Confirmed changes are merged into
 Reactions and read markers are plain rows and do not use Yjs. Messages and files
 are nodes, so their properties do.
 
-With `trash.days` in the configuration above 0, the server keeps what is deleted
-in a Space for that long, except chat messages. The node and all below it move
+The server keeps what is deleted in a Space for 30 days, except chat messages.
+`trash.days` in the configuration changes that, and 0 turns it off. The node and all below it move
 from `nodes` to `deleted_nodes`, and `node_deletions` says who deleted it, when,
 and from where. Their changes, bodies, and files stay in the tables above, but no
 device is sent them. A restore moves the rows back and gives them new revisions,
-so that every device receives them again.
+so that every device receives them again. The Trash screen asks the server each
+time, as devices do not hold what is deleted. It is shown only when the server
+says in `/config` that it keeps things.
 
 - Server: [`schema.ts`](../apps/server/src/data/schema.ts) lists all tables, and
   [`migrations/`](../apps/server/src/data/migrations/) shows how they came about.

@@ -110,7 +110,7 @@ export const ChannelSettings = ({ channel, role }: ChannelSettingsProps) => {
       <NodeDeleteDialog
         id={channel.id}
         title="Are you sure you want delete this channel?"
-        description="This action cannot be undone. This channel will no longer be accessible by you or others you've shared it with."
+        description="This channel will no longer be accessible by you or others you've shared it with."
         open={showDeleteDialog}
         onOpenChange={setShowDeleteModal}
       />

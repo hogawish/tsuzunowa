@@ -19,10 +19,11 @@ import {
   Message,
 } from '@colanode/core';
 
-export type SynchronizerStatus = 'idle' | 'waiting' | 'processing' | 'blocked';
+export type SynchronizerStatus = 'idle' | 'waiting' | 'processing';
 
 const debug = createDebugger('desktop:synchronizer');
 const MAX_CONSECUTIVE_FAILURES = 5;
+const BLOCKED_RETRY_DELAY = ms('1 minute');
 const DEFAULT_APPLY_BATCH = 16;
 
 export class Synchronizer<TInput extends SynchronizerInput> {
@@ -113,7 +114,6 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       ) {
         this.clearRetryTimer();
         this.consecutiveFailures = 0;
-        if (this.status === 'blocked') this.status = 'idle';
         this.eventLoop.trigger();
       } else if (
         event.type === 'account.connection.closed' &&
@@ -156,7 +156,6 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       !this.loadingCursor &&
       this.cursorKey === this.requestedCursorKey() &&
       this.status !== 'processing' &&
-      this.status !== 'blocked' &&
       this.retryTimer === undefined &&
       message.type === 'synchronizer.output' &&
       message.id === this.id
@@ -274,21 +273,15 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   private scheduleRetry(): void {
     this.consecutiveFailures++;
     if (this.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-      this.status = 'blocked';
-      if (!this.blockedNotification) {
-        this.blockedNotification = true;
-        eventBus.publish({
-          type: 'sync.blocked',
-          streamId: this.id,
-          workspaceName: this.workspace.workspace.name,
-          ...(this.documentId && {
-            document: {
-              userId: this.workspace.userId,
-              documentId: this.documentId,
-            },
-          }),
-        });
-      }
+      this.blockedNotification = true;
+      // Each time, for a window that was opened since.
+      eventBus.publish({
+        type: 'sync.blocked',
+        streamId: this.id,
+        userId: this.workspace.userId,
+        documentId: this.documentId,
+      });
+      this.retryAfter(BLOCKED_RETRY_DELAY);
       return;
     }
 
@@ -338,11 +331,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
 
   private initConsumer() {
     if (this.destroyed || this.deferred) return;
-    if (
-      this.status === 'processing' ||
-      this.status === 'blocked' ||
-      this.retryTimer !== undefined
-    ) {
+    if (this.status === 'processing' || this.retryTimer !== undefined) {
       return;
     }
 
