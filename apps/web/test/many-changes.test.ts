@@ -75,6 +75,7 @@ const setup = (count: number, data = '') => {
     userId: 'editor',
     accountId: 'account',
     workspaceId: 'workspace',
+    nodes: { settleNodeEdits: async () => true },
     account,
   } as unknown as WorkspaceService;
   Object.assign(workspace, { mutations: new MutationService(workspace) });
