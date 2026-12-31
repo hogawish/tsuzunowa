@@ -1,8 +1,7 @@
-import { useEffect, useState } from 'react';
-
 import { NumberFieldValue, type NumberFieldAttributes } from '@colanode/core';
 import { RecordValueInput } from '@colanode/ui/components/records/values/record-value-input';
 import { useRecord } from '@colanode/ui/contexts/record';
+import { useDraft } from '@colanode/ui/hooks/use-draft';
 import { useRecordField } from '@colanode/ui/hooks/use-record-field';
 
 interface RecordNumberValueProps {
@@ -21,46 +20,32 @@ export const RecordNumberValue = ({
     field,
   });
 
-  const [localValue, setLocalValue] = useState<string>(
-    value?.value?.toString() ?? ''
-  );
+  const stored = value?.value ?? null;
 
-  useEffect(() => {
-    setLocalValue(value?.value?.toString() ?? '');
-  }, [value?.value]);
+  const draft = useDraft<number | null>((text, before) => {
+    // Two numbers cannot both be kept. The one somebody else has put in since
+    // stays, and the box shows it.
+    if (!record.canEdit || readOnly || stored !== before) return;
 
-  const handleBlur = () => {
-    if (!record.canEdit || readOnly) return;
-
-    const trimmedValue = localValue.trim();
+    const trimmedValue = text.trim();
     if (trimmedValue === '') {
       clearValue();
       return;
     }
 
     const newValue = parseFloat(trimmedValue);
-    if (isNaN(newValue)) {
-      setLocalValue(value?.value?.toString() ?? '');
-      return;
-    }
+    if (isNaN(newValue) || newValue === before) return;
 
-    if (newValue === value?.value) {
-      return;
-    }
-
-    setValue({
-      type: 'number',
-      value: newValue,
-    });
-  };
+    setValue({ type: 'number', value: newValue });
+  });
 
   return (
     <RecordValueInput
-      value={localValue}
+      value={draft.text ?? stored?.toString() ?? ''}
       readOnly={!record.canEdit || !!readOnly}
       wrap={wrap}
-      onChange={setLocalValue}
-      onBlur={handleBlur}
+      onChange={(text) => draft.type(text, stored)}
+      onBlur={draft.save}
     />
   );
 };

@@ -81,9 +81,9 @@ it('preserves actual color and highlight attributes through import and CRDT relo
     expect(marksOf(reloaded.content!, 'Reset background')).toEqual([
       color('red'),
     ]);
-    for (const value of ['Bold outside', 'Bold inside', 'Nested code'])
+    for (const value of ['Bold outsideBold inside', 'Nested code'])
       expect(marksOf(reloaded.content!, value)).toEqual([{ type: 'code' }]);
-    for (const value of ['Linked inside', 'Linked outside'])
+    for (const value of ['Linked insideLinked outside'])
       expect(marksOf(reloaded.content!, value)).toEqual([
         { type: 'link', attrs: { href: 'https://example.com/target' } },
       ]);

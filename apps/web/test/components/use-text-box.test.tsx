@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { expect, it } from 'vitest';
 
 import { useTextBox } from '@colanode/ui/hooks/use-text-box';
+import { focusUnasked } from '@colanode/ui/lib/own-input';
 
 let store: (change: (current: string) => string) => void;
 let stored = '';
@@ -61,9 +62,48 @@ it('keeps text that is still being converted when the box goes away', () => {
   );
   const { unmount } = render(<Lent />);
   const box = screen.getByRole<HTMLTextAreaElement>('textbox');
+  act(() => box.focus());
   fireEvent.compositionStart(box);
   type(box, 'helloに');
   expect(kept).toBe('hello');
   unmount();
   expect(kept).toBe('helloに');
+});
+
+it('saves text that is still being converted once when the page goes away', () => {
+  const box = open();
+  fireEvent.compositionStart(box);
+  type(box, 'helloに');
+  act(() => {
+    store((text) => `theirs ${text}`);
+  });
+  act(() => {
+    window.dispatchEvent(new Event('beforeunload'));
+    window.dispatchEvent(new Event('pagehide'));
+  });
+  expect(stored).toBe('theirs helloに');
+  // The page stayed after all.
+  type(box, 'hello日本');
+  fireEvent.compositionEnd(box);
+  expect(stored).toBe('theirs hello日本');
+});
+
+it('saves only what is changed in a box somebody is in', () => {
+  render(<Box />);
+  const box = screen.getByRole<HTMLTextAreaElement>('textbox');
+  type(box, 'machine');
+  expect(stored).toBe('hello');
+  expect(box).toHaveValue('hello');
+  act(() => box.focus());
+  type(box, 'hello, corrected');
+  expect(stored).toBe('hello, corrected');
+});
+
+it('takes a box the app opened for one that nobody is in yet', () => {
+  render(<Box />);
+  const box = screen.getByRole<HTMLTextAreaElement>('textbox');
+  act(() => focusUnasked(box));
+  type(box, 'machine');
+  expect(stored).toBe('hello');
+  expect(box).toHaveValue('hello');
 });

@@ -14,6 +14,7 @@ import { NodeReactionService } from '@colanode/client/services/workspaces/node-r
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
+  BODY_FORM,
   type DatabaseViewAttributes,
   generateId,
   getNodeModel,
@@ -115,7 +116,7 @@ const setup = async () => {
       },
     })
   );
-  const serverInfo = { isAvailable: true };
+  const serverInfo = { isAvailable: true, takesBodies: true };
   const workspace = {
     database,
     workspaceId: 'workspace',
@@ -242,7 +243,8 @@ const setup = async () => {
       } as RichTextContent;
       await documents.updateDocument(
         id,
-        new YDoc().update(richTextContentSchema, content)!
+        new YDoc().update(richTextContentSchema, content)!,
+        BODY_FORM
       );
     },
     types: () => server.received.map(({ type }) => type),

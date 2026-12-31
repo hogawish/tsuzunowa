@@ -1,4 +1,5 @@
 import {
+  BODY_FORM,
   getIdType,
   IdType,
   richTextContentSchema,
@@ -306,6 +307,7 @@ export const applyTransfer = async (
             userId,
             documentId: item.id,
             update: encodeState(update),
+            form: BODY_FORM,
           });
           if (!written.success) throw new Error(written.error.message);
         }
