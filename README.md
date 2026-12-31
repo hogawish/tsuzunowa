@@ -4,11 +4,17 @@
 
 <img src="assets/images/tsuzunowa-lockup.png" alt="Tsuzunowa: two notebooks bound by a circular ring and the Fraunces wordmark" width="520" />
 
-**One original. Many ways to work together.**
+**Original-first.**<br />
+**Local or server, always one original.**
 
-Tsuzunowa is an open-source, local-first collaboration workspace for pages,
-databases, and files. Keep a page in one place, share it with the people who need
-it, and open that same original from different Spaces.
+One original. Many ways to work together. Tsuzunowa is an open-source
+collaboration workspace for pages, databases, and files. Keep a page in one
+place, share it with the people who need it, and open that same original from
+different Spaces.
+
+It works local-first: pages are read from and written to your own device, so they
+open quickly and you can keep writing offline. When you are back online, your
+edits are synchronized with that same original.
 
 The name combines **綴る (tsuzuru, to write or bind together)** and
 **輪 (wa, a circle)**: bring your work together and extend the circle of people
