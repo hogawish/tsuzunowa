@@ -15,10 +15,25 @@ export type HistoryEntry = {
   | { kind: 'name'; before: string; after: string }
   | { kind: 'field'; fieldId: string; before: HistoryCell; after: HistoryCell }
   | { kind: 'body'; range: HistoryBodyRange; changes: number }
+  // What somebody wrote and lost to an edit that did not know of it. `before`
+  // is null when it can no longer be told what there was.
+  | { kind: 'lost-name'; before: string | null; after: string }
+  | {
+      kind: 'lost-field';
+      fieldId: string;
+      before: HistoryCell | null;
+      after: HistoryCell;
+    }
+  | { kind: 'lost-body'; range: HistoryLostRange; changes: number }
+  /** It cannot be told where this was. */
+  | { kind: 'lost-text'; text: string }
 );
 
 /** The body revisions right before and right after what an entry tells of. */
 export type HistoryBodyRange = { from: string; to: string };
+
+/** The first and the last of the edits of one person that were lost. */
+export type HistoryLostRange = { lostFrom: string; lostTo: string };
 
 export type HistoryResponse = {
   entries: HistoryEntry[];

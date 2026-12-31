@@ -41,6 +41,7 @@ export class MutationService {
   }
 
   public async scheduleSync(): Promise<void> {
+    this.workspace.account.socket.wake('edit');
     await this.workspace.account.app.jobs.addJob(
       {
         type: 'mutations.sync',
