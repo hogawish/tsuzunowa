@@ -1,6 +1,7 @@
 import { WorkspaceMutationHandlerBase } from '@colanode/client/handlers/mutations/workspace-mutation-handler-base';
 import { MutationHandler } from '@colanode/client/lib';
 import { mapContentsToBlocks } from '@colanode/client/lib/editor';
+import { fetchNode } from '@colanode/client/lib/utils';
 import {
   MessageCreateMutationInput,
   MessageCreateMutationOutput,
@@ -28,7 +29,7 @@ export class MessageCreateMutationHandler
   ): Promise<MessageCreateMutationOutput> {
     const workspace = this.getWorkspace(input.userId);
 
-    const messageId = generateId(IdType.Message);
+    const messageId = input.messageId ?? generateId(IdType.Message);
     const editorContent = input.content.content ?? [];
     const blocks = mapContentsToBlocks(messageId, editorContent, new Map());
     const filesToCreate: MessageFile[] = [];
@@ -44,7 +45,7 @@ export class MessageCreateMutationHandler
           );
         }
 
-        const fileId = generateId(IdType.File);
+        const fileId = input.fileIds?.[tempFileId] ?? generateId(IdType.File);
 
         filesToCreate.push({
           id: fileId,
@@ -65,11 +66,14 @@ export class MessageCreateMutationHandler
       referenceId: input.referenceId,
     };
 
-    await workspace.nodes.createNode({
-      id: messageId,
-      attributes: messageAttributes,
-      parentId: input.parentId,
-    });
+    // Asked for again, it goes on with the attachments that are missing.
+    if (!(await fetchNode(workspace.database, messageId))) {
+      await workspace.nodes.createNode({
+        id: messageId,
+        attributes: messageAttributes,
+        parentId: input.parentId,
+      });
+    }
 
     for (const file of filesToCreate) {
       await workspace.files.createFile(file.id, file.tempFileId, messageId);

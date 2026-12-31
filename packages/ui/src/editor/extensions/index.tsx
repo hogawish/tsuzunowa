@@ -30,6 +30,7 @@ import { Heading2Node } from '@colanode/ui/editor/extensions/heading2';
 import { Heading3Node } from '@colanode/ui/editor/extensions/heading3';
 import { HighlightMark } from '@colanode/ui/editor/extensions/highlight';
 import { IdExtension } from '@colanode/ui/editor/extensions/id';
+import { KeptAttrsExtension } from '@colanode/ui/editor/extensions/kept-attrs';
 import { LinkMark } from '@colanode/ui/editor/extensions/link';
 import { ListItemNode } from '@colanode/ui/editor/extensions/list-item';
 import { ListKeymapExtension } from '@colanode/ui/editor/extensions/list-keymap';
@@ -85,6 +86,7 @@ export {
   Heading3Node,
   HighlightMark,
   IdExtension,
+  KeptAttrsExtension,
   ItalicMark,
   LinkMark,
   ListItemNode,

@@ -25,6 +25,7 @@ import {
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { Dropzone } from '@colanode/ui/components/ui/dropzone';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { addFiles, createFile } from '@colanode/ui/lib/add-files';
 import { openFileDialog } from '@colanode/ui/lib/files';
 
 export type FolderLayoutOption = {
@@ -76,19 +77,8 @@ export const FolderBody = ({ folder, role }: FolderBodyProps) => {
     const result = await openFileDialog();
 
     if (result.type === 'success') {
-      result.files.forEach((tempFile) => {
-        window.colanode
-          .executeMutation({
-            type: 'file.create',
-            userId: workspace.userId,
-            tempFileId: tempFile.id,
-            parentId: folder.id,
-          })
-          .then((result) => {
-            if (!result.success) {
-              toast.error(result.error.message);
-            }
-          });
+      await addFiles(result.files, async (tempFile) => {
+        await createFile(workspace.userId, folder.id, tempFile);
       });
     } else if (result.type === 'error') {
       toast.error(result.error);

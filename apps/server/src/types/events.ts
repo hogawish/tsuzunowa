@@ -168,6 +168,14 @@ export type IpRestrictionUpdatedEvent = {
   type: 'ip-restriction.updated';
 };
 
+/**
+ * Events of other servers may not have arrived. Whoever keeps something that
+ * an event would change reads it again.
+ */
+export type EventsMissedEvent = {
+  type: 'events.missed';
+};
+
 export type Event =
   | NodeCreatedEvent
   | NodeUpdatedEvent
@@ -193,4 +201,5 @@ export type Event =
   | FileInteractionUpdatedEvent
   | DocumentUpdatedEvent
   | DocumentUpdateCreatedEvent
-  | IpRestrictionUpdatedEvent;
+  | IpRestrictionUpdatedEvent
+  | EventsMissedEvent;
