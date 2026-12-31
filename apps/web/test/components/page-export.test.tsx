@@ -14,6 +14,7 @@ import {
   PageExportSettings,
 } from '@colanode/ui/components/pages/page-export';
 import { SharedFileBlock } from '@colanode/ui/components/pages/shared-file';
+import { DownloadRefusedError } from '@colanode/ui/lib/download-refused';
 import * as notionExports from '@colanode/ui/lib/notion-page-export';
 import * as exports from '@colanode/ui/lib/page-export';
 
@@ -358,6 +359,7 @@ it('includes an unpreviewed image using the current reader’s authorized origin
   await waitFor(() => expect(download).toHaveBeenCalledOnce());
   expect(executeQuery).toHaveBeenCalledExactlyOnceWith({
     type: 'file.download.request.get',
+    purpose: 'export',
     id: 'image1',
     userId: 'reader',
   });
@@ -524,7 +526,142 @@ it('offers Notion ZIP inside the gear export dialog, including an offscreen auth
   );
   expect(executeQuery).toHaveBeenCalledExactlyOnceWith({
     type: 'file.download.request.get',
+    purpose: 'export',
     id: 'photo',
     userId: 'reader',
   });
 });
+
+const imageBlock = (id: string, name: string, refused?: string) => {
+  const block = document.createElement('div');
+  block.dataset.exportImageId = id;
+  block.dataset.exportImageName = name;
+  if (refused) block.dataset.exportRefused = refused;
+  const image = document.createElement('img');
+  image.src = `http://localhost/${id}`;
+  block.appendChild(image);
+  return block;
+};
+
+it('exports the text without the images that may not be downloaded, and names them', async () => {
+  const fetch = vi.fn(async () => ({
+    ok: true,
+    blob: async () => new Blob(['bytes'], { type: 'image/png' }),
+  }));
+  vi.stubGlobal('fetch', fetch);
+  const source = document.createElement('div');
+  source.innerHTML = '<p>Body text</p>';
+  const cover = document.createElement('img');
+  cover.src = 'http://localhost/cover';
+  cover.dataset.exportFileId = 'cover';
+  cover.dataset.exportImageName = 'cover.png';
+  source.append(
+    imageBlock('mine', 'mine.png'),
+    imageBlock('theirs', 'theirs.png'),
+    imageBlock('shared', 'shared.png', 'true'),
+    imageBlock('open', 'open.png', 'false'),
+    cover
+  );
+  document.body.appendChild(source);
+  const canDownload = vi.fn(async (id: string) => id === 'mine');
+  try {
+    const html = await exports.buildPageExport(source, 'Page', {
+      resolveImage: vi.fn(),
+      canDownload,
+    });
+    expect(html).toContain('Body text');
+    for (const name of ['theirs.png', 'shared.png', 'cover.png'])
+      expect(html).toContain(`[Not included: ${name}]`);
+    expect(html.match(/<img /g)).toHaveLength(2);
+    // The answer for a file on a shared page came with the page.
+    expect(canDownload.mock.calls.map(([id]) => id)).toEqual([
+      'mine',
+      'theirs',
+      'cover',
+    ]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    source.remove();
+  }
+});
+
+it('reads an image from the server when nobody can say whether it may be downloaded', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({
+      ok: true,
+      blob: async () => new Blob(['on the screen'], { type: 'image/png' }),
+    }))
+  );
+  const source = document.createElement('div');
+  source.append(
+    imageBlock('refused', 'refused.png'),
+    imageBlock('offline', 'offline.png')
+  );
+  document.body.appendChild(source);
+  try {
+    const html = await exports.buildPageExport(source, 'Page', {
+      canDownload: async () => null,
+      resolveImage: async (id) => {
+        throw id === 'refused' ? new DownloadRefusedError() : new Error('x');
+      },
+    });
+    expect(html).toContain('[Not included: refused.png]');
+    expect(html).not.toContain('[Not included: offline.png]');
+    expect(html).toContain(btoa('on the screen'));
+  } finally {
+    source.remove();
+  }
+});
+
+it.each([
+  ['Download HTML', 'downloadPageHtml'],
+  ['Notion ZIP', 'downloadNotionZip'],
+] as const)(
+  '%s names in the file what the server did not hand out',
+  async (button, writer) => {
+    const html = vi
+      .spyOn(exports, 'downloadPageHtml')
+      .mockImplementation(() => {});
+    const zip = vi
+      .spyOn(notionExports, 'downloadNotionZip')
+      .mockImplementation(() => {});
+    Object.assign(window, {
+      colanode: {
+        executeQuery: vi.fn().mockResolvedValue({
+          url: 'http://localhost/original',
+          headers: {},
+        }),
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({ code: 'file_download_not_allowed' }, { status: 403 })
+      )
+    );
+    renderExport(
+      <PageExport title="Limited">
+        <p>Body text</p>
+        <SharedFileBlock
+          file={{ id: 'photo', name: 'photo.png', subtype: 'image' }}
+        />
+      </PageExport>
+    );
+    await openExport();
+    fireEvent.click(screen.getByRole('button', { name: button }));
+    const written = writer === 'downloadPageHtml' ? html : zip;
+    await waitFor(() => expect(written).toHaveBeenCalledOnce());
+    expect(screen.queryByText('photo.png', { selector: 'li' })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    if (writer === 'downloadPageHtml') {
+      expect(html.mock.calls[0]![0]).toContain('[Not included: photo.png]');
+      return;
+    }
+    const archive = unzipSync(zip.mock.calls[0]![0]);
+    expect(Object.keys(archive)).toEqual(['notion-export/Limited.html']);
+    const page = strFromU8(archive['notion-export/Limited.html']!);
+    expect(page).toContain('Body text');
+    expect(page).toContain('[Not included: photo.png]');
+  }
+);

@@ -1,5 +1,6 @@
 import { strToU8, zipSync } from 'fflate';
 
+import { DownloadRefusedError } from '@colanode/ui/lib/download-refused';
 import {
   applyExportedImageLayout,
   readImageLayout,
@@ -35,12 +36,22 @@ export const packageNotionMediaHtml = async (
     const mime = marker.dataset.exportAttachmentMime || attachmentMime(name);
     const subtype =
       marker.dataset.exportAttachmentSubtype || attachmentSubtype(mime);
+    if (!cache.has(id)) cache.set(id, options.resolveFile(id));
+    const blob = await cache.get(id)!.catch((cause) => {
+      if (cause instanceof DownloadRefusedError) return null;
+      throw cause;
+    });
+    if (!blob) {
+      const note = page.createElement('p');
+      note.id = `block-${id}`;
+      note.textContent = `[Not included: ${name}]`;
+      marker.replaceWith(note);
+      continue;
+    }
     let path = paths.get(id);
     if (!path) {
       path = `assets/${prefix}-file-${String(paths.size + 1).padStart(3, '0')}-${attachmentFilename(name, mime)}`;
       paths.set(id, path);
-      if (!cache.has(id)) cache.set(id, options.resolveFile(id));
-      const blob = await cache.get(id)!;
       packed.files[path] = new Uint8Array(await blob.arrayBuffer());
     }
     const figure = page.createElement('figure');

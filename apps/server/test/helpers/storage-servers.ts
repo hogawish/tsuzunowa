@@ -214,7 +214,10 @@ export const startServer = async (
     link: () =>
       db.selectFrom('storage_links').selectAll().executeTakeFirstOrThrow(),
     read: async (fileId: string) => {
-      const { stream } = await server.readStoredFile(await upload(fileId));
+      const { stream } = await server.readStoredFile(
+        await upload(fileId),
+        server.grantFileAccess('any')
+      );
       return Buffer.concat(await stream.toArray()).toString();
     },
     addFile: async (content: string) => {

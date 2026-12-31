@@ -100,13 +100,10 @@ the external storages.
 ### Manage Workspace creation from the app
 
 For a server whose operators grant access as part of onboarding, set
-`workspace.creation` to `"managed"` and add the operators' existing account
-IDs to `administration.operatorAccountIds` in the server configuration. On a new
-server, the first operator can register with
-[a link instead](../../docs/first-operator.md).
-Find an account's ID in the authenticated `POST /client/v1/accounts/sync`
-response under `account.id`. Apply the configuration to every API instance
-that serves the same database.
+`workspace.creation` to `"managed"` in the server configuration. Apply it to
+every API instance that serves the same database.
+[Server operators](../../docs/first-operator.md#who-is-an-operator) says how
+accounts become operators.
 
 An active operator can open **Workspace creation access** under **Server
 administration → Accounts** or on the invitation waiting screen. Enter an existing
@@ -118,8 +115,8 @@ to open the history of an account whose grant has already been revoked.
 Operators can create Workspaces without a grant, so an operator who signs in
 with no Workspace gets one automatically. They are not in the list of grants.
 To stop an operator, find the account and revoke access; that choice stays in
-effect until access is granted again. An account removed from
-`administration.operatorAccountIds` needs a grant like any other. Operators can
+effect until access is granted again. Someone who is no longer an operator needs
+a grant like any other. Operators can
 manage permissions even when they have no Workspace.
 
 Grants take effect on the server as soon as they are saved. Users can reopen
