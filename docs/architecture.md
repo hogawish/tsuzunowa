@@ -369,6 +369,13 @@ so that every device receives them again. The Trash screen asks the server each
 time, as devices do not hold what is deleted. It is shown only when the server
 says in `/config` that it keeps things.
 
+Then a deletion is not confirmed first, except for a Space. A notice offers
+**Undo** instead. If the deletion is still queued on the device, it is taken out
+of the queue and the node comes back at once, also offline. If it was sent, the
+device waits for the answer and asks the server for a restore. A node that the
+server never had stays queued for 30 seconds after its deletion, as only the
+device could bring it back.
+
 - Server: [`schema.ts`](../apps/server/src/data/schema.ts) lists all tables, and
   [`migrations/`](../apps/server/src/data/migrations/) shows how they came about.
 - Device: [`schema.ts`](../packages/client/src/databases/workspace/schema.ts) and

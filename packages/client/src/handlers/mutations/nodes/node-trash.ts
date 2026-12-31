@@ -59,6 +59,11 @@ export class NodeTrashMutationHandler
           { retry: 0, json, ...(timeout && { timeout }) }
         )
         .json();
+    if (input.action === 'undo')
+      return {
+        action: input.action,
+        result: await workspace.nodes.undoDelete(input.nodeId),
+      };
     try {
       if (input.action === 'list')
         return {

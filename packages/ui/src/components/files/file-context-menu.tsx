@@ -2,7 +2,10 @@ import { useNavigate } from '@tanstack/react-router';
 import { Folder, Trash2 } from 'lucide-react';
 import { Fragment, useState } from 'react';
 
-import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  NodeDeleteDialog,
+  useNodeDelete,
+} from '@colanode/ui/components/nodes/node-delete-dialog';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -19,6 +22,7 @@ interface FileContextMenuProps {
 export const FileContextMenu = ({ id, children }: FileContextMenuProps) => {
   const navigate = useNavigate();
   const [openDelete, setOpenDelete] = useState(false);
+  const deleteNode = useNodeDelete();
 
   return (
     <Fragment>
@@ -41,7 +45,7 @@ export const FileContextMenu = ({ id, children }: FileContextMenuProps) => {
             Open
           </ContextMenuItem>
           <ContextMenuItem
-            onClick={() => setOpenDelete(true)}
+            onClick={() => deleteNode(id, () => setOpenDelete(true))}
             className="flex items-center gap-x-2 pl-2 text-red-500 cursor-pointer"
           >
             <ContextMenuShortcut className="ml-0">

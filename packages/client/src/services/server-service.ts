@@ -88,6 +88,11 @@ export class ServerService {
     return (this.attributes.bodyForm ?? 0) >= BODY_FORM;
   }
 
+  /** Whether what is deleted there can be restored for some time. */
+  public get keepsDeleted() {
+    return !!this.attributes.trashDays;
+  }
+
   public isFeatureSupported(feature: FeatureKey) {
     return isFeatureSupported(feature, this.version);
   }
