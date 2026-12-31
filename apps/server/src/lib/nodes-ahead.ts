@@ -2,6 +2,9 @@ import type { Mutation, UpdateNodeMutationData } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { SelectNode } from '@colanode/server/data/schema';
 import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
+import { createLogger } from '@colanode/server/lib/logger';
+
+const logger = createLogger('server:lib:nodes-ahead');
 
 const NODES_READ_TOGETHER = 50;
 
@@ -41,9 +44,14 @@ export class NodesAhead {
     const start = this.position++;
     if (start % NODES_READ_TOGETHER === 0) {
       this.known = new Map();
-      this.known = await this.read(
-        this.changes.slice(start, start + NODES_READ_TOGETHER)
-      );
+      try {
+        this.known = await this.read(
+          this.changes.slice(start, start + NODES_READ_TOGETHER)
+        );
+      } catch (error) {
+        // Nothing was written yet. Each of these is read on its own then.
+        logger.warn(error, 'Failed to read nodes ahead');
+      }
     }
 
     const node = this.known.get(nodeId);

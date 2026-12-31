@@ -47,6 +47,7 @@ const setUp = async (count: number, inside?: NodeAttributes['type']) => {
     role: 'collaborator',
   });
   const { token } = await createDevice({ accountId: otherAccount.id });
+  const { token: ownerToken } = await createDevice({ accountId: account.id });
   const add = async (
     type: IdType,
     attributes: NodeAttributes,
@@ -136,7 +137,28 @@ const setUp = async (count: number, inside?: NodeAttributes['type']) => {
         return space;
       },
     });
-  return { scope, owner, spaceId, databaseId, rowIds, rename, send, setRole };
+  const manageGroup = async (payload: object) => {
+    const response = await app.inject({
+      method: 'POST',
+      url: `/client/v1/workspaces/${workspace.id}/groups/manage`,
+      headers: buildAuthHeader(ownerToken),
+      payload,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<{ groupId: string }>();
+  };
+  return {
+    scope,
+    owner,
+    person,
+    spaceId,
+    databaseId,
+    rowIds,
+    rename,
+    send,
+    setRole,
+    manageGroup,
+  };
 };
 
 const updatesOf = (nodeId: string) =>
@@ -246,6 +268,48 @@ it('keeps what others change after the rows were read', async () => {
   expect(row.attributes).toMatchObject({
     fields: { note: { value: 'Theirs' } },
   });
+});
+
+it('saves each row on its own when they cannot be read together', async () => {
+  const { rowIds, rename, send } = await setUp(52);
+  const mutations = await Promise.all(rowIds.map((id) => rename(id, 'New')));
+  const read = vi
+    .spyOn(
+      NodesAhead.prototype as unknown as { read: () => Promise<never> },
+      'read'
+    )
+    .mockRejectedValue(new Error('The database is gone'));
+  expect(await send(mutations)).toEqual(rowIds.map(() => MutationStatus.OK));
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(await nameOf(rowIds[0]!)).toBe('New');
+  expect(await updatesOf(rowIds[50]!)).toHaveLength(2);
+});
+
+it('stops within 50 rows when the person has left the group', async () => {
+  const { person, spaceId, rowIds, rename, send, setRole, manageGroup } =
+    await setUp(52);
+  const { groupId } = await manageGroup({
+    action: 'create',
+    name: 'Crew',
+    description: '',
+  });
+  const member = { groupId, targetUserId: person.id };
+  await manageGroup({ action: 'member.add', ...member });
+  await manageGroup({
+    action: 'grant.set',
+    groupId,
+    targetId: spaceId,
+    role: 'editor',
+  });
+  await setRole(null);
+  const mutations = await Promise.all(rowIds.map((id) => rename(id, 'New')));
+  afterReading(() => manageGroup({ action: 'member.remove', ...member }));
+  const statuses = await send(mutations);
+  expect(statuses.slice(50)).toEqual([
+    MutationStatus.FORBIDDEN,
+    MutationStatus.FORBIDDEN,
+  ]);
+  expect(await nameOf(rowIds[51]!)).toBe('Row 51');
 });
 
 it('reads again what the same request has changed', async () => {

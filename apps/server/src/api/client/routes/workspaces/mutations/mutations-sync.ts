@@ -39,6 +39,9 @@ const timingLogger = nodeTimingEnabled
   ? createLogger('server:node-create')
   : undefined;
 
+// Somebody who leaves a group should not go on for the rest of a long request.
+const MUTATIONS_WITH_SAME_ROLES = 50;
+
 export const mutationsSyncRoute: FastifyPluginCallbackZod = (
   instance,
   _,
@@ -71,9 +74,10 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
       const started = timing ? performance.now() : 0;
       // Document edits reload the actor's roles when they leave the per-document
       // queue. The other mutations still need the batch's original group roles.
-      if (
-        input.mutations.some((mutation) => mutation.type !== 'document.update')
-      ) {
+      const needsGroupRoles = input.mutations.some(
+        (mutation) => mutation.type !== 'document.update'
+      );
+      if (needsGroupRoles) {
         workspace.user.groupRoles = await getUserSpaceGroupRoles(
           workspace.id,
           workspace.user.id
@@ -83,8 +87,17 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
 
       const ahead = new NodesAhead(workspace.id, input.mutations);
       const results: SyncMutationResult[] = [];
+      let withSameRoles = 0;
       for (const mutation of input.mutations) {
         try {
+          if (needsGroupRoles && withSameRoles === MUTATIONS_WITH_SAME_ROLES) {
+            workspace.user.groupRoles = await getUserSpaceGroupRoles(
+              workspace.id,
+              workspace.user.id
+            );
+            withSameRoles = 0;
+          }
+          withSameRoles++;
           const status = timing
             ? await nodeTiming.run(
                 timing,
