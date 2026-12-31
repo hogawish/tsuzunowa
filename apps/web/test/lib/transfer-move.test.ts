@@ -67,7 +67,7 @@ const writeBody = (id: string, lines: Leaf[], files: string[] = []) => {
 };
 
 beforeEach(async () => {
-  source = new TransferWorkspace('old', 'https://library.invalid', [bob]);
+  source = new TransferWorkspace('old', 'http://tauri.localhost', [bob]);
   target = new TransferWorkspace('new', 'https://new.example.test');
   const other = page('space', 'Stays behind');
   root = page('space', 'Notes');
@@ -76,7 +76,7 @@ beforeEach(async () => {
     root,
     [
       { text: 'Hello' },
-      { text: 'other', href: `https://library.invalid/old/${other}` },
+      { text: 'other', href: `http://tauri.localhost/old/${other}` },
     ],
     [photo]
   );
@@ -203,7 +203,7 @@ describe('a move', () => {
       expect(target.nodes.get(to)).toMatchObject({
         name: (source.nodes.get(from) as { name: string }).name,
       });
-    expect(JSON.stringify([...target.bodies])).not.toContain('library.invalid');
+    expect(JSON.stringify([...target.bodies])).not.toContain('tauri.localhost');
   });
 
   it('finds everything a page and a database can hold the same', async () => {

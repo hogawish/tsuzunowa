@@ -65,7 +65,9 @@ const open = () =>
   );
 
 beforeEach(async () => {
-  const source = new TransferWorkspace('old', 'https://library.invalid');
+  const source = new TransferWorkspace('old', 'http://tauri.localhost', [
+    { id: 'owner', name: 'Just me', email: 'library@x.test' },
+  ]);
   const other = source.create(IdType.Page, {
     type: 'page',
     parentId: 'space',
@@ -91,13 +93,29 @@ beforeEach(async () => {
           marks: [
             {
               type: 'link',
-              attrs: { href: `https://library.invalid/old/${other}` },
+              attrs: { href: `http://tauri.localhost/old/${other}` },
             },
           ],
         },
       ],
     },
     [file]: { id: file, type: 'file', parentId: root, index: 'a1' },
+  });
+  const field = generateId(IdType.Field);
+  const database = source.create(IdType.Database, {
+    type: 'database',
+    parentId: root,
+    name: 'Tasks',
+    fields: {
+      [field]: { id: field, type: 'collaborator', name: 'Who', index: 'a0' },
+    },
+  });
+  source.create(IdType.Record, {
+    type: 'record',
+    parentId: database,
+    databaseId: database,
+    name: 'Paint',
+    fields: { [field]: { type: 'string_array', value: ['owner'] } },
   });
   moves = new FakeLibraryMoves((await source.export(root)).bytes);
   target = new TransferWorkspace('new', 'https://new.example.test', [nia]);
@@ -132,6 +150,12 @@ it('says what it means, and moves with one press', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Move' }));
   await screen.findByText('Everything is here.', {}, { timeout: 5_000 });
   expect(moves.result).toBe('received');
+  // The owner of the library is whoever moves the pages.
+  const row = [...target.nodes.values()].find((node) => node.type === 'record');
+  expect(Object.values(row!.fields)).toEqual([
+    { type: 'string_array', value: ['me'] },
+  ]);
+  expect(JSON.stringify([...target.bodies])).not.toContain('tauri.localhost');
   expect(screen.getByRole('link', { name: 'Open' })).toHaveAttribute(
     'href',
     expect.stringContaining('/new/')
@@ -149,17 +173,16 @@ it('goes on without a question after it was closed', async () => {
   const first = open();
   await screen.findByText('Nia');
   const isCancelled = moves.isCancelled;
-  let asked = 0;
+  let answer = () => {};
   moves.isCancelled = () =>
-    ++asked === 2 ? new Promise(() => {}) : isCancelled();
+    new Promise((resolve) => (answer = () => resolve(false)));
   fireEvent.click(screen.getByRole('button', { name: 'Move' }));
   await waitFor(() => expect(moves.progress).not.toBeNull());
   first.unmount();
   moves.isCancelled = isCancelled;
-  vi.resetModules();
-  // The other window is gone, and its turn with it.
-  const again = await import('@colanode/ui/components/pages/library-moves');
-  render(<again.LibraryMoves />);
+  open();
+  // The first one gives up its turn as soon as it sees that it was closed.
+  answer();
   await screen.findByText('Everything is here.', {}, { timeout: 5_000 });
   expect(screen.queryByRole('dialog')).toBeNull();
 });

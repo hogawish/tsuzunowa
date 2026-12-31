@@ -229,6 +229,7 @@ is not affected.
    out.
 2. **The note.** The destination, who each person of the file is here, and
    every id the move will create are noted before the first page is written.
+   A library has nobody but its owner, who becomes the person moving the pages.
 3. **Writing.** Ids are worked out from the number of the move, the workspace
    and the id in the file (`ids.ts`), so the same thing gets the same id every
    time. What is there already is skipped, and the server takes an id only
@@ -262,8 +263,9 @@ The check is one request for each page, row and attachment, so the limit of 100
 requests a minute applies as it does to an export: a thousand pages take about
 ten minutes. The window can be used meanwhile.
 
-Links to pages that stay in the library become text, because a library has no
-address.
+Links to pages that stay in the library become text, because nobody else can
+open its address. Who can read the pages is decided by the destination alone.
+Nothing of the library is compared with it or carried over.
 
 ## Later: picking the changes to bring in
 

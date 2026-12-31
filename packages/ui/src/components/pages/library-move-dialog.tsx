@@ -18,7 +18,7 @@ import {
 import { useArchives } from '@colanode/ui/contexts/archives';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { readAudience } from '@colanode/ui/lib/transfer/audience';
-import { listNodes, matchPeople } from '@colanode/ui/lib/transfer/client';
+import { listNodes } from '@colanode/ui/lib/transfer/client';
 import { formatMegabytes } from '@colanode/ui/lib/transfer/format';
 import {
   countTransfer,
@@ -26,7 +26,11 @@ import {
   libraryMessages,
   summarizeNotes,
 } from '@colanode/ui/lib/transfer/messages';
-import { beginMove, planMove } from '@colanode/ui/lib/transfer/move';
+import {
+  beginMove,
+  movedPeople,
+  planMove,
+} from '@colanode/ui/lib/transfer/move';
 import {
   readMoveFile,
   type LibraryMove,
@@ -98,7 +102,7 @@ export const LibraryMoveDialog = ({
       )?.maxFileSize;
       return {
         archive,
-        people: Object.fromEntries(matchPeople(archive.manifest.people, users)),
+        people: movedPeople(archive.manifest.people, userId, users),
         limit: limit ? Number(limit) : null,
       };
     },

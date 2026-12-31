@@ -17,7 +17,12 @@ import { encodeState, YDoc } from '@colanode/crdt';
 import { DownloadRefusedError } from '@colanode/ui/lib/download-refused';
 import { wait } from '@colanode/ui/lib/request-limit';
 
-import { createExportReader, findLocalNodes, listNodes } from './client';
+import {
+  createExportReader,
+  findLocalNodes,
+  listNodes,
+  matchPeople,
+} from './client';
 import {
   formatMegabytes,
   transferLimits,
@@ -85,6 +90,19 @@ const plannedIds = (item: PlannedItem, plan: MovePlan) => [
   ...item.files.map((file) => plan.fileId(file.id)),
 ];
 
+/**
+ * Who the people of the file are here. A library has nobody but its owner, and
+ * that is whoever moves the pages, under whatever address they are known here.
+ */
+export const movedPeople = (
+  people: TransferManifest['people'],
+  userId: string,
+  users: Parameters<typeof matchPeople>[1]
+): MoveProgress['people'] =>
+  people.length === 1
+    ? { [people[0]!.id]: userId }
+    : Object.fromEntries(matchPeople(people, users));
+
 /** What has to be noted before the first page is written. */
 export const beginMove = (
   { manifest }: TransferArchive,
@@ -103,8 +121,9 @@ export const beginMove = (
   };
 };
 
-// Noting every single page would write the whole note thousands of times.
-const NOTED_AHEAD = 10;
+// The note is written as a whole, so this is done now and then. After a cut-off,
+// the server is asked about at most this many texts that were never begun.
+const NOTED_AHEAD = 50;
 
 type Move = {
   moves: LibraryMoves;
