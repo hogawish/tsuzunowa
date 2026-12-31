@@ -1,6 +1,7 @@
 // Modified in the Tsuzunowa fork.
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { isEqual } from 'lodash-es';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { SharedPage } from '@colanode/client/mutations';
 import { type RichTextContent, shareRoleNames } from '@colanode/core';
@@ -10,11 +11,18 @@ import {
   PageExportSettings,
 } from '@colanode/ui/components/pages/page-export';
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
-import { SharedPageEditor } from '@colanode/ui/components/pages/shared-page-editor';
+import {
+  SharedPageEditor,
+  type SharedPageEditorHandle,
+} from '@colanode/ui/components/pages/shared-page-editor';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useFollowBlockLink } from '@colanode/ui/hooks/use-follow-block-link';
 import { useReadingPosition } from '@colanode/ui/hooks/use-reading-position';
+import {
+  readSharedPage,
+  saveSharedPage,
+} from '@colanode/ui/lib/shared-page-save';
 
 export const SharedPageView = ({ pageId }: { pageId: string }) => {
   const followBlockLink = useFollowBlockLink();
@@ -42,9 +50,53 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
   const { userId, workspaceId } = useWorkspace();
   const [page, setPage] = useState<SharedPage | null>(null);
   const [busy, setBusy] = useState(true);
-  const revision = useRef<string | null>(null);
+  /** Counts the bodies that came from the server, each for a new editor. */
+  const [bodyCount, setBodyCount] = useState(0);
   const [unsupported, setUnsupported] = useState(false);
-  const [refresh, setRefresh] = useState(0);
+  const shown = useRef<SharedPage | null>(null);
+  const revision = useRef<string | null>(null);
+  const editor = useRef<SharedPageEditorHandle | null>(null);
+  const reads = useRef(0);
+  const isOutdated = useRef(false);
+
+  const refresh = useCallback(async () => {
+    const wait = () => {
+      // Reading it again would replace what is not saved yet.
+      isOutdated.current = true;
+      editor.current?.saveNow();
+    };
+    if (editor.current?.hasUnsaved()) return wait();
+    isOutdated.current = false;
+    const read = ++reads.current;
+    const next = await readSharedPage(userId, pageId);
+    if (read !== reads.current) return;
+    setBusy(false);
+    if (editor.current?.hasUnsaved()) return wait();
+    if (
+      next &&
+      shown.current &&
+      next.revision === revision.current &&
+      next.canEdit === shown.current.canEdit &&
+      !!next.locked === !!shown.current.locked
+    ) {
+      // The editor has this body, and its cursor stays where it is.
+      const { content } = shown.current;
+      if (isEqual({ ...next, content }, shown.current)) return;
+      shown.current = { ...next, content };
+    } else {
+      shown.current = next;
+      setBodyCount((count) => count + 1);
+    }
+    revision.current = next?.revision ?? null;
+    setPage(shown.current);
+  }, [userId, pageId]);
+
+  useEffect(() => {
+    void refresh();
+    return () => {
+      reads.current++;
+    };
+  }, [refresh]);
 
   useEffect(() => {
     if (!window.eventBus) return;
@@ -53,36 +105,10 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
         event.type === 'workspace.updated' &&
         event.workspace.userId === userId
       )
-        setRefresh((value) => value + 1);
+        void refresh();
     });
     return () => window.eventBus.unsubscribe(subscription);
-  }, [userId]);
-
-  useEffect(() => {
-    let current = true;
-    setPage(null);
-    setBusy(true);
-    const readPage = async () => {
-      try {
-        const result = await window.colanode.executeMutation({
-          type: 'page.share',
-          action: 'read',
-          userId,
-          pageId,
-        });
-        if (current && result.success && result.output.action === 'read') {
-          revision.current = result.output.page.revision;
-          setPage(result.output.page);
-        }
-      } finally {
-        if (current) setBusy(false);
-      }
-    };
-    void readPage().catch(() => {});
-    return () => {
-      current = false;
-    };
-  }, [userId, pageId, refresh]);
+  }, [userId, refresh]);
 
   if (busy) return <p className="m-6 text-sm">Loading shared page…</p>;
   if (!page)
@@ -92,7 +118,10 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
         <Button
           variant="ghost"
           size="sm"
-          onClick={() => setRefresh((value) => value + 1)}
+          onClick={() => {
+            setBusy(true);
+            void refresh();
+          }}
         >
           Try again
         </Button>
@@ -104,23 +133,16 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
   );
   /** Returns whether the page has been locked in the meantime. */
   const save = async (content: RichTextContent): Promise<boolean> => {
-    const result = await window.colanode.executeMutation({
-      type: 'page.share',
-      action: 'edit',
+    const saved = await saveSharedPage(
       userId,
       pageId,
       content,
-      revision: revision.current,
-    });
-    if (!result.success) throw new Error(result.error.message);
-    if (
-      result.output.action !== 'edit' ||
-      result.output.revision === undefined
-    ) {
-      throw new Error('The server did not confirm the saved revision.');
-    }
-    revision.current = result.output.revision;
-    return !!result.output.locked;
+      revision.current
+    );
+    revision.current = saved.revision;
+    if (shown.current)
+      shown.current = { ...shown.current, revision: saved.revision };
+    return saved.locked;
   };
 
   return (
@@ -166,10 +188,7 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
             <div className="flex items-center gap-2">
               <PageExportSettings />
               {!page.canEdit && (
-                <Button
-                  variant="ghost"
-                  onClick={() => setRefresh((value) => value + 1)}
-                >
+                <Button variant="ghost" onClick={() => void refresh()}>
                   Reload
                 </Button>
               )}
@@ -224,10 +243,15 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
               page.canEdit && !unsupported
                 ? (content) => (
                     <SharedPageEditor
+                      key={bodyCount}
+                      ref={editor}
                       pageId={pageId}
                       content={content}
                       onSave={save}
-                      onLocked={() => setRefresh((value) => value + 1)}
+                      onSaved={() => {
+                        if (isOutdated.current) void refresh();
+                      }}
+                      onLocked={() => void refresh()}
                       onUnsupported={() => setUnsupported(true)}
                     />
                   )

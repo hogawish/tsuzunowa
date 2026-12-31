@@ -32,6 +32,8 @@ export type ServerAttributes = {
   /** A first sync can leave out files, and hand them over on request. */
   filesOnOpen?: boolean;
   archives?: boolean;
+  /** What a device holds can be compared with what the server has. */
+  nodeCheck?: boolean;
 };
 
 export type ServerState = {

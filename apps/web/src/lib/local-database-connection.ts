@@ -1,14 +1,21 @@
 import * as Comlink from 'comlink';
 
-import type { QueryInput } from '@colanode/client/queries';
-import type { AppInitOutput, Event } from '@colanode/client/types';
+import { getRepeat, nameCreated } from '@colanode/client/lib/repeat-change';
 import {
+  MutationErrorCode,
+  type MutationInput,
+  type MutationResult,
+} from '@colanode/client/mutations';
+import type { QueryInput } from '@colanode/client/queries';
+import type { AppInitOutput, Event, TempFile } from '@colanode/client/types';
+import { generateId, IdType } from '@colanode/core';
+import {
+  unknownChange,
   workerDeadline,
   type ColanodeWorkerApi,
 } from '@colanode/web/lib/types';
 const readTimeout = 30_000;
-const unknownChange =
-  'The result of this change is unknown. Check the data before trying again.';
+const resumeNoticeDelay = 3_000;
 
 type Status = 'connecting' | 'ready' | 'failed';
 
@@ -18,6 +25,8 @@ type Session = {
   controller: AbortController;
   windowId?: string;
   output?: AppInitOutput;
+  /** Ended because the browser froze the page, not because it failed. */
+  suspended?: boolean;
 };
 
 type Subscription = {
@@ -31,6 +40,9 @@ export class LocalDatabaseConnection {
   private unavailable = false;
   private waitingForOwner = false;
   private opened = false;
+  /** Settles when the page runs again. There is none while it runs. */
+  private frozen?: { ended: Promise<void>; end: () => void };
+  private missedEvents?: BroadcastChannel;
   private readonly subscriptions = new Map<string, Subscription>();
 
   constructor(
@@ -78,8 +90,63 @@ export class LocalDatabaseConnection {
     return this.connecting;
   }
 
+  /**
+   * Lets go of the database before the browser stops this page. A stopped
+   * worker would keep the lock, or be given it, and every other tab would wait
+   * for it. What was being written ends as it does when a tab is closed.
+   */
+  public suspend() {
+    if (this.frozen) return;
+    let end = () => {};
+    const ended = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    this.frozen = { ended, end };
+    const { session } = this;
+    if (session) {
+      session.suspended = true;
+      this.retire(session);
+    }
+    // After the word that this tab lets go: a message to this page makes the
+    // browser drop it, if it was keeping it for the back button.
+    this.collectMissedEvents();
+  }
+
+  public resume() {
+    if (!this.frozen) return;
+    this.frozen.end();
+    this.frozen = undefined;
+    if (this.opened && !this.unavailable) void this.connect().catch(() => {});
+  }
+
+  /**
+   * Lists on screen only learn of changes from events. The browser keeps those
+   * of the other tabs for this page until it runs again.
+   */
+  private collectMissedEvents() {
+    if (this.missedEvents || !this.opened) return;
+    this.missedEvents = new BroadcastChannel('colanode');
+    this.missedEvents.onmessage = ({ data }) => {
+      if (data?.type === 'event') this.publish(data.event);
+    };
+  }
+
   private async open(): Promise<AppInitOutput> {
-    this.notify('connecting');
+    // Coming back to a tab mostly takes a moment, which needs no notice.
+    let notice: ReturnType<typeof setTimeout> | undefined;
+    if (this.missedEvents)
+      notice = setTimeout(() => this.notify('connecting'), resumeNoticeDelay);
+    else this.notify('connecting');
+    try {
+      return await this.openSession();
+    } finally {
+      clearTimeout(notice);
+      this.missedEvents?.close();
+      this.missedEvents = undefined;
+    }
+  }
+
+  private async openSession(): Promise<AppInitOutput> {
     for (let attempt = 0; attempt < 3; attempt++) {
       let session: Session | undefined;
       try {
@@ -87,6 +154,7 @@ export class LocalDatabaseConnection {
           await new Promise((resolve) =>
             setTimeout(resolve, 500 * 2 ** (attempt - 1))
           );
+        while (this.frozen) await this.frozen.ended;
         session = this.createSession();
         session.windowId = await this.request(session, () =>
           session!.api.getWindowId()
@@ -110,7 +178,8 @@ export class LocalDatabaseConnection {
         this.notify('ready');
         return output;
       } catch {
-        if (session) this.retire(session);
+        if (session?.suspended) attempt = -1;
+        else if (session) this.retire(session);
       }
     }
     this.unavailable = true;
@@ -245,14 +314,66 @@ export class LocalDatabaseConnection {
     });
   }
 
+  /**
+   * Makes a change. Cut off because the page was stopped, it is asked for again
+   * under the same id, and made once.
+   */
+  public async change<T extends MutationInput>(
+    asked: T
+  ): Promise<MutationResult<T>> {
+    const input = nameCreated(asked);
+    const id = generateId(IdType.Mutation);
+    try {
+      return await this.call(
+        (api, repeated) => api.executeMutation(input, { id, repeated }),
+        true,
+        true
+      );
+    } catch (error) {
+      // Its caller knows how to say what the server refused, and this as well.
+      if (
+        getRepeat(input) === 'never' &&
+        error instanceof Error &&
+        error.message === unknownChange
+      )
+        return {
+          success: false,
+          error: { code: MutationErrorCode.Unknown, message: unknownChange },
+        };
+      throw error;
+    }
+  }
+
+  public saveTempFile(file: File): Promise<TempFile> {
+    const id = generateId(IdType.TempFile);
+    return this.call((api) => api.saveTempFile(file, id), true, true);
+  }
+
   public async call<T>(
-    execute: (api: ColanodeWorkerApi) => Promise<T>,
-    write = false
+    execute: (api: ColanodeWorkerApi, repeated: boolean) => Promise<T>,
+    write = false,
+    canRepeat = !write
   ): Promise<T> {
-    await this.connect();
-    const session = this.session;
-    if (!session) throw new Error('The local database is unavailable.');
-    return this.request(session, () => execute(session.api), write);
+    let repeated = false;
+    for (;;) {
+      await this.connect();
+      const session = this.session;
+      if (!session) {
+        if (this.frozen || this.connecting) continue;
+        throw new Error('The local database is unavailable.');
+      }
+      try {
+        return await this.request(
+          session,
+          () => execute(session.api, repeated),
+          write
+        );
+      } catch (error) {
+        // A write may have been made, so not every one can be repeated.
+        if (!canRepeat || !session.suspended) throw error;
+        repeated = true;
+      }
+    }
   }
 
   public subscribe<T extends QueryInput>(key: string, input: T) {
