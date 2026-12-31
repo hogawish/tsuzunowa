@@ -1,5 +1,6 @@
 import { RecordGrowingText } from '@colanode/ui/components/records/values/record-growing-text';
 import { Input } from '@colanode/ui/components/ui/input';
+import { isOwnInput } from '@colanode/ui/lib/own-input';
 
 interface RecordValueInputProps {
   value: string;
@@ -36,9 +37,10 @@ export const RecordValueInput = ({
       <RecordGrowingText
         value={value}
         // The value itself stays one line, as in the box below.
-        onChange={(event) =>
-          onChange(event.target.value.replace(/[\r\n]+/g, ''))
-        }
+        onChange={(event) => {
+          if (isOwnInput(event))
+            onChange(event.target.value.replace(/[\r\n]+/g, ''));
+        }}
         onBlur={onBlur}
       />
     );
@@ -46,7 +48,9 @@ export const RecordValueInput = ({
   return (
     <Input
       value={value}
-      onChange={(event) => onChange(event.target.value)}
+      onChange={(event) => {
+        if (isOwnInput(event)) onChange(event.target.value);
+      }}
       onBlur={onBlur}
       className="flex h-full w-full cursor-pointer flex-row items-center gap-1 border-none p-0 text-sm shadow-none dark:bg-transparent focus-visible:cursor-text"
     />

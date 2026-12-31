@@ -101,6 +101,23 @@ export const mergeEdit = <T extends object>(
   return next;
 };
 
+/** Whether everything that an edit changes is still as it was before it. */
+export const isStillBefore = (
+  current: unknown,
+  before: unknown,
+  after: unknown
+): boolean => {
+  if (isEqual(before ?? undefined, after ?? undefined)) return true;
+  if (!isObject(before) || !isObject(after))
+    return isEqual(current ?? undefined, before ?? undefined);
+  return (
+    isObject(current) &&
+    [...new Set([...Object.keys(before), ...Object.keys(after)])].every((key) =>
+      isStillBefore(current[key], before[key], after[key])
+    )
+  );
+};
+
 /** One cell given a value by somebody who saw `before`. Null is an empty one. */
 export const mergeFieldValue = (
   current: FieldValue | undefined,

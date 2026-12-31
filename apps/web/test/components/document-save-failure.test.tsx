@@ -73,12 +73,7 @@ const setup = async () => {
   vi.stubGlobal('colanode', { executeMutation });
 
   const show = async () => {
-    const state = {
-      id,
-      revision: '1',
-      state: encodeState(device.getState()),
-    };
-    const rendered = render(
+    const view = () => (
       <AppContext.Provider value={{ type: 'web' }}>
         <WorkspaceContext.Provider
           value={
@@ -92,7 +87,11 @@ const setup = async () => {
         >
           <DocumentEditor
             node={{ id, rootId: 'space', type: 'page' } as LocalNode}
-            state={state}
+            state={{
+              id,
+              revision: '1',
+              state: encodeState(device.getState()),
+            }}
             updates={[]}
             canEdit
           />
@@ -100,6 +99,7 @@ const setup = async () => {
         </WorkspaceContext.Provider>
       </AppContext.Provider>
     );
+    const rendered = render(view());
     const editor = await waitFor(() => {
       const element = rendered.container.querySelector<
         HTMLElement & { editor: Editor }
@@ -110,6 +110,27 @@ const setup = async () => {
     return {
       editor,
       close: rendered.unmount,
+      /** Someone else adds a line, and the page gets it. */
+      addByOther: (text: string) => {
+        const body = device.getObject<RichTextContent>();
+        const other = new YDoc(device.getState());
+        const change = other.update(richTextContentSchema, {
+          ...body,
+          blocks: {
+            ...body.blocks,
+            other: {
+              id: 'other',
+              type: 'paragraph',
+              parentId: id,
+              index: 'a5',
+              content: [{ type: 'text', text }],
+            },
+          },
+        });
+        device.applyUpdate(change!);
+        rendered.rerender(view());
+      },
+      text: () => editor.getText(),
       type: (text: string) =>
         act(() => editor.view.dispatch(editor.state.tr.insertText(text, 1))),
       shown: () => editor.getJSON().content![0]!.content?.[0]?.text,
@@ -120,6 +141,8 @@ const setup = async () => {
     now,
     show,
     executeMutation,
+    savedByOther: () =>
+      device.getObject<RichTextContent>().blocks.other?.content?.[0]?.text,
     saved: () =>
       Object.values(device.getObject<RichTextContent>().blocks)[0]!.content![0]!
         .text,
@@ -228,6 +251,23 @@ it('saves the screen as one new edit when an edit was not valid', async () => {
   await wait(1000);
   expect(saved()).toBe('New. Before');
   expect(screen.queryByText('not saved')).toBeNull();
+});
+
+it('keeps what others wrote when the screen is saved as one new edit', async () => {
+  const { now, show, saved, savedByOther } = await setup();
+  const { type, addByOther, text } = await show();
+  vi.useFakeTimers();
+  now.answer = 'document_invalid';
+  type('New. ');
+  await wait(2000);
+  type('More. ');
+  addByOther('By other');
+  now.answer = 'ok';
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  await wait(1000);
+  expect(saved()).toBe('More. New. Before');
+  expect(savedByOther()).toBe('By other');
+  expect(text()).toContain('By other');
 });
 
 it('says so when the screen cannot be made into an edit', async () => {

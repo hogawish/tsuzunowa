@@ -62,11 +62,18 @@ export class DocumentService {
     this.workspace = workspaceService;
   }
 
-  /** Stores an edit on this device, or throws a `MutationError`. */
-  public async updateDocument(id: string, update: Uint8Array): Promise<void> {
+  /**
+   * Stores an edit on this device, or throws a `MutationError`. A window that is
+   * still open from before the app was updated sends no `form`.
+   */
+  public async updateDocument(
+    id: string,
+    update: Uint8Array,
+    form?: number
+  ): Promise<void> {
     this.unstoredEdits.add(id);
     try {
-      await this.storeUpdate(id, update);
+      await this.storeUpdate(id, update, form);
       this.unstoredEdits.delete(id);
     } catch (error) {
       // These are not tried again.
@@ -79,7 +86,11 @@ export class DocumentService {
     }
   }
 
-  private async storeUpdate(id: string, update: Uint8Array): Promise<void> {
+  private async storeUpdate(
+    id: string,
+    update: Uint8Array,
+    form?: number
+  ): Promise<void> {
     const tree = await fetchNodeTree(this.workspace.database, id);
     if (!tree) {
       throw new MutationError(
@@ -129,12 +140,17 @@ export class DocumentService {
           .executeTakeFirst();
 
         if (document) {
-          const result = await this.tryUpdateDocument(model, document, update);
+          const result = await this.tryUpdateDocument(
+            model,
+            document,
+            update,
+            form
+          );
           if (result) {
             return;
           }
         } else {
-          const result = await this.tryCreateDocument(model, id, update);
+          const result = await this.tryCreateDocument(model, id, update, form);
           if (result) {
             return;
           }
@@ -155,7 +171,8 @@ export class DocumentService {
   private async tryCreateDocument(
     model: NodeModel,
     id: string,
-    update: Uint8Array
+    update: Uint8Array,
+    form?: number
   ): Promise<boolean> {
     const documentUpdates = await this.workspace.database
       .selectFrom('document_updates')
@@ -164,15 +181,18 @@ export class DocumentService {
       .orderBy('id', 'asc')
       .execute();
 
-    const ydoc = new YDoc();
+    const ydoc = new YDoc(null, id);
     for (const update of documentUpdates) {
       ydoc.applyUpdate(update.data);
     }
 
-    ydoc.applyUpdate(update);
+    const applied = ydoc.applyEdit(update, form);
 
     const content = ydoc.getObject<DocumentContent>();
-    if (!model.documentSchema?.safeParse(content).success) {
+    if (
+      applied !== 'applied' ||
+      !model.documentSchema?.safeParse(content).success
+    ) {
       throw new MutationError(
         MutationErrorCode.DocumentInvalid,
         'This text could not be saved, because part of it is not valid.'
@@ -181,7 +201,9 @@ export class DocumentService {
 
     const created = await this.workspace.database
       .transaction()
-      .execute((trx) => this.writeNewDocument(trx, id, content, update));
+      .execute((trx) =>
+        this.writeNewDocument(trx, id, content, update, undefined, form)
+      );
 
     this.publishDocumentCreated(created);
     this.workspace.mutations.scheduleSync();
@@ -194,7 +216,8 @@ export class DocumentService {
     id: string,
     content: DocumentContent,
     update: Uint8Array,
-    mutationId = generateId(IdType.Mutation)
+    mutationId = generateId(IdType.Mutation),
+    form?: number
   ): Promise<CreatedDocument> {
     const updateId = generateId(IdType.Update);
     const updatedAt = new Date().toISOString();
@@ -244,6 +267,7 @@ export class DocumentService {
       updateId: updateId,
       data: encodeState(update),
       createdAt: updatedAt,
+      form,
     };
 
     await trx
@@ -310,7 +334,8 @@ export class DocumentService {
   private async tryUpdateDocument(
     model: NodeModel,
     document: SelectDocument,
-    update: Uint8Array
+    update: Uint8Array,
+    form?: number
   ): Promise<boolean> {
     const documentState = await this.workspace.database
       .selectFrom('document_states')
@@ -325,16 +350,19 @@ export class DocumentService {
       .orderBy('id', 'asc')
       .execute();
 
-    const ydoc = new YDoc(documentState?.state);
+    const ydoc = new YDoc(documentState?.state, document.id);
     for (const update of documentUpdates) {
       ydoc.applyUpdate(update.data);
     }
 
     const beforeContent = ydoc.getObject<DocumentContent>();
-    ydoc.applyUpdate(update);
+    const applied = ydoc.applyEdit(update, form);
 
     const afterContent = ydoc.getObject<DocumentContent>();
-    if (!model.documentSchema?.safeParse(afterContent).success) {
+    if (
+      applied !== 'applied' ||
+      !model.documentSchema?.safeParse(afterContent).success
+    ) {
       throw new MutationError(
         MutationErrorCode.DocumentInvalid,
         'This text could not be saved, because part of it is not valid.'
@@ -397,6 +425,7 @@ export class DocumentService {
         updateId: updateId,
         data: encodeState(update),
         createdAt: updatedAt,
+        form,
       };
 
       const createdMutation = await trx
@@ -554,7 +583,7 @@ export class DocumentService {
     const beforeContent = JSON.parse(document.content) as DocumentContent;
     let content: DocumentContent | null = null;
     if (documentState || index > 0) {
-      const ydoc = new YDoc(documentState?.state);
+      const ydoc = new YDoc(documentState?.state, data.documentId);
       for (const update of documentUpdates.slice(0, index)) {
         ydoc.applyUpdate(update.data);
       }
@@ -749,7 +778,7 @@ export class DocumentService {
       ...(data.mergedUpdates?.map((update) => update.id) ?? []),
     ]);
 
-    const ydoc = new YDoc(documentState?.state);
+    const ydoc = new YDoc(documentState?.state, data.documentId);
     ydoc.applyUpdate(data.data);
 
     const serverState = ydoc.getState();

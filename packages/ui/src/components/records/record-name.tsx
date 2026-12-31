@@ -7,6 +7,7 @@ import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useTextBox } from '@colanode/ui/hooks/use-text-box';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
+import { focusUnasked } from '@colanode/ui/lib/own-input';
 import { saveWhileTyping } from '@colanode/ui/lib/typing-saves';
 
 export const RecordName = () => {
@@ -19,7 +20,7 @@ export const RecordName = () => {
     if (!record.canEdit) return;
 
     const timeoutId = setTimeout(() => {
-      inputRef.current?.focus();
+      if (inputRef.current) focusUnasked(inputRef.current);
     }, 0);
 
     return () => clearTimeout(timeoutId);

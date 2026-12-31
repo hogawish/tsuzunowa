@@ -8,8 +8,13 @@ import {
 } from 'react';
 
 import { mergeText, movePosition } from '@colanode/crdt';
+import { onLeaving } from '@colanode/ui/lib/leaving';
+import { isOwnInput } from '@colanode/ui/lib/own-input';
 
 type Box = HTMLInputElement | HTMLTextAreaElement;
+
+/** What the input method is working on, and the text it began with. */
+type Conversion = { before: string; text: string };
 
 interface Options {
   /** The text as it is stored now. */
@@ -26,11 +31,13 @@ interface Options {
  * input method is converting, which it would break off.
  */
 export const useTextBox = ({ value, onEdit, clean }: Options) => {
-  // What the input method is working on, and the text it began with.
-  const [converting, setConverting] = useState<{
-    before: string;
-    text: string;
-  } | null>(null);
+  const [converting, setShownConversion] = useState<Conversion | null>(null);
+  // Leaving a page has several signs, and they come before the next render.
+  const held = useRef<Conversion | null>(null);
+  const setConverting = (next: Conversion | null) => {
+    held.current = next;
+    setShownConversion(next);
+  };
   const shown = converting?.text ?? value;
   // The box while somebody is in it, as it was at the last event.
   const seen = useRef<{
@@ -65,15 +72,23 @@ export const useTextBox = ({ value, onEdit, clean }: Options) => {
     const after = clean ? clean(typed) : typed;
     if (after !== before)
       onEdit((current) => mergeText(current, before, after));
+    return after;
   };
 
-  // A box that goes away while text is being converted keeps that text.
+  // A box or a page that goes away while text is being converted keeps it.
   const leave = useRef(() => {});
   useLayoutEffect(() => {
     leave.current = () => {
-      if (converting) save(converting.before, converting.text);
+      if (!held.current) return;
+      const { before, text } = held.current;
+      // Whoever comes back goes on from what was saved.
+      setConverting({ before: save(before, text), text });
     };
   });
+  const isConverting = converting !== null;
+  useEffect(() => {
+    if (isConverting) return onLeaving(() => leave.current());
+  }, [isConverting]);
   useEffect(() => () => leave.current(), []);
 
   return {
@@ -84,15 +99,16 @@ export const useTextBox = ({ value, onEdit, clean }: Options) => {
       seen.current = null;
     },
     onChange: (event: ChangeEvent<Box>) => {
+      if (!isOwnInput(event)) return;
       look(event);
       const text = event.target.value;
-      if (converting) setConverting({ ...converting, text });
+      if (held.current) setConverting({ ...held.current, text });
       else save(shown, text);
     },
     onCompositionStart: () => setConverting({ before: shown, text: shown }),
     onCompositionEnd: (event: SyntheticEvent<Box>) => {
       look(event);
-      if (converting) save(converting.before, event.currentTarget.value);
+      if (held.current) save(held.current.before, event.currentTarget.value);
       setConverting(null);
     },
   };
