@@ -20,7 +20,7 @@ export class FileDownloadRequestGetQueryHandler
     }
     const baseUrl = workspace.account.server.httpBaseUrl;
 
-    const url = `${baseUrl}/v1/workspaces/${workspace.workspaceId}/files/${input.id}`;
+    const url = `${baseUrl}/v1/workspaces/${workspace.workspaceId}/files/${input.id}?purpose=${input.purpose}`;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${workspace.account.token}`,
       [ApiHeader.ClientType]: this.app.meta.type,

@@ -5,6 +5,7 @@ import { NodeRole, hasNodeRole, hasWorkspaceRole } from '@colanode/core';
 import { NodeCollaborators } from '@colanode/ui/components/collaborators/node-collaborators';
 import { SpaceAdminRecords } from '@colanode/ui/components/spaces/space-admin-records';
 import { SpaceDelete } from '@colanode/ui/components/spaces/space-delete';
+import { SpaceDownloads } from '@colanode/ui/components/spaces/space-downloads';
 import {
   SpaceForm,
   SpaceFormValues,
@@ -97,6 +98,10 @@ export const SpaceContainer = ({ space, role }: SpaceContainerProps) => {
           <NodeCollaborators node={space} nodes={[space]} role={role} />
           {canEdit && <SpaceAdminRecords spaceId={space.id} />}
         </div>
+      )}
+
+      {canEdit && hasServer && workspace.kind !== 'personal' && (
+        <SpaceDownloads spaceId={space.id} />
       )}
 
       {canDelete && (

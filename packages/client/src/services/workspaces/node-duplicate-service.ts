@@ -317,7 +317,7 @@ export class NodeDuplicateService {
 
     const files: FileCopy[] = [];
     try {
-      await this.copyFiles(wanted, files, missing, missingFiles);
+      await this.copyFiles(wanted, tree[0]!.id, files, missing, missingFiles);
       files.sort((a, b) => compareString(a.id, b.id));
 
       // One page may show a file that another one shows as well. Each gets a
@@ -889,6 +889,7 @@ export class NodeDuplicateService {
 
   private async copyFiles(
     sources: { parentId: string; source: LocalFileNode }[],
+    spaceId: string,
     copies: FileCopy[],
     missing: Map<string, string>,
     missingFiles: string[]
@@ -918,7 +919,11 @@ export class NodeDuplicateService {
         };
         copies.push(copy);
         try {
-          const size = await files.copyContent(source, copy.id);
+          const size = await files.copyContent(
+            source,
+            copy.id,
+            source.rootId !== spaceId
+          );
           if (size !== null) {
             copy.size = size;
             continue;

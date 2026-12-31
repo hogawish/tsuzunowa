@@ -39,6 +39,7 @@ export enum ApiErrorCode {
   FileNoAccess = 'file_no_access',
   FileNotReady = 'file_not_ready',
   FileUnavailable = 'file_unavailable',
+  FileDownloadNotAllowed = 'file_download_not_allowed',
   ServerStorageLow = 'server_storage_low',
   FileOwnerMismatch = 'file_owner_mismatch',
   FileAlreadyUploaded = 'file_already_uploaded',

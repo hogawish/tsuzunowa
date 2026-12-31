@@ -15,11 +15,12 @@ import type {
   SharedDatabase,
   SharedPage,
 } from '@colanode/client/mutations/nodes/page-share';
-import type {
-  PageExportSnapshot,
-  PageShareFolderPreview,
-  KeptStaticSite,
-  StaticSiteProgress,
+import {
+  ApiErrorCode,
+  type PageExportSnapshot,
+  type PageShareFolderPreview,
+  type KeptStaticSite,
+  type StaticSiteProgress,
 } from '@colanode/core';
 
 export class PageShareMutationHandler
@@ -236,7 +237,13 @@ export class PageShareMutationHandler
           readRetryAfter(error.response.headers)
         );
       const apiError = await parseApiError(error);
-      throw new MutationError(MutationErrorCode.ApiError, apiError.message);
+      throw new MutationError(
+        input.action === 'read-export' &&
+          apiError.code === ApiErrorCode.NotFound
+          ? MutationErrorCode.NodeNotFound
+          : MutationErrorCode.ApiError,
+        apiError.message
+      );
     }
   }
 }

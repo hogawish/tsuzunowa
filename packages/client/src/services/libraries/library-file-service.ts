@@ -164,6 +164,11 @@ export class LibraryFileService extends FileService {
     return { localFile };
   }
 
+  /** Nobody but the owner is here, and no server that could refuse. */
+  public override async canDownload(): Promise<boolean> {
+    return true;
+  }
+
   /** There is nowhere to download from, so a lost file is not asked for. */
   public override async getLocalFile(
     fileId: string

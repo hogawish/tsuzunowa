@@ -56,9 +56,8 @@ link. The others write how to get a new one.
 Nothing changes on a server that has an account, whoever its operators are. It
 gives out no link and is never closed.
 
-To give such a server an operator, add the ID of an account to
-[the list in the configuration](#who-is-an-operator) and restart. Everyone keeps
-their accounts, Workspaces and pages.
+To give such a server an operator, [make an account one on the server](#add-an-operator-on-the-server).
+Everyone keeps their accounts, Workspaces and pages.
 
 With the setting on, an empty database gets a link even if the configuration
 names operators, because the accounts it names do not exist there yet.
@@ -76,17 +75,57 @@ takes precedence:
 
 An operator is an active account that
 
-- registered with the link, or
+- registered with the link,
+- was added by another operator or with the command on the server, or
 - is listed in `administration.operatorAccountIds` in the server configuration.
+  The ID ends in `ac` and is in the answer to `POST /client/v1/accounts/sync`.
 
-The list is also the way back in when no operator can sign in: add the ID of an
-account that can, and restart every API server. The ID ends in `ac` and is in the
-answer to `POST /client/v1/accounts/sync`.
+A server works with one operator. The [access history](access-history.md) records
+who became an operator, who stopped being one, and who changed it.
 
-The [access history](access-history.md) records who became an operator.
+## Hand over to another operator
 
-A server version from before this feature knows only the list. Before going back
-to one, add the operator's account ID there.
+Everything happens in Server administration → Accounts → Server operators. One
+operator is enough for each step.
+
+1. Choose **Add operator**, find the person by name or email address, and confirm
+   with your password, or with Google if that is how you sign in. They need an
+   account that can sign in. Server administration appears for them when they
+   reload the app.
+2. Wait until the list says when they opened Server administration.
+3. Choose **Remove** for the operator who leaves, and confirm in the same way. The
+   next operator can do this, or you can remove yourself.
+
+Removing an operator takes effect at once. The management keys they made for the
+whole server are revoked and do not return if they become an operator again, so
+replace those keys first. Their account, Workspaces and other keys stay. When
+someone leaves, also [suspend the account](account-suspension.md).
+
+The last operator who can sign in can be neither removed nor suspended, even if
+two operators do that at the same moment.
+
+Operators from the configuration are marked in the list. Remove them there and
+restart every API server. Nothing stops you from removing the last one that way.
+
+Only operators who are signed in to the app can do this. Agent keys and
+management keys cannot.
+
+## Add an operator on the server
+
+On a server without an operator, or when none can sign in, whoever runs the
+server can make an account an operator:
+
+```sh
+docker compose -p tsuzunowa -f hosting/docker/release.yaml exec server \
+  node apps/server/dist/server-operators.js add name@example.com
+```
+
+The account must exist and be able to sign in. The command takes effect at once
+and creates no link or password. It ends with code 0 if the account is an operator
+now.
+
+A server version from before this feature may know only the list in the
+configuration. Before going back to one, add the operators' account IDs there.
 
 ## How the link is protected
 

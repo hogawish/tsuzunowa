@@ -16,7 +16,11 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ operator: true, asked: [] as string[] }));
+const state = vi.hoisted(() => ({
+  operator: true,
+  asked: [] as string[],
+  sent: [] as object[],
+}));
 
 vi.mock('@colanode/ui/collections', () => ({
   collections: {
@@ -131,6 +135,7 @@ const heading = (name: string) =>
 beforeEach(() => {
   state.operator = true;
   state.asked = [];
+  state.sent = [];
   window.colanode = {
     executeQuery: vi.fn(async (input: { type: string; operation?: string }) => {
       if (input.operation === 'management-capability')
@@ -146,7 +151,10 @@ beforeEach(() => {
       state.asked.push(input.type);
       throw new Error('Not part of this test');
     }),
-    executeMutation: vi.fn(),
+    executeMutation: vi.fn(async (input: object) => {
+      state.sent.push(input);
+      throw new Error('Offline');
+    }),
   } as never;
 });
 afterEach(cleanup);
@@ -161,6 +169,7 @@ it.each([
       'account.suspensions',
       'account.verification-settings',
       'creation.capability',
+      'server-operators.get',
     ],
   ],
   ['security', 'Security', ['ip-restriction.get']],
@@ -183,6 +192,16 @@ it.each([
     );
   }
 );
+
+it('tells the server that the operator was here, whether or not it hears', async () => {
+  await open(`${page}/general`);
+  await heading('General');
+  await waitFor(() =>
+    expect(state.sent).toEqual([
+      { type: 'server-operator.opened', accountId: 'account' },
+    ])
+  );
+});
 
 it('lists the five menus and counts waiting accounts on Accounts', async () => {
   await open(`${page}/general`);
@@ -248,4 +267,5 @@ it('shows people who do not manage the server neither menus nor panels', async (
   await screen.findByText('Server operator access is required.');
   expect(screen.queryByText('Server administration')).toBeNull();
   expect(state.asked).toEqual([]);
+  expect(state.sent).toEqual([]);
 });

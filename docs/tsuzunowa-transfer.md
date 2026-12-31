@@ -65,7 +65,8 @@ destination does not have.
 
 ## Ids
 
-Every node, block, column, option, view, filter and sort gets a new id. The
+Every node, block, column, option, view, filter and sort gets a new id, except
+in [a move](#moving-pages-out-of-a-library), which can be repeated. The
 same pass rewrites everything that points at one: links and links to a block,
 page and folder blocks, embedded databases and their view, relations and the
 database they point into, and inside a view the columns, filters, sorts,
@@ -207,6 +208,64 @@ A part that fails is listed with its name and reason and the rest goes on,
 except below a page that could not be created. The list can be downloaded.
 Nothing is deleted. Importing the same file again makes a second copy and never
 touches the first.
+
+## Moving pages out of a library
+
+A library keeps pages on one computer, without a server. Moving a page from
+there into a workspace uses the same file, but it is not an import: the library
+gives its pages up afterwards, so the move has to end in exactly one of two
+ways, "received" or "cancelled".
+
+The app that opens a server hands the file over through
+`window.tsuzunowaMoves` (`packages/ui/src/lib/transfer/moves.ts`). In a
+browser there is no such object, and nothing of this shows. The ordinary import
+is not affected.
+
+1. **One screen before anything is written.** Where the pages go, who will be
+   able to read them there, what will be different and in how many places, and
+   the attachments the server does not take. Such an attachment stops the move
+   here. Somebody who does not manage the space cannot see which groups and
+   people it is shared with, and the screen says that instead of leaving them
+   out.
+2. **The note.** The destination, who each person of the file is here, and
+   every id the move will create are noted before the first page is written.
+   A library has nobody but its owner, who becomes the person moving the pages.
+3. **Writing.** Ids are worked out from the number of the move, the workspace
+   and the id in the file (`ids.ts`), so the same thing gets the same id every
+   time. What is there already is skipped, and the server takes an id only
+   once. The text of a page is the one thing that would double when it is sent
+   twice, so for pages that may have been begun, the server is asked first.
+   When it cannot answer, nothing is written until it can.
+4. **Checking.** Once nothing is left to send, everything is read from the
+   server again and compared: the pages, databases, rows and views, names and
+   icons, columns and options, values, texts, and every byte of the
+   attachments. Results of rollups that the person cannot read are not
+   compared.
+5. **Received.** Only when all of it is the same. The library then gets the new
+   id of every page, database and row, so that links in what stays behind can
+   be pointed here.
+
+A move that was cut off goes on by itself the next time the workspace is open
+in that app, for the account that began it. While the server is away it tries
+again every half minute. Anything else that is missing is listed, with **Try
+again** and **Cancel the move**.
+
+Cancelling removes what was written. It works without the file, which the
+library drops at once. When somebody else has put something into those pages in
+the meantime, nothing is removed until that has been moved elsewhere. The
+number of a cancelled move is never used again: devices remember what was
+deleted, and the ids would be the same.
+
+What somebody changes in the pages before the check is over shows up as a
+difference, and the move does not end as received.
+
+The check is one request for each page, row and attachment, so the limit of 100
+requests a minute applies as it does to an export: a thousand pages take about
+ten minutes. The window can be used meanwhile.
+
+Links to pages that stay in the library become text, because nobody else can
+open its address. Who can read the pages is decided by the destination alone.
+Nothing of the library is compared with it or carried over.
 
 ## Later: picking the changes to bring in
 

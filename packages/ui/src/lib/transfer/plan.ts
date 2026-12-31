@@ -1,7 +1,6 @@
 import {
   compareString,
   generateFractionalIndex,
-  generateId,
   getIdType,
   IdType,
   isConvertibleField,
@@ -29,6 +28,7 @@ import type {
   TransferNode,
   TransferNoteCode,
 } from './format';
+import { createRandomId, type NewId } from './ids';
 import {
   mapBody,
   mapValue,
@@ -131,6 +131,10 @@ export type PlanOptions = {
   existing: ReadonlySet<string>;
   /** Adds the rows of the file to this database. */
   into?: IntoDatabase;
+  /** How new ids are made. Without it, every plan gets ids of its own. */
+  newId?: NewId;
+  /** Leaves links to pages outside the file as text. */
+  sourceHasNoAddress?: boolean;
 };
 
 const idTypes = {
@@ -171,7 +175,8 @@ const columnsOf = (database: TransferDatabase) =>
 
 const planDatabase = (
   database: TransferDatabase,
-  resolve: Pick<DatabaseMap, 'node' | 'person'>
+  resolve: Pick<DatabaseMap, 'node' | 'person'>,
+  newId: NewId
 ): PlannedDatabase => {
   const fieldIds = new Map<string, string>();
   const optionIds = new Map<string, string>();
@@ -182,14 +187,15 @@ const planDatabase = (
         .map((option) => {
           // An option keeps its id when the type of its column is changed.
           const optionId =
-            optionIds.get(option.id) ?? generateId(IdType.SelectOption);
+            optionIds.get(option.id) ??
+            newId(IdType.SelectOption, `${database.id}:${option.id}`);
           optionIds.set(option.id, optionId);
           return [optionId, { ...option, id: optionId }];
         })
     );
   const fields: Record<string, FieldAttributes> = {};
   for (const field of database.fields) {
-    const id = generateId(IdType.Field);
+    const id = newId(IdType.Field, `${database.id}:${field.id}`);
     fieldIds.set(field.id, id);
     const mapped = { ...field, id };
     if (mapped.type === 'select' || mapped.type === 'multi_select') {
@@ -198,7 +204,7 @@ const planDatabase = (
       mapped.databaseId = resolve.node(mapped.databaseId);
     if (isConvertibleField(mapped) && mapped.previous)
       mapped.previous = mapped.previous.map((version) => {
-        const versionId = generateId(IdType.Field);
+        const versionId = newId(IdType.Field, `${database.id}:${version.id}`);
         fieldIds.set(version.id, versionId);
         return {
           ...version,
@@ -225,7 +231,7 @@ const planDatabase = (
     companion: (field) => {
       const known = companions.get(field.id);
       if (known) return known;
-      const id = generateId(IdType.Field);
+      const id = newId(IdType.Field, `${database.id}:${field.id}:names`);
       const next = sorted.find(
         (other) => compareString(other.index, field.index) > 0
       );
@@ -384,7 +390,8 @@ const fitDatabase = (
   into: IntoDatabase,
   resolve: Pick<DatabaseMap, 'node' | 'person'>,
   /** Options the rows turn out to use, known once those are planned. */
-  usedLater: ReadonlySet<string>
+  usedLater: ReadonlySet<string>,
+  newId: NewId
 ) => {
   const match = matchColumns(database, into.fields, into.columns, resolve.node);
   const optionIds = new Map(match.options);
@@ -392,7 +399,7 @@ const fitDatabase = (
   if (into.addOptions)
     for (const [columnId, options] of match.missingOptions)
       added[columnId] = options.map((option) => {
-        const id = generateId(IdType.SelectOption);
+        const id = newId(IdType.SelectOption, `${database.id}:${option.id}`);
         optionIds.set(option.id, id);
         return { ...option, id };
       });
@@ -446,6 +453,7 @@ export const planTransfer = (
   options: PlanOptions
 ): TransferPlan => {
   const { parentId, workspaceId, people, existing, into } = options;
+  const newId = options.newId ?? createRandomId;
   const root = manifest.nodes[0]!;
   if (into && root.kind !== 'database')
     throw new Error(
@@ -454,14 +462,17 @@ export const planTransfer = (
   const isInto = (id: string) => !!into && id === root.id;
   // In the order of the file: the sidebar and unsorted tables order by id.
   const nodeIds = new Map(
-    manifest.nodes.map((node) => [node.id, generateId(idTypes[node.kind])])
+    manifest.nodes.map((node, position) => [
+      node.id,
+      newId(idTypes[node.kind], node.id, position),
+    ])
   );
   if (into) nodeIds.set(root.id, into.id);
   const viewIds = new Map(
     manifest.nodes.flatMap((node) =>
       node.kind === 'database' && !isInto(node.id)
         ? node.views.map(
-            (view) => [view.id, generateId(IdType.DatabaseView)] as const
+            (view) => [view.id, newId(IdType.DatabaseView, view.id)] as const
           )
         : []
     )
@@ -488,7 +499,12 @@ export const planTransfer = (
   const blockIds = new Map(
     manifest.nodes.flatMap((item) =>
       'body' in item && item.body
-        ? [[item.id, planBlockIds(item.body, imported)] as const]
+        ? [
+            [
+              item.id,
+              planBlockIds(item.id, item.body, imported, newId),
+            ] as const,
+          ]
         : []
     )
   );
@@ -512,9 +528,9 @@ export const planTransfer = (
   for (const item of manifest.nodes) {
     if (item.kind !== 'database') continue;
     if (into && isInto(item.id)) {
-      fit = fitDatabase(item, into, { node, person }, usedOptions);
+      fit = fitDatabase(item, into, { node, person }, usedOptions, newId);
       databases.set(item.id, fit.planned);
-    } else databases.set(item.id, planDatabase(item, { node, person }));
+    } else databases.set(item.id, planDatabase(item, { node, person }, newId));
   }
   for (const [id, planned] of databases)
     if (!isInto(id)) planRollups(planned, databases);
@@ -634,7 +650,7 @@ export const planTransfer = (
     const { map } = databases.get(database.id)!;
     const id = nodeIds.get(database.id)!;
     const views = database.views.map((source) => {
-      const { view, changedFilters } = mapView(source, map);
+      const { view, changedFilters } = mapView(source, map, newId);
       if (changedFilters > 0)
         notes.push({
           code: 'filter-changed',
@@ -655,7 +671,7 @@ export const planTransfer = (
     // Without a tab of its own a database opens empty.
     if (views.every(({ attributes }) => attributes.inline))
       views.push({
-        id: generateId(IdType.DatabaseView),
+        id: newId(IdType.DatabaseView, `${database.id}:default`),
         attributes: {
           type: 'database_view',
           parentId: id,
@@ -677,6 +693,7 @@ export const planTransfer = (
       const targetId = nodeIds.get(item.id)!;
       const mapped = mapBody(body, {
         source: manifest.source,
+        sourceHasNoAddress: options.sourceHasNoAddress,
         workspaceId,
         sourceId: item.id,
         targetId,
