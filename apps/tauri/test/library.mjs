@@ -195,8 +195,7 @@ const run = async () => {
 
   // The file takes the place of the library, which had another page since.
   await create('消える予定');
-  await app.click('.workspace-sidebar button', '試');
-  await app.click('[role=menuitem]', 'All workspaces');
+  await app.pick('試', 'Manage workspaces…');
   await answer(file);
   await app.click('button', 'Restore from an exported file…');
   await says('This workspace is on this device already');

@@ -8,6 +8,7 @@ import {
   LibraryManifest,
   LibraryMoved,
 } from '@colanode/client/services';
+import { ColorChoice } from '@colanode/tauri/components/color-choice';
 import { KnownServer, LibraryApp } from '@colanode/tauri/services/start';
 import { DeviceWorkspaces } from '@colanode/ui/components/libraries/device-workspace-mark';
 import { LibraryBackups } from '@colanode/ui/components/libraries/library-backups';
@@ -25,6 +26,10 @@ import { Button } from '@colanode/ui/components/ui/button';
 import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import { Input } from '@colanode/ui/components/ui/input';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
+import {
+  deviceWorkspace,
+  serverWorkspace,
+} from '@colanode/ui/lib/workspace-names';
 
 const messages: Partial<Record<LibraryErrorCode, string>> = {
   damaged: 'This workspace is damaged and could not be opened.',
@@ -64,7 +69,7 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
   }, [app]);
 
   useEffect(() => {
-    // Servers are added in another app, and a person comes back from there.
+    // Servers are added in a dialog, and a person comes back from there.
     const look = () => void app.listServers().then(setServers, () => {});
     look();
     window.addEventListener('focus', look);
@@ -113,7 +118,7 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
           <h1 className="text-2xl font-semibold">Workspaces</h1>
           <DeviceWorkspaces />
           <p className="text-sm text-muted-foreground">
-            Only you can open these, and only on this device.
+            {deviceWorkspace.meaning}
           </p>
         </div>
         {!!failure && (
@@ -231,6 +236,7 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
             })
           }
         />
+        <ColorChoice colors={app.colors} onChoose={app.chooseColors} />
       </div>
       <AlertDialog
         open={!!known}
@@ -267,7 +273,7 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
   );
 };
 
-/** Servers, which another app opens. */
+/** Servers, which this window shows as well. */
 const Servers = ({
   servers,
   open,
@@ -287,10 +293,10 @@ const Servers = ({
     <section aria-label="Servers" className="flex flex-col gap-1 border-t pt-6">
       <h2 className="flex items-center gap-1.5 font-semibold">
         <Globe className="size-4" />
-        Servers
+        {serverWorkspace.many}
       </h2>
       <p className="mb-1 text-sm text-muted-foreground">
-        For working with others.
+        {serverWorkspace.meaning}
       </p>
       {servers.map(({ id, origin }) => (
         <Button

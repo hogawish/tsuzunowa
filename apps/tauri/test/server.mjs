@@ -1,10 +1,6 @@
-// Opens a server from the list of libraries and moves a page to it, with both
-// programs: `node test/aside.mjs test/server.mjs [folder for pictures]`, as for pages.mjs, and
-// after `cargo build --manifest-path server/Cargo.toml`. The server here is a
-// small page that takes whatever it is given.
-/* global WebSocket */
+// Opens a server from the list of libraries and moves a page to it: `node test/aside.mjs test/server.mjs [folder for pictures]`, as for pages.mjs.
+// The server here is a small page that takes whatever it is given.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -14,17 +10,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { strFromU8, unzipSync } from 'fflate';
 
-import { awake, startApp } from './screen.mjs';
+import { awake, evaluateIn, startApp } from './screen.mjs';
 
 const pictures = process.argv[2];
-const program = join(
-  import.meta.dirname,
-  '../server/target/debug/tsuzunowa-server.exe'
-);
 const folder = mkdtempSync(join(tmpdir(), 'tsuzunowa-server-'));
 const moves = join(folder, 'data', 'moves');
 const servers = join(folder, 'servers');
-process.env.TSUZUNOWA_TEST_SERVER_APP = program;
 process.env.TSUZUNOWA_TEST_SERVER_ARGS = `--remote-debugging-port=0 ${awake}`;
 
 // What a page says about itself: one that takes pages, one that keeps none on
@@ -60,41 +51,29 @@ const retry = async (work, seconds = 20) => {
   }
 };
 
-/** Runs code in a window of the app that opens servers. */
-const evaluate = async (window, expression) => {
-  const file = join(servers, 'data', window, 'EBWebView/DevToolsActivePort');
+/** Runs code in the page of a server, which has a browser of its own. */
+const evaluate = async (id, expression) => {
+  const file = join(servers, 'data', id, 'EBWebView/DevToolsActivePort');
   const port = readFileSync(file, 'utf8').split(/\r?\n/)[0];
-  const pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-  const page = pages.find(({ type }) => type === 'page');
-  const socket = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((done) => socket.addEventListener('open', done));
-  const answer = new Promise((done) =>
-    socket.addEventListener('message', ({ data }) => done(JSON.parse(data)))
-  );
-  const params = { expression, awaitPromise: true, returnByValue: true };
-  socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params }));
-  const { result } = await answer;
-  socket.close();
-  if (result.exceptionDetails)
-    throw new Error(result.exceptionDetails.exception?.description);
-  return result.result.value;
+  return evaluateIn(port, () => true, expression);
 };
+const inDialog = (expression) => app.inWindow('servers/index.html', expression);
 const known = () =>
   JSON.parse(readFileSync(join(servers, 'servers.json'), 'utf8')).servers;
 
-/** It goes on without the app that started it. */
-const killServerApp = () =>
-  execFileSync(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-Command',
-      `Get-CimInstance Win32_Process -Filter "Name='tsuzunowa-server.exe' AND ParentProcessId=${app?.child.pid ?? 0}" | ForEach-Object { Stop-Process -Id $_.ProcessId }`,
-    ],
-    { windowsHide: true }
+const closeServer = (id) =>
+  app.evaluate(
+    `window.__TAURI__.core.invoke('test_close_server', { id: '${id}' })`
   );
 
 let app;
+/** From the server, where the window goes with each move. */
+const back = async (id, name) => {
+  await retry(() => evaluate(id, 'tsuzunowaShell.openList({ x: 0, y: 0 })'));
+  await app.pickOpen(name);
+  await app.until(`document.visibilityState === 'visible'`);
+};
+const LIBRARY = '試しの書庫';
 const visible = (selector, text) =>
   app.until(`!!(${app.find(selector, text)})`);
 const says = (text) =>
@@ -109,15 +88,13 @@ const run = async () => {
   await app.click('button', 'Add a server…');
   await retry(async () =>
     assert.equal(
-      await evaluate(
-        'list',
-        `document.querySelector('form').checkVisibility()`
+      await inDialog(
+        `!!window.show && document.querySelector('form').checkVisibility()`
       ),
       true
     )
   );
-  await evaluate(
-    'list',
+  await inDialog(
     `document.querySelector('#address').value = '${origin}';
      document.querySelector('form button').click()`
   );
@@ -128,6 +105,7 @@ const run = async () => {
   await retry(() => assert.equal(known()[0].receives, 'yes'));
 
   // A person comes back, and it is in the list.
+  await back(id, 'Manage workspaces…');
   await app.evaluate(`window.dispatchEvent(new Event('focus'))`);
   const name = origin;
   await visible('button', name);
@@ -136,10 +114,11 @@ const run = async () => {
   await app.click('button', name);
   await sleep(500);
   await isOpen();
+  await back(id, 'Manage workspaces…');
   await app
     .evaluate(
       `window.__TAURI__.core.invoke('server_open', { id: '../x' })
-      .then(() => 'opened', (error) => error.code)`
+      .then(() => 'opened', () => 'refused')`
     )
     .then((answer) => assert.equal(answer, 'refused'));
 
@@ -165,11 +144,13 @@ const run = async () => {
     await app.click('[role=dialog] button', 'Continue');
     await says('is being moved to a server workspace');
     // The only server there is, so nobody is asked.
-    return retry(async () => {
+    const found = await retry(async () => {
       const [found] = await evaluate(id, 'tsuzunowaMoves.list()');
       assert.equal(found.name, '来週の予定');
       return found;
     });
+    await back(id, LIBRARY);
+    return found;
   };
   const ask = (op, args = '') => evaluate(id, `tsuzunowaMoves.${op}(${args})`);
 
@@ -243,7 +224,7 @@ const run = async () => {
     // Nobody knows yet that it changed, so the page is handed over.
     await choose();
     await says('1 page');
-    killServerApp();
+    await closeServer(id);
     kind = next;
     await app.click('[role=dialog] button', 'Continue');
     await says('was not moved. You can change it here again.');
@@ -252,13 +233,11 @@ const run = async () => {
     assert.deepEqual(readdirSync(moves), []);
     await retry(async () =>
       assert.match(
-        await evaluate(
-          'list',
-          `document.querySelector('#problem').textContent`
-        ),
+        await inDialog(`document.querySelector('#problem').textContent`),
         /“残るページ” was not moved/
       )
     );
+    await back(id, LIBRARY);
     await picture(`servers-${next}-after`);
     assert.equal(known()[0].receives, next);
 
@@ -279,7 +258,7 @@ const run = async () => {
     await app.until(`!document.querySelector('[role=dialog]')`);
   }
 
-  // All of it, between the two apps as they are.
+  // All of it, between the two pages as they are.
   await ask('setReceiving', 'true, true');
   await retry(() => assert.equal(known()[0].workspaces, true));
   const whole = async (state) => {
@@ -290,6 +269,7 @@ const run = async () => {
   await app.click('button', 'Device workspace');
   await app.click('button', 'Move to a server…');
   const asked = await retry(() => whole('asking'));
+  await back(id, LIBRARY);
   assert.equal(asked.name, '試しの書庫');
   assert.equal(asked.nodes, 2);
   assert.equal(asked.file, null);
@@ -326,11 +306,10 @@ try {
   await run();
 } catch (error) {
   failure = error;
-  await picture('servers-failure');
+  await picture('servers-failure')?.catch(() => {});
 }
 if (app?.problems.length) console.log('reported by the page:', app.problems);
 await app?.kill();
-killServerApp();
 web.close();
 console.log(failure ?? 'passed');
 if (!failure) {

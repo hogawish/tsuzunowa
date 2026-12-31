@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::Url;
 
-use crate::files::{self, text};
+use super::files::{self, text};
 
 /// Whether a server takes pages from a library, as far as it was seen here.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]

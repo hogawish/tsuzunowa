@@ -5,23 +5,11 @@
   const waiting = new Map();
   const arrivals = new Set();
   let last = 0;
-  // Tauri listens to the same messages. An object, or text it does not know,
-  // makes it fail before this app hears of it. With a key that is not its own
-  // it drops the message.
-  const forTauri = {
-    cmd: '',
-    callback: 0,
-    error: 0,
-    payload: null,
-    __TAURI_INVOKE_KEY__: '',
-  };
   const ask = (op, id, more) =>
     new Promise((resolve, reject) => {
       const call = ++last;
       waiting.set(call, { resolve, reject });
-      host.postMessage(
-        JSON.stringify({ ...forTauri, ...more, moves: call, op, id })
-      );
+      host.postMessage(JSON.stringify({ ...more, moves: call, op, id }));
     });
   const answer = ({ call, error, value }, bytes) => {
     const caller = waiting.get(call);

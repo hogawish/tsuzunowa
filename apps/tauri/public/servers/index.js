@@ -1,9 +1,3 @@
-const reasons = {
-  certificate:
-    'This device does not trust the certificate of the server. Ask the person who manages the server to install it.',
-  unreachable:
-    'The server does not answer. It opens by itself once it can be reached.',
-};
 const call = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args);
 const find = (query) => document.querySelector(query);
 
@@ -64,7 +58,7 @@ const row = (server, moving) => {
   );
   item.append(
     remove,
-    button('Open', () => call('server_open', { id: server.id }))
+    button('Open', () => call('server_show', { id: server.id }))
   );
   return item;
 };
@@ -72,7 +66,7 @@ const row = (server, moving) => {
 // The app calls this again when a page from a library arrives.
 const show = () =>
   act(async () => {
-    const { problem, servers, waiting } = await call('state');
+    const { problem, servers, waiting } = await call('servers_state');
     if (problem) find('#problem').textContent = problem;
     const [moving] = waiting;
     find('#waiting').hidden = !moving;
@@ -91,7 +85,6 @@ const show = () =>
 window.show = show;
 
 const showList = () => {
-  find('#list').hidden = false;
   find('form').addEventListener('submit', (event) => {
     event.preventDefault();
     act(async () => {
@@ -99,25 +92,11 @@ const showList = () => {
         address: find('#address').value,
       });
       find('#address').value = '';
-      if (find('#waiting').hidden) await call('server_open', { id: server.id });
+      if (find('#waiting').hidden) await call('server_show', { id: server.id });
       else await show();
     });
   });
   return show();
 };
 
-const showFailure = (reason) => {
-  const retry = () => call('retry');
-  find('#failure').hidden = false;
-  find('#failure p').textContent = reasons[reason];
-  find('#failure button').addEventListener('click', retry);
-  if (reason === 'unreachable') {
-    addEventListener('online', retry);
-    setTimeout(retry, 15000);
-  }
-};
-
-const reason = location.hash.slice(1);
-if (reason in reasons) showFailure(reason);
-else if (window.__TAURI_INTERNALS__.metadata.currentWindow.label === 'servers')
-  showList();
+showList();

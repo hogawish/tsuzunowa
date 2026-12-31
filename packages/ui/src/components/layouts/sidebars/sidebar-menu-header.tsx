@@ -1,7 +1,7 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { useNavigate } from '@tanstack/react-router';
 import { Check, Laptop, Plus } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { collections } from '@colanode/ui/collections';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
@@ -19,6 +19,9 @@ import { useRadar } from '@colanode/ui/contexts/radar';
 import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
+const BUTTON =
+  'flex w-full items-center justify-center relative cursor-pointer outline-none mt-2';
+
 export const SidebarMenuHeader = () => {
   const workspace = useWorkspace();
   const radar = useRadar();
@@ -26,6 +29,9 @@ export const SidebarMenuHeader = () => {
   const navigate = useNavigate();
 
   const [open, setOpen] = useState(false);
+  // Around it is an app with a list of its own, which has this one in it.
+  const shell = window.tsuzunowaShell;
+  useEffect(() => shell?.hasButton(), [shell]);
 
   const workspacesQuery = useLiveQuery(
     (q) =>
@@ -57,22 +63,39 @@ export const SidebarMenuHeader = () => {
     return null;
   }
 
+  const face = (
+    <>
+      <Avatar
+        id={currentWorkspace.workspaceId}
+        avatar={currentWorkspace.avatar}
+        name={currentWorkspace.name}
+        className="size-10 rounded-lg shadow-md"
+      />
+      <UnreadBadge
+        count={unreadCount}
+        unread={hasUnread}
+        className="absolute -top-1 right-0"
+      />
+    </>
+  );
+  if (shell)
+    return (
+      <button
+        className={BUTTON}
+        aria-haspopup="menu"
+        onClick={({ currentTarget }) => {
+          const { right, top } = currentTarget.getBoundingClientRect();
+          shell.openList({ x: right + 4, y: top });
+        }}
+      >
+        {face}
+      </button>
+    );
+
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
-        <button className="flex w-full items-center justify-center relative cursor-pointer outline-none mt-2">
-          <Avatar
-            id={currentWorkspace.workspaceId}
-            avatar={currentWorkspace.avatar}
-            name={currentWorkspace.name}
-            className="size-10 rounded-lg shadow-md"
-          />
-          <UnreadBadge
-            count={unreadCount}
-            unread={hasUnread}
-            className="absolute -top-1 right-0"
-          />
-        </button>
+        <button className={BUTTON}>{face}</button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         className="min-w-80 rounded-lg"

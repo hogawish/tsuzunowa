@@ -75,7 +75,7 @@ const start = async (id) => {
 };
 
 const run = async () => {
-  process.env.TSUZUNOWA_TEST_SERVER_APP = process.execPath;
+  process.env.TSUZUNOWA_TEST_HANDS_OFF = 'yes';
   mkdirSync(join(folder, 'servers'));
   setServer(false);
   app = await startApp(folder, { port: 9336 });

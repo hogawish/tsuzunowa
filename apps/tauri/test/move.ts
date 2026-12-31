@@ -9,7 +9,7 @@
 // WHOLE=1 it moves the library as a whole. The server then needs
 // `workspace.creation` to be `managed`.
 import assert from 'node:assert/strict';
-import { execFileSync, execSync } from 'node:child_process';
+import { execSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   cpSync,
@@ -44,10 +44,6 @@ const pictures = process.argv[2];
 const folder = mkdtempSync(join(tmpdir(), 'tsuzunowa-move-'));
 const moves = join(folder, 'data', 'moves');
 const servers = join(folder, 'servers');
-process.env.TSUZUNOWA_TEST_SERVER_APP = join(
-  import.meta.dirname,
-  '../server/target/debug/tsuzunowa-server.exe'
-);
 process.env.TSUZUNOWA_TEST_SERVER_ARGS = `--remote-debugging-port=0 ${awake}`;
 
 const compose = (command: string) =>
@@ -68,8 +64,8 @@ const retry = async <T>(work: () => T | Promise<T>, seconds = 20) => {
 };
 
 type Evaluate = <T>(expression: string) => Promise<T>;
-let server = 'list';
-/** Runs code in a window of the app that opens servers. */
+let server = '';
+/** Runs code in the page of the server, which has a browser of its own. */
 const send = async <T>(method: string, params: object): Promise<T> => {
   const file = join(servers, 'data', server, 'EBWebView/DevToolsActivePort');
   const port = readFileSync(file, 'utf8').split(/\r?\n/)[0];
@@ -508,16 +504,10 @@ const move = async () => {
   assert(id);
   return id;
 };
-/** Ends the app that opens servers at once, and not the library. */
-const killServerApp = () =>
-  execFileSync(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-Command',
-      `Get-CimInstance Win32_Process -Filter "Name='tsuzunowa-server.exe' AND ParentProcessId=${app.child.pid}" | ForEach-Object { Stop-Process -Force -Id $_.ProcessId }`,
-    ],
-    { windowsHide: true }
+/** Closes the page of the server at once, and not the library. */
+const closeServer = () =>
+  app.evaluate(
+    `window.__TAURI__.core.invoke('test_close_server', { id: '${server}' })`
   );
 const count = () =>
   Number(sql(`select count(*) from nodes where type <> 'space'`));
@@ -551,9 +541,15 @@ const run = async () => {
   await picture('move-unopened');
   await app.click('[role=dialog] button', 'Open the list of servers');
   await retry(async () =>
-    assert(await there(`document.querySelector('form').checkVisibility()`))
+    assert(
+      await app.inWindow(
+        'servers/index.html',
+        `!!window.show && document.querySelector('form').checkVisibility()`
+      )
+    )
   );
-  await there(
+  await app.inWindow(
+    'servers/index.html',
     `document.querySelector('#address').value = '${origin}';
      document.querySelector('form button').click()`
   );
@@ -629,7 +625,7 @@ const run = async () => {
   const second = await move();
   await clickThere('Move');
   await reach(second, part(0.25));
-  killServerApp();
+  await closeServer();
   await app.click('button', 'Cancel the move');
   await says('was not moved', 60);
   await isEditable(true);
@@ -651,7 +647,7 @@ const run = async () => {
   compose('start web');
   await reach(third, part(0.5));
   console.log('cut off: it went on by itself');
-  killServerApp();
+  await closeServer();
   await sleep(2000);
   await isEditable(false);
   await app.click('button', 'Show');
@@ -721,7 +717,7 @@ const run = async () => {
     await app.click('[role=menuitem]', 'Move to…');
     await app.click('[role=dialog] button', 'Server workspace…');
     await says('1 page', 60);
-    killServerApp();
+    await closeServer();
     execSync(`${change} ${kind}`, { stdio: 'ignore' });
     await app.click('[role=dialog] button', 'Continue');
     // The web app of before may be shown once more, from this device.
@@ -835,9 +831,15 @@ const runWorkspace = async () => {
   await says('Open the server in this app and sign in first.');
   await app.click('[role=dialog] button', 'Open the list of servers');
   await retry(async () =>
-    assert(await there(`document.querySelector('form').checkVisibility()`))
+    assert(
+      await app.inWindow(
+        'servers/index.html',
+        `!!window.show && document.querySelector('form').checkVisibility()`
+      )
+    )
   );
-  await there(
+  await app.inWindow(
+    'servers/index.html',
     `document.querySelector('#address').value = '${origin}';
      document.querySelector('form button').click()`
   );
@@ -954,7 +956,7 @@ const runWorkspace = async () => {
   await reach(first!, part(0.25));
   await picture('workspace-moving');
   await pictureThere('workspace-moving-server');
-  killServerApp();
+  await closeServer();
   await app.click('button', 'Cancel the move');
   await says('This workspace was not moved', 60);
   await isEditable(true);
@@ -993,7 +995,7 @@ const runWorkspace = async () => {
   compose('start web');
   await reach(third, part(0.4));
   console.log('cut off: it went on by itself');
-  killServerApp();
+  await closeServer();
   await sleep(2000);
   await app.click('button', 'Show');
   await reach(third, part(0.6));
@@ -1070,7 +1072,6 @@ try {
   await pictureThere('move-failure-server').catch(() => {});
 }
 if (app?.problems.length) console.log('reported by the page:', app.problems);
-if (app) killServerApp();
 await app?.kill();
 console.log(failure ?? 'passed');
 if (!failure) {

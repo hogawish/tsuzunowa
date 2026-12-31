@@ -107,23 +107,8 @@ const move = async (name, counts = '1 page') => {
 const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
 
 const run = async () => {
-  // Nothing is offered while there is no app to take it.
-  app = await startApp(folder, { port: 9335 });
-  await app.click('input', 'Name of the new workspace');
-  await app.type('試しの書庫');
-  await app.click('button', 'Create');
-  await visible('button', 'Home options');
-  await create('来週の予定');
-  await create('古い資料');
-  await app.click('button', 'Page settings');
-  await app.click('[role=menuitem]', 'Move to…');
-  await visible('[role=dialog] li button', '来週の予定');
-  await sleep(300);
-  await gone('[role=dialog] button', 'Server workspace…');
-  await app.close();
-
-  // Any program does here. It is started, and what it does is played below.
-  process.env.TSUZUNOWA_TEST_SERVER_APP = process.execPath;
+  // What a server does is played below.
+  process.env.TSUZUNOWA_TEST_HANDS_OFF = 'yes';
   mkdirSync(join(folder, 'servers'));
   writeFileSync(
     join(folder, 'servers/servers.json'),
@@ -132,7 +117,12 @@ const run = async () => {
     })
   );
   app = await startApp(folder, { port: 9335 });
+  await app.click('input', 'Name of the new workspace');
+  await app.type('試しの書庫');
+  await app.click('button', 'Create');
   await visible('button', 'Home options');
+  await create('来週の予定');
+  await create('古い資料');
 
   await open('古い資料');
   const first = await move('first');

@@ -67,7 +67,6 @@ export const createLibraryControls = (
       return { missing: missing.length };
     },
     findReceiver: async (isWhole) => {
-      if (!(await invoke<boolean>('server_app_exists'))) return null;
       const servers = await invoke<KnownServer[]>('servers_list');
       const seen = servers.map(({ receives, workspaces }) =>
         isWhole && receives === 'yes' && !workspaces ? 'outdated' : receives
@@ -87,7 +86,7 @@ export const createLibraryControls = (
       // It takes back what it wrote, and would otherwise do so only when a
       // person opens that server the next time.
       if (await libraries.cancelHandoff(handoff))
-        await invoke('server_app_open', { id: handoff }).catch(() => {});
+        await invoke('move_open', { id: handoff }).catch(() => {});
     },
     checkHandoffs: async () => {
       const found = await libraries.checkHandoffs(id());
@@ -105,7 +104,7 @@ export const createLibraryControls = (
       libraries.offerWorkspaceHandoff(id(), handoff, file),
     abandonWorkspaceHandoff: (handoff) =>
       libraries.abandonWorkspaceHandoff(id(), handoff),
-    openServerApp: (handoff) => invoke('server_app_open', { id: handoff }),
+    openServerApp: (handoff) => invoke('move_open', { id: handoff }),
     listBackups: () => libraries.listBackups(id()),
     restoreBackup: async (name) => {
       const library = id();

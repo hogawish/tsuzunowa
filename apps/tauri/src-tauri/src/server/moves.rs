@@ -9,8 +9,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use windows::Win32::System::SystemInformation::GetSystemTime;
 
-use crate::files::{self, text};
-use crate::servers::{Receives, is_id};
+use super::files::{self, text};
+use super::servers::{Receives, is_id};
 
 const MOST_BYTES: u64 = 8 * 1024 * 1024;
 const MOST_PROGRESS: usize = 16 * 1024 * 1024;

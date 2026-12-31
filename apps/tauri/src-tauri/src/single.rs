@@ -55,7 +55,7 @@ fn make(name: &HSTRING, first: bool) -> windows::core::Result<HANDLE> {
 pub fn claim(folder: &Path, request: &str) -> Result<Option<Single>, String> {
     let mut hash = DefaultHasher::new();
     folder.hash(&mut hash);
-    let name = format!(r"\\.\pipe\tsuzunowa-server-{:x}", hash.finish());
+    let name = format!(r"\\.\pipe\tsuzunowa-{:x}", hash.finish());
     for _ in 0..50 {
         if let Ok(pipe) = make(&HSTRING::from(&name), true) {
             let name = HSTRING::from(&name);

@@ -114,8 +114,7 @@ const write = async () => {
 
   await app.click('button', 'Show Spaces navigation');
   await create('page', '消える予定');
-  await app.click('.workspace-sidebar button', '試');
-  await app.click('[role=menuitem]', 'All workspaces');
+  await app.pick('試', 'Manage workspaces…');
   await app.click('button', 'Restore from an exported file…');
   await answer(file);
   await app.click('[role=alertdialog] button', 'Use the one in the file');

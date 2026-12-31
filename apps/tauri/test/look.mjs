@@ -89,11 +89,14 @@ const run = async () => {
   await picture('look-mark');
   await app.press('Escape', 'Escape', 27);
   await app.click('.workspace-sidebar button', '打');
-  await visible('[role=menuitem]', 'All workspaces');
-  await says('Device workspaces');
-  await sleep(300);
-  await picture('look-switch');
-  await app.press('Escape', 'Escape', 27);
+  for (let tries = 0; ; tries++) {
+    const text = await app
+      .inWindow('list.html', 'document.body.innerText')
+      .catch(() => '');
+    if (/Device workspaces[^]*打ち合わせの記録[^]*Servers/.test(text)) break;
+    assert.ok(tries < 100, text);
+    await sleep(100);
+  }
   await app.send('Emulation.setEmulatedMedia', {
     features: [{ name: 'prefers-color-scheme', value: 'dark' }],
   });

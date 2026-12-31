@@ -1,4 +1,3 @@
-import { useLiveQuery } from '@tanstack/react-db';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { WorkspaceMoveMutationInput } from '@colanode/client/mutations';
@@ -11,6 +10,7 @@ import {
 import { Button } from '@colanode/ui/components/ui/button';
 import { WorkspaceRequestForm } from '@colanode/ui/components/workspaces/workspace-request';
 import { useQuery } from '@colanode/ui/hooks/use-query';
+import { useSignedInAccounts } from '@colanode/ui/hooks/use-signed-in-accounts';
 import {
   formatMegabytes,
   transferLimits,
@@ -469,11 +469,6 @@ const Ask = ({
     </div>
   );
 };
-
-const useSignedInAccounts = () =>
-  (
-    useLiveQuery((q) => q.from({ accounts: collections.accounts })).data ?? []
-  ).filter((account) => account.localAvailable !== false && account.token);
 
 const Waiting = ({ moves }: { moves: Moves }) => {
   useReceivingWorkspaces();

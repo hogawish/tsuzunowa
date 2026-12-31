@@ -52,11 +52,6 @@ jobs:
         working-directory: apps/tauri
         run: node crate-licenses.mjs
 
-      # A program of its own, with parts that the app itself must not have.
-      - name: Build the app that opens servers
-        working-directory: apps/tauri/server
-        run: node ../cli/node_modules/@tauri-apps/cli/tauri.js build --no-bundle -- --locked
-
       - name: Build the installer
         working-directory: apps/tauri
         run: node cli/node_modules/@tauri-apps/cli/tauri.js build --config src-tauri/installer.json -- --locked
@@ -64,9 +59,8 @@ jobs:
       - name: Record the files
         run: |
           $files = @(Get-ChildItem apps/tauri/src-tauri/target/release/tsuzunowa.exe) +
-            @(Get-ChildItem apps/tauri/server/target/release/tsuzunowa-server.exe) +
             @(Get-ChildItem apps/tauri/src-tauri/target/release/bundle/nsis/*.exe)
-          if ($files.Count -ne 3) { throw "Expected two programs and one installer." }
+          if ($files.Count -ne 2) { throw "Expected one program and one installer." }
           $files | ForEach-Object {
             [pscustomobject]@{
               Name = $_.Name
@@ -97,7 +91,7 @@ jobs:
 
           Install
           Get-ChildItem $folder -Recurse -File | Format-Table FullName, Length
-          foreach ($name in 'tsuzunowa-server.exe', 'LICENSE.txt', 'licenses/notices.txt', 'licenses/packages.txt', 'licenses/rust.txt') {
+          foreach ($name in 'LICENSE.txt', 'licenses/notices.txt', 'licenses/packages.txt', 'licenses/rust.txt') {
             if (-not (Test-Path (Join-Path $folder $name))) { throw "$name is missing." }
           }
           $link = 'HKCU:/Software/Classes/tsuzunowa/shell/open/command'
@@ -105,16 +99,11 @@ jobs:
           node apps/tauri/test/installed.mjs write
           if ($LASTEXITCODE -ne 0) { throw 'It could not be used.' }
 
-          # It must not be in the way of a newer version.
-          $servers = Join-Path $env:LOCALAPPDATA 'Tsuzunowa Servers'
-          $server = Start-Process (Join-Path $folder 'tsuzunowa-server.exe') -PassThru
-          foreach ($second in 1..60) {
-            if (Test-Path $servers) { break }
-            Start-Sleep 1
-          }
-          if (-not (Test-Path $servers)) { throw 'The app that opens servers did not start.' }
+          # An earlier version had a second program, which has to go.
+          $old = Join-Path $folder 'tsuzunowa-server.exe'
+          Copy-Item $env:TSUZUNOWA_PROGRAM $old
           Install
-          if (-not $server.WaitForExit(10000)) { throw 'The app that opens servers was not closed.' }
+          if (Test-Path $old) { throw 'The program of an earlier version is still there.' }
           node apps/tauri/test/installed.mjs read
           if ($LASTEXITCODE -ne 0) { throw 'The library was not there again.' }
 
@@ -124,9 +113,7 @@ jobs:
             Start-Sleep 1
           }
           if (Test-Path $env:TSUZUNOWA_PROGRAM) { throw 'The app was not removed.' }
-          if (Test-Path (Join-Path $folder 'tsuzunowa-server.exe')) { throw 'The app that opens servers was not removed.' }
           if (Test-Path $link) { throw 'The link was not removed.' }
-          if (-not (Test-Path $servers)) { throw 'Removing the app removed what it keeps of servers.' }
           $kept = @(Get-ChildItem (Join-Path $env:APPDATA 'Tsuzunowa') -Recurse -Filter '*.db')
           if ($kept.Count -eq 0) { throw 'Removing the app removed the libraries.' }
           'Removed, and the libraries are still there:'

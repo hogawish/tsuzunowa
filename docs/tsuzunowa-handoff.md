@@ -1,21 +1,22 @@
 # Moving pages from a library to a shared workspace
 
-A library is on one device and its app has no way to reach a server. Another
-app opens the workspace of a server. To move a page, the first writes a file
-into a folder both can read, and the second brings it to the server and
-answers. The page stays in the library until that answer says that all of it
+A library is on one device and its page has no way to reach a server. The page
+of a server is in the same window of the desktop app, but in a web view and
+browser process of its own. Neither can call the other. To move a page, the
+library writes a file into a folder, and the server page is given that file by
+the app, brings it to the server and answers. The page stays in the library until that answer says that all of it
 arrived. Then it goes to the trash of the library.
 
 Everything for one move is in `<data folder>/moves/<id>/`. The id is new for
 each move and has only the letters `a-z` and digits.
 
-| File            | Written by | Holds                                                  |
-| --------------- | ---------- | ------------------------------------------------------ |
-| `pages.zip`     | library    | a [Tsuzunowa file](tsuzunowa-transfer.md), as it is    |
-| `move.json`     | library    | what is moved, and the size and SHA-256 of `pages.zip` |
-| `target.json`   | server app | the origin of the server that a person picked          |
-| `progress.json` | server app | what it needs to go on after it was closed             |
-| `result.json`   | either app | how it ended                                           |
+| File            | Written by  | Holds                                                  |
+| --------------- | ----------- | ------------------------------------------------------ |
+| `pages.zip`     | library     | a [Tsuzunowa file](tsuzunowa-transfer.md), as it is    |
+| `move.json`     | library     | what is moved, and the size and SHA-256 of `pages.zip` |
+| `target.json`   | server side | the origin of the server that a person picked          |
+| `progress.json` | server side | what it needs to go on after it was closed             |
+| `result.json`   | either side | how it ended                                           |
 
 `move.json` is written last, and a folder without it does not count.
 `result.json` is moved into place only when there is none, so that a page
@@ -62,7 +63,7 @@ server could not take it, there is a `reason`: `"outdated"` or `"on-demand"`.
 Not every server does. Its web app can be older than this, and one that is
 built to show pages without keeping them on the device
 (`VITE_WORKSPACE_READ_MODE=on-demand`) cannot check what arrived. A page must
-not become read-only for nothing then, so the server app keeps for each server
+not become read-only for nothing then, so the server side keeps for each server
 in `servers.json` what it saw, as `receives`:
 
 | Value         | When                                                  |
@@ -75,7 +76,7 @@ in `servers.json` what it saw, as `receives`:
 The web app calls `list` as the first thing it does, before anybody signs in.
 The library asks for a server with `"yes"` before it changes anything, and
 otherwise says what is missing. When a server turns out not to take pages after
-one was handed over, the server app cancels it with the reason, and the library
+one was handed over, the server side cancels it with the reason, and the library
 gives the page back and shows it. It never does that once there is a
 `progress.json`.
 
@@ -89,7 +90,7 @@ gives the page back and shows it. It never does that once there is a
   answer is about another file, or does not name everything, the page is kept
   and a person is told.
 - Cancelled: the page can be changed again. The folder is removed, unless there
-  is a `progress.json`. Then the other app still has to remove from the server
+  is a `progress.json`. Then the server side still has to remove from the server
   what it wrote, and removes the folder after that. The library opens it for
   that when the move was cancelled there.
 - When the folder is gone, the page can be changed again. This is what happens
@@ -97,9 +98,9 @@ gives the page back and shows it. It never does that once there is a
 - When an earlier copy of the library is restored that knows nothing of a move,
   the move is cancelled.
 
-## What the server app does
+## What the server side does
 
-- It is told which move by `--move <id>`. With one server in its list it takes
+- The library names the move to the app. With one server in its list it takes
   that one, and with several it asks. Then it writes `target.json`, once. For a
   cancelled move it opens the server where something is left to remove.
 - The page of that server gets `window.tsuzunowaMoves`. No other page does, and
@@ -144,11 +145,11 @@ An administrator of the server approves this first, so it starts long before
 the file is written. Until then nothing in the library is held. It uses the same
 folder, with three more files:
 
-| File             | Written by | When                                                       |
-| ---------------- | ---------- | ---------------------------------------------------------- |
-| `workspace.json` | library    | a person asks for the move, and again whenever they do     |
-| `start.json`     | server app | a person starts it on the page of the server               |
-| `opened.json`    | server app | the new workspace is open, after `result.json` was written |
+| File             | Written by  | When                                                       |
+| ---------------- | ----------- | ---------------------------------------------------------- |
+| `workspace.json` | library     | a person asks for the move, and again whenever they do     |
+| `start.json`     | server side | a person starts it on the page of the server               |
+| `opened.json`    | server side | the new workspace is open, after `result.json` was written |
 
 ```json
 {
@@ -176,7 +177,7 @@ folder, with three more files:
 4. From there on it goes as for a page. `nodes` in `result.json` names the
    spaces as well.
 5. Received: the library is closed and goes to the trash of the first screen for
-   30 days. The folder stays until `opened.json` is there, or the server app
+   30 days. The folder stays until `opened.json` is there, or the server side
    could not lead a person to the new workspace after it was closed in between.
    A library that is taken out of the trash is a separate one. Nothing is
    brought together.

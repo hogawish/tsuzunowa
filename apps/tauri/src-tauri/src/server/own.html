@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tsuzunowa</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font:
+          14px/1.5 'Segoe UI',
+          'Yu Gothic UI',
+          sans-serif;
+      }
+      body {
+        margin: 0;
+        padding: 30vh 24px 0;
+        background: light-dark(#fff, #0a0a0a);
+        color: light-dark(#252525, #e6e6e6);
+        text-align: center;
+      }
+      button {
+        padding: 6px 12px;
+        border: 1px solid light-dark(#d4d4d4, #444);
+        border-radius: 6px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+      }
+      button:hover {
+        background: light-dark(#f2f2f2, #2a2a2a);
+      }
+      [hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <p role="status"></p>
+    <button id="retry" hidden>Try again</button>
+    <button id="list" hidden>Workspaces</button>
+    <script>
+      const reasons = {
+        opening: 'Opening the server…',
+        certificate:
+          'This device does not trust the certificate of the server. Ask the person who manages the server to install it.',
+        unreachable:
+          'The server does not answer. It opens by itself once it can be reached.',
+      };
+      const reason = location.hash.slice(1);
+      const say = (message) =>
+        window.chrome.webview.postMessage(JSON.stringify(message));
+      const find = (id) => document.getElementById(id);
+      const retry = () => say({ shell: 'retry' });
+      document.querySelector('p').textContent = reasons[reason];
+      find('retry').hidden = reason === 'opening';
+      find('retry').addEventListener('click', retry);
+      // It is not worth a button when the server answers at once.
+      setTimeout(
+        () => (find('list').hidden = false),
+        reason === 'opening' ? 1500 : 0
+      );
+      find('list').addEventListener('click', () => {
+        const { left, bottom } = find('list').getBoundingClientRect();
+        say({ shell: 'list', x: left, y: bottom + 4 });
+      });
+      if (reason === 'unreachable') {
+        addEventListener('online', retry);
+        setTimeout(retry, 15000);
+      }
+    </script>
+  </body>
+</html>

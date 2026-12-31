@@ -12,6 +12,7 @@ export default defineConfig(({ mode }) => {
   const test = mode === 'test';
   const licenses = bundledLicenses('the Tsuzunowa desktop app');
   return {
+    publicDir: test ? false : from('public'),
     root: test ? from('test') : import.meta.dirname,
     base: test ? './' : '/',
     plugins: [viteReact(), licenses.collect(), licenses.write()],
@@ -30,6 +31,9 @@ export default defineConfig(({ mode }) => {
       outDir: from(test ? 'dist-test' : 'dist'),
       emptyOutDir: true,
       target: 'es2022',
+      rollupOptions: test
+        ? {}
+        : { input: [from('index.html'), from('list.html')] },
     },
   };
 });

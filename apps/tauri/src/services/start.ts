@@ -14,6 +14,7 @@ import {
   IdType,
   readOpenableUrl,
 } from '@colanode/core';
+import { type Colors, showColors } from '@colanode/tauri/services/colors';
 import { TauriFileSystem } from '@colanode/tauri/services/file-system';
 import { invoke } from '@colanode/tauri/services/host';
 import { TauriKyselyService } from '@colanode/tauri/services/kysely-service';
@@ -36,7 +37,7 @@ const FAILURE = 'library.failure';
 const FIRST_COPY_AFTER = 60_000;
 const COPY_CHECK_EVERY = 3_600_000;
 
-/** A server that a person added in the app that opens servers. */
+/** A server that a person added. */
 export type KnownServer = {
   id: string;
   origin: string;
@@ -64,13 +65,23 @@ export type LibraryApp = {
   /** Asks for an exported file. Null when the person changed their mind. */
   chooseLibrary: () => Promise<string | null>;
   restore: (source: string, replace: boolean) => Promise<LibraryManifest>;
-  /** Null when the app that opens servers is not installed. */
-  listServers: () => Promise<KnownServer[] | null>;
-  /** Opens it in that app. Without an id, the list of servers there. */
+  listServers: () => Promise<KnownServer[]>;
+  /** Shows it in this window. Without an id, the dialog with the servers. */
   openServer: (id?: string) => Promise<void>;
+  colors: Colors;
+  chooseColors: (id: string) => Promise<void>;
 };
 
+/** Where the list of workspaces, or a link, sends this page. */
+type Next =
+  | { kind: 'create' }
+  | { kind: 'manage' }
+  | { kind: 'library'; id: string }
+  | null;
+
 export const startApp = async (): Promise<LibraryApp> => {
+  const colors = await invoke<Colors>('colors');
+  showColors(colors);
   const fs = new TauriFileSystem(invoke);
   const path = new TauriPathService(await invoke<string>('data_folder'), {
     emojis: nameOf(emojisUrl),
@@ -96,12 +107,19 @@ export const startApp = async (): Promise<LibraryApp> => {
   const reload = async (id: string | null) => {
     if (id) await app.metadata.set(...LAST, id);
     else await app.metadata.delete(...LAST);
+    await leave();
+  };
+  const leave = async () => {
     // The tabs lead to pages of the library that was open.
     await app.database.updateTable('tabs').set({ location: '/' }).execute();
     await libraries.closeAll();
     window.location.reload();
   };
   let opened: LibraryWorkspace | null = null;
+  const ready = () =>
+    invoke('place_ready', { library: opened?.workspaceId ?? null }).catch(
+      (error) => console.error('The window could not be marked.', error)
+    );
 
   window.eventBus = eventBus;
   window.colanode = {
@@ -133,7 +151,15 @@ export const startApp = async (): Promise<LibraryApp> => {
     showFileSaveDialog: ({ name }) => chooseSave(invoke, name),
   };
 
-  const isAsked = await invoke<boolean>('shows_start');
+  window.tsuzunowaShell = {
+    openList: (at) => void invoke('list_open', at),
+    hasButton: () => () => {},
+  };
+
+  const next = await invoke<Next>('place_next', { take: true });
+  if (next?.kind === 'library') await app.metadata.set(...LAST, next.id);
+  if (next?.kind === 'manage') await app.metadata.delete(...LAST);
+  const isAsked = next?.kind === 'create';
   const last = isAsked ? null : await app.metadata.get(...LAST);
   let lastId = last ? (JSON.parse(last.value) as string) : null;
   // It was moved to a server just before the app stopped.
@@ -147,9 +173,24 @@ export const startApp = async (): Promise<LibraryApp> => {
     }
   }
   if (opened) document.title = `${deviceWorkspace.one} · Tsuzunowa`;
-  await invoke('mark_window', { isOpen: opened !== null }).catch((error) => {
-    console.error('The window could not be marked.', error);
-  });
+  await ready();
+  const go = async () => {
+    const next = await invoke<Next>('place_next', { take: false });
+    if (!next) return;
+    if (next.kind === 'library' && next.id === opened?.workspaceId) {
+      await invoke('place_next', { take: true });
+      return ready();
+    }
+    // It is taken when the page comes up again.
+    await leave();
+  };
+  const listen = () =>
+    void go().catch((error) =>
+      console.error('Could not go to another workspace.', error)
+    );
+  window.addEventListener('tsuzunowa:go', listen);
+  // It may have come while nobody listened yet.
+  listen();
   if (opened) {
     const { workspaceId } = opened;
     const check = () => void libraries.copyIfDue(workspaceId);
@@ -166,10 +207,12 @@ export const startApp = async (): Promise<LibraryApp> => {
     chooseFolder: () => invoke<string | null>('choose_folder'),
     chooseLibrary: () => invoke<string | null>('choose_library'),
     restore: (source, replace) => libraries.restore(source, replace),
-    listServers: async () =>
-      (await invoke<boolean>('server_app_exists'))
-        ? invoke<KnownServer[]>('servers_list')
-        : null,
+    listServers: () => invoke<KnownServer[]>('servers_list'),
+    colors,
+    chooseColors: async (id) => {
+      await invoke('colors_choose', { id });
+      showColors(await invoke<Colors>('colors'));
+    },
     openServer: (id) => invoke('server_open', { id: id ?? null }),
   };
 };

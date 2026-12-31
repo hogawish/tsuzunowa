@@ -4,42 +4,36 @@ mod dialog;
 mod failure;
 mod files;
 mod handoff;
+mod label;
+mod list;
 mod mark;
+mod place;
 mod places;
+mod server;
+mod settings;
 mod shell;
+mod single;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value as Json;
 use tauri::ipc::{InvokeBody, Request, Response};
-use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewWindowBuilder};
-use tauri::{Manager, State, Url, WebviewWindow};
+use tauri::webview::PageLoadEvent;
+use tauri::{AppHandle, Manager, State, Url, WebviewWindow};
 
 use database::{Answer, Databases, Param};
 use dialog::Ask;
 use failure::{Failure, Outcome};
-use handoff::{Open, Server};
+use place::{Go, Place};
 use places::Places;
+use settings::Settings;
 
-/// Whether a link started the app, which is for its first screen. True once: a
-/// workspace that is opened there loads the page anew.
-struct AtStart(AtomicBool);
+/// The window that is always there. Others are for one server each.
+pub const MAIN: &str = "main";
 
 /// What the installer writes into the link. The address itself is not passed
 /// on, and nothing but this is looked at.
 const START: &str = "--start";
-
-#[tauri::command]
-fn shows_start(at_start: State<AtStart>) -> bool {
-    at_start.0.swap(false, Ordering::Relaxed)
-}
-
-/// Tells apart the windows of the taskbar while a workspace is open.
-#[tauri::command]
-fn mark_window(window: WebviewWindow, is_open: bool) -> Outcome<()> {
-    mark::set(&window, is_open)
-}
 
 #[tauri::command]
 fn data_folder(places: State<Places>) -> String {
@@ -142,29 +136,6 @@ fn file_write(places: State<Places>, request: Request) -> Outcome<()> {
 #[tauri::command(async)]
 fn file_hash(places: State<Places>, path: String) -> Outcome<String> {
     handoff::hash(&places.inside(&path)?)
-}
-
-/// Whether the app that opens a server is installed.
-#[tauri::command]
-fn server_app_exists() -> bool {
-    handoff::server_app().is_some()
-}
-
-#[tauri::command]
-fn server_app_open(id: String) -> Outcome<()> {
-    handoff::open_server_app(Open::Move(&id))
-}
-
-#[tauri::command(async)]
-fn servers_list(app: tauri::AppHandle) -> Outcome<Vec<Server>> {
-    let folder = find_servers_folder(&app).map_err(|error| Failure::new("io", error))?;
-    Ok(handoff::servers(&folder))
-}
-
-/// Opens a server of that list, or the list itself.
-#[tauri::command]
-fn server_open(id: Option<String>) -> Outcome<()> {
-    handoff::open_server_app(id.as_deref().map_or(Open::List, Open::Server))
 }
 
 /// Paths are not always ASCII, which is all that a header can carry.
@@ -303,7 +274,7 @@ fn test_done(report: String) {
 
 /// Not in the folder Windows removes together with the app: the libraries in
 /// it are the only copy.
-fn find_data_folder(app: &tauri::App) -> tauri::Result<PathBuf> {
+fn find_data_folder(app: &AppHandle) -> tauri::Result<PathBuf> {
     #[cfg(debug_assertions)]
     if let Some(folder) = std::env::var_os("TSUZUNOWA_TEST_DATA") {
         return Ok(folder.into());
@@ -311,54 +282,13 @@ fn find_data_folder(app: &tauri::App) -> tauri::Result<PathBuf> {
     Ok(app.path().config_dir()?.join("Tsuzunowa"))
 }
 
-/// Where the app that opens a server keeps its list.
-fn find_servers_folder(app: &tauri::AppHandle) -> tauri::Result<PathBuf> {
-    #[cfg(debug_assertions)]
-    if let Some(folder) = std::env::var_os("TSUZUNOWA_TEST_DATA") {
-        return Ok(PathBuf::from(folder).with_file_name("servers"));
-    }
-    Ok(app.path().config_dir()?.join("Tsuzunowa Servers"))
-}
-
 /// Out of reach of the page. What is lost with it can be chosen again.
-fn find_settings_folder(app: &tauri::App) -> tauri::Result<PathBuf> {
+fn find_settings_folder(app: &AppHandle) -> tauri::Result<PathBuf> {
     #[cfg(debug_assertions)]
     if let Some(folder) = std::env::var_os("TSUZUNOWA_TEST_DATA") {
         return Ok(PathBuf::from(folder).with_file_name("settings"));
     }
     app.path().app_local_data_dir()
-}
-
-/// Keeps the page in its window, and other pages out of it.
-fn open_window(app: &tauri::App) -> tauri::Result<()> {
-    let config = &app.config().app.windows[0];
-    let mut window = WebviewWindowBuilder::from_config(app, config)?
-        .additional_browser_args(&browser_args())
-        .on_document_title_changed(|window, title| {
-            let _ = window.set_title(&title);
-        })
-        .on_navigation(|url| url.host_str() == Some("tauri.localhost"))
-        .on_new_window(|url, _| {
-            // A link in a page. Its address may be anything.
-            let _ = open_url(url);
-            NewWindowResponse::Deny
-        });
-    // A test that somebody works next to must neither take the keyboard from
-    // them nor get their clicks.
-    let is_aside = cfg!(debug_assertions) && std::env::var_os("TSUZUNOWA_TEST_DATA").is_some();
-    if is_aside {
-        window = window
-            .position(-9000.0, 0.0)
-            .focused(false)
-            .focusable(false);
-    }
-    let window = window.build()?;
-    if is_aside {
-        // The web view takes the keyboard when a test clicks in it, but Windows
-        // gives it to nothing inside a disabled window. A test does not need it.
-        window.set_enabled(false)?;
-    }
-    Ok(())
 }
 
 /// WebView2 asks Microsoft for settings and updates of its own accord. An app
@@ -372,6 +302,8 @@ const BROWSER_ARGS: &str = concat!(
     // On a PC with a work account it signs in to Microsoft, past the resolver
     // rules below. Either of the two is enough for that.
     ",msOneAuthWAM,msForceOneAuthWAM",
+    // It goes on with a move while a server is seen in its place.
+    ",IntensiveWakeUpThrottling",
     " --disable-background-networking",
     " --disable-component-update",
     " --disable-domain-reliability",
@@ -387,30 +319,79 @@ fn browser_args() -> String {
     BROWSER_ARGS.to_string()
 }
 
+/// The list of servers, and what their pages keep. The second is large, and of
+/// no use on another device.
+fn find_server_folders(app: &AppHandle) -> tauri::Result<(PathBuf, PathBuf)> {
+    #[cfg(debug_assertions)]
+    if let Some(folder) = std::env::var_os("TSUZUNOWA_TEST_DATA") {
+        let own = PathBuf::from(folder).with_file_name("servers");
+        return Ok((own.clone(), own.join("data")));
+    }
+    const NAME: &str = "Tsuzunowa Servers";
+    let path = app.path();
+    Ok((
+        path.config_dir()?.join(NAME),
+        path.local_data_dir()?.join(NAME),
+    ))
+}
+
+/// What a page of this app may ask for. The list and the dialog show text that
+/// servers wrote, and have no use for the files of a person.
+fn may(window: &str, command: &str) -> bool {
+    let in_list = matches!(
+        command,
+        "list_state" | "list_fit" | "list_go" | "list_close"
+    );
+    let in_dialog = matches!(
+        command,
+        "servers_state"
+            | "server_add"
+            | "server_remove"
+            | "server_show"
+            | "move_send"
+            | "move_cancel"
+    );
+    if window.starts_with(list::PREFIX) {
+        in_list
+    } else if window == server::LIST {
+        in_dialog
+    } else {
+        window == MAIN && !in_list && !in_dialog
+    }
+}
+
+/// Another start of the app, which hands over what it was started for.
+fn hear(app: &AppHandle, request: &str) {
+    if request == START {
+        return place::first(app);
+    }
+    // It was closed while another window stayed.
+    if app.get_webview_window(MAIN).is_none() {
+        if let Err(error) = place::open_main(app) {
+            eprintln!("The window could not be opened: {error}");
+        }
+        let id = app.state::<Settings>().server();
+        let state = app.state::<server::State>();
+        if let Some(server) = id.and_then(|id| state.servers.find(&id).ok()) {
+            return place::show_server(app, MAIN, &server, None);
+        }
+    }
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = server::view::to_front(&window);
+    }
+}
+
 pub fn run() {
-    tauri::Builder::default()
-        .setup(|app| {
-            let places = Places::new(find_data_folder(app)?, &find_settings_folder(app)?);
-            // Attachments are shown straight from the disk.
-            app.asset_protocol_scope()
-                .allow_directory(places.root(), true)?;
-            app.manage(places);
-            open_window(app)?;
-            Ok(())
-        })
-        .manage(Databases::default())
-        .manage(AtStart(AtomicBool::new(
-            std::env::args().skip(1).any(|arg| arg == START),
-        )))
-        .on_page_load(|webview, load| {
-            if load.event() == PageLoadEvent::Started {
-                webview.state::<Databases>().close_all();
-            }
-        })
-        .invoke_handler(tauri::generate_handler![
+    // A test names one folder for all web views. It would win over the ones of
+    // the servers. No other thread is there yet.
+    if let Some(folder) = std::env::var_os("WEBVIEW2_USER_DATA_FOLDER") {
+        unsafe { std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER") };
+        place::keep_web_data(folder.into());
+    }
+    let is_asked = std::env::args().skip(1).any(|arg| arg == START);
+    let handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
+        Box::new(tauri::generate_handler![
             data_folder,
-            shows_start,
-            mark_window,
             database_open,
             database_query,
             database_close,
@@ -424,10 +405,6 @@ pub fn run() {
             file_read,
             file_write,
             file_hash,
-            server_app_exists,
-            server_app_open,
-            servers_list,
-            server_open,
             choose_save,
             choose_library,
             choose_folder,
@@ -436,11 +413,82 @@ pub fn run() {
             library_copy_delete,
             library_restore,
             open_url,
+            place::place_next,
+            place::place_ready,
+            place::colors,
+            place::colors_choose,
+            place::list_open,
+            list::list_state,
+            list::list_fit,
+            list::list_go,
+            list::list_close,
+            server::move_open,
+            server::server_open,
+            server::servers_list,
+            server::servers_state,
+            server::server_add,
+            server::server_remove,
+            server::server_show,
+            server::move_send,
+            server::move_cancel,
             #[cfg(debug_assertions)]
             test_choose,
             #[cfg(debug_assertions)]
             test_done,
-        ])
+            #[cfg(debug_assertions)]
+            server::test_close_server,
+        ]);
+    tauri::Builder::default()
+        .setup(move |app| {
+            let app = app.handle();
+            let places = Places::new(find_data_folder(app)?, &find_settings_folder(app)?);
+            // Attachments are shown straight from the disk.
+            app.asset_protocol_scope()
+                .allow_directory(places.root(), true)?;
+            let (folder, data) = find_server_folders(app)?;
+            let request = if is_asked { START } else { "" };
+            let Some(single) = single::claim(places.root(), request)? else {
+                // The one that is open does it.
+                std::process::exit(0);
+            };
+            let state = server::State::new(places.root(), folder, data);
+            let settings = Settings::new(&find_settings_folder(app)?);
+            let last = settings.server().filter(|_| !is_asked);
+            let last = last.and_then(|id| state.servers.find(&id).ok());
+            if last.is_none() {
+                settings.set_server(None);
+            }
+            app.manage(places);
+            app.manage(settings);
+            app.manage(state);
+            place::open_main(app)?;
+            if let Some(server) = last {
+                place::show_server(app, MAIN, &server, None);
+            }
+            let own = app.clone();
+            single.listen(move |request| {
+                // The next one is heard while this one is still being shown.
+                let app = own.clone();
+                std::thread::spawn(move || hear(&app, &request));
+            });
+            Ok(())
+        })
+        .manage(Databases::default())
+        .manage(Place::starting(is_asked.then_some(Go::Create)))
+        .manage(list::Lists::default())
+        .on_page_load(|webview, load| {
+            if webview.label() == MAIN && load.event() == PageLoadEvent::Started {
+                webview.state::<Databases>().close_all();
+            }
+        })
+        .invoke_handler(move |invoke| {
+            let window = invoke.message.webview_ref().label();
+            if !may(window, invoke.message.command()) {
+                invoke.resolver.reject("Not from this window.");
+                return true;
+            }
+            handler(invoke)
+        })
         .run(tauri::generate_context!())
         .expect("the app could not start");
 }

@@ -221,7 +221,7 @@ there into a workspace uses the same file, but it is not an import: the library
 gives its pages up afterwards, so the move has to end in exactly one of two
 ways, "received" or "cancelled".
 
-The app that opens a server hands the file over through
+The desktop app hands the file over through
 `window.tsuzunowaMoves` (`packages/ui/src/lib/transfer/moves.ts`). In a
 browser there is no such object, and nothing of this shows. The ordinary import
 is not affected. How the two apps find out whether a server takes pages is in

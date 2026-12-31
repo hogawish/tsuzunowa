@@ -113,8 +113,7 @@ const run = async () => {
   await picture('again');
 
   // Another library shows nothing of the first one.
-  await app.click('.workspace-sidebar button', '試');
-  await app.click('[role=menuitem]', 'All workspaces');
+  await app.pick('試', 'Manage workspaces…');
   await visible('button', '試しの書庫');
   await newLibrary('別の書庫');
   await sleep(500);

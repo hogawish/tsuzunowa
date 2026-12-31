@@ -8,9 +8,13 @@ export const deviceWorkspace = {
   inText: 'device workspace',
   /** On the label at the top of the window. */
   label: 'Device',
+  meaning: 'Only you can open these, and only on this device.',
 };
 
 export const serverWorkspace = {
   one: 'Server workspace',
   inText: 'server workspace',
+  /** The heading above the servers a person has. */
+  many: 'Servers',
+  meaning: 'For working with others.',
 };

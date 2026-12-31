@@ -14,8 +14,11 @@ import {
 import { cn } from '@colanode/ui/lib/utils';
 import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 
-/** The same in every theme, or it would not be a mark. */
-const COLOR = 'text-teal-700 dark:text-teal-400';
+/**
+ * The same in every theme of a page, or it would not be a mark. The desktop app
+ * lets a person choose it.
+ */
+const COLOR = 'text-device-mark';
 
 /**
  * At the top of the window while a workspace on this device is open. The label
@@ -24,9 +27,9 @@ const COLOR = 'text-teal-700 dark:text-teal-400';
 export const DeviceWorkspaceLine = () => (
   <div
     aria-hidden
-    className="pointer-events-none fixed inset-x-0 top-0 z-[60] flex h-[3px] justify-center bg-teal-700 print:hidden dark:bg-teal-400"
+    className="pointer-events-none fixed inset-x-0 top-0 z-[60] flex h-[3px] justify-center bg-device-mark print:hidden"
   >
-    <span className="h-3.5 rounded-b-md bg-inherit px-2.5 text-[10px] leading-[13px] font-semibold text-white dark:text-teal-950">
+    <span className="h-3.5 rounded-b-md bg-inherit px-2.5 text-[10px] leading-[13px] font-semibold text-mark-ink">
       {deviceWorkspace.label}
     </span>
   </div>

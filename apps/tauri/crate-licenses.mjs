@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const FILE = /^(licen[cs]e|copying|unlicense|copyright|notice)([-_.].*)?$/i;
-const own = ['tsuzunowa', 'tsuzunowa-server'];
+const own = ['tsuzunowa'];
 const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const clean = (text) => text.replace(/\r\n?/g, '\n').trim();
 
@@ -25,9 +25,8 @@ const readPackages = (folder) =>
     )
   ).packages;
 
-// The two programs have most of their parts in common.
 const packages = new Map(
-  ['src-tauri', 'server'].flatMap(readPackages).map((part) => [part.id, part])
+  readPackages('src-tauri').map((part) => [part.id, part])
 );
 const crates = [...packages.values()]
   .filter(({ name }) => !own.includes(name))

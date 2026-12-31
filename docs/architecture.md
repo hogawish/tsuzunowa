@@ -103,19 +103,19 @@ flowchart LR
   PK --> P5["notion-migration<br>Notion conversion"]
 ```
 
-| Location                    | What it holds                                                               | Open first                                 |
-| --------------------------- | --------------------------------------------------------------------------- | ------------------------------------------ |
-| `apps/server`               | API, storage, sync, and background jobs                                     | `src/index.ts`, then `src/app.ts`          |
-| `apps/web`                  | What the browser needs to run the shared code                               | `src/main.tsx`, `src/workers/dedicated.ts` |
-| `apps/desktop`              | The same for Electron. It is being phased out                               | `src/main.ts`                              |
-| `apps/mobile`               | The same for Expo, showing the shared interface in a web view               | `src/app.tsx`                              |
-| `apps/tauri`                | A Windows app for [local libraries](#a-library-without-a-server)            | `src/main.tsx`, `src-tauri/src/lib.rs`     |
-| `packages/core`             | Node types, Zod schemas, and the rules for who can do what                  | `src/registry/nodes/`                      |
-| `packages/crdt`             | `YDoc`, the one class through which the rest of the code uses Yjs documents | `src/index.ts`                             |
-| `packages/client`           | Local SQLite databases and sync with the server                             | `src/services/workspaces/`                 |
-| `packages/ui`               | React components, the editor, and database views                            | `src/components/`, `src/editor/`           |
-| `packages/notion-migration` | Conversion of Notion pages and databases                                    | `src/`                                     |
-| `scripts/notion-bulk`       | Bulk import of Notion ZIP files                                             | `cli.ts`                                   |
+| Location                    | What it holds                                                                | Open first                                 |
+| --------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------ |
+| `apps/server`               | API, storage, sync, and background jobs                                      | `src/index.ts`, then `src/app.ts`          |
+| `apps/web`                  | What the browser needs to run the shared code                                | `src/main.tsx`, `src/workers/dedicated.ts` |
+| `apps/desktop`              | The same for Electron. It is being phased out                                | `src/main.ts`                              |
+| `apps/mobile`               | The same for Expo, showing the shared interface in a web view                | `src/app.tsx`                              |
+| `apps/tauri`                | A Windows app for [local libraries](#a-library-without-a-server) and servers | `src/main.tsx`, `src-tauri/src/lib.rs`     |
+| `packages/core`             | Node types, Zod schemas, and the rules for who can do what                   | `src/registry/nodes/`                      |
+| `packages/crdt`             | `YDoc`, the one class through which the rest of the code uses Yjs documents  | `src/index.ts`                             |
+| `packages/client`           | Local SQLite databases and sync with the server                              | `src/services/workspaces/`                 |
+| `packages/ui`               | React components, the editor, and database views                             | `src/components/`, `src/editor/`           |
+| `packages/notion-migration` | Conversion of Notion pages and databases                                     | `src/`                                     |
+| `scripts/notion-bulk`       | Bulk import of Notion ZIP files                                              | `cli.ts`                                   |
 
 **The new desktop app is `apps/tauri`.** The Electron app still builds and opens
 the workspaces of a server, but gets no new features.
@@ -402,6 +402,16 @@ flowchart LR
 | A deleted page is gone                           | It goes to the trash with everything in it                                                                           |
 | Workspace migrations                             | The same ones, and then those in `library-database.ts`. A copy is made before an older library is brought up to date |
 
+- The desktop app shows libraries and servers in one window. The page of a server
+  is a web view that Tauri does not know, in `src-tauri/src/server/view.rs`. It
+  has its own data folder and browser process, can look up no name but that of
+  its server, and can call no command of the app. **Never load a page of a server
+  in a web view of Tauri**, which would give it the files of a person.
+- Such a page gets two things. `window.tsuzunowaMoves` is for
+  [moves](tsuzunowa-handoff.md). `window.tsuzunowaShell` lets it say which
+  workspaces a person has there, and ask for the list of all workspaces. The app
+  draws that list in a window of its own (`src-tauri/src/list.rs`,
+  `src/list.tsx`), and tells no server what else is in it.
 - A library can be copied to a folder every day. The folder is one a person chose,
   and the Rust side remembers which those are. It removes only copies of the same
   library.

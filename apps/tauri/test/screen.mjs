@@ -21,6 +21,31 @@ if (!process.env.CI && !process.env.TSUZUNOWA_ASIDE)
 export const awake =
   '--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling';
 
+/** Runs code once in a page of the web view that answers on this port. */
+export const evaluateIn = async (port, isPage, expression) => {
+  const pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+  const page = pages.find((page) => page.type === 'page' && isPage(page.url));
+  if (!page) throw new Error('This page is not open.');
+  const socket = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((done, fail) => {
+    socket.addEventListener('open', done);
+    socket.addEventListener('error', fail);
+  });
+  const answer = new Promise((done, fail) => {
+    socket.addEventListener('message', ({ data }) => done(JSON.parse(data)));
+    socket.addEventListener('close', () => fail(new Error('It closed.')));
+  });
+  const params = { expression, awaitPromise: true, returnByValue: true };
+  socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params }));
+  const { result } = await answer;
+  socket.close();
+  if (result.exceptionDetails)
+    throw new Error(result.exceptionDetails.exception?.description);
+  return result.result.value;
+};
+/** The other windows of the app: its list, its dialog, and those of servers. */
+const isOther = (url) => /\/(list|blank|servers\/index)\.html/.test(url);
+
 export const startApp = async (
   folder,
   { args = '', port = 9333, start = [] } = {}
@@ -72,7 +97,9 @@ export const startApp = async (
       (response) => response.json(),
       () => []
     );
-    address = pages.find(({ type }) => type === 'page')?.webSocketDebuggerUrl;
+    address = pages.find(
+      ({ type, url }) => type === 'page' && !isOther(url)
+    )?.webSocketDebuggerUrl;
   }
 
   const socket = new WebSocket(address);
@@ -171,7 +198,12 @@ export const startApp = async (
     await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
   };
   const picture = async (path) => {
-    const { data } = await send('Page.captureScreenshot');
+    // A page that is covered by a server is never drawn.
+    const { data } = await Promise.race([
+      send('Page.captureScreenshot'),
+      sleep(10_000, {}, { ref: false }),
+    ]);
+    if (!data) throw new Error('This page is not to be seen.');
     writeFileSync(path, Buffer.from(data, 'base64'));
   };
   /** Ends it at once, as a crash or a power cut would. */
@@ -189,8 +221,36 @@ export const startApp = async (
     await Promise.race([exited, sleep(5000)]);
     child.kill();
   };
+  /** Runs code in the window with this page, such as `list.html`. */
+  const inWindow = (name, expression) =>
+    evaluateIn(port, (url) => url.includes(`/${name}`), expression);
+  /** Picks what is so called in the list of workspaces, once it is open. */
+  const pickOpen = async (name) => {
+    for (let tries = 0; ; tries++) {
+      const isDone = await inWindow(
+        'list.html',
+        `(() => {
+          const found = [...document.querySelectorAll('button')]
+            .find((e) => e.textContent.trim().endsWith(${JSON.stringify(name)}));
+          found?.click();
+          return !!found;
+        })()`
+      ).catch(() => false);
+      if (isDone) return;
+      if (tries > 100) throw new Error(`Not in the list: ${name}`);
+      await sleep(100);
+    }
+  };
+  /** The same, and opens the list from the sidebar first. */
+  const pick = async (letter, name) => {
+    await click('.workspace-sidebar button', letter);
+    await pickOpen(name);
+  };
   return {
     child,
+    inWindow,
+    pick,
+    pickOpen,
     send,
     evaluate,
     until,
