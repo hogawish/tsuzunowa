@@ -12,6 +12,7 @@ import { eventBus } from '@colanode/server/lib/event-bus';
 import { createLogger } from '@colanode/server/lib/logger';
 import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
 import { ipRestriction } from '@colanode/server/services/ip-restriction-service';
+import { NodeUpdateFeeds } from '@colanode/server/services/node-update-feeds';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
 import type { DocumentUpdateWindows } from '@colanode/server/synchronizers/document-updates';
 import { ClientContext, AccountContext } from '@colanode/server/types/api';
@@ -33,6 +34,7 @@ const rest = (ms: number) =>
 class SocketService {
   private readonly connections: Map<string, SocketConnection> = new Map();
   private readonly documentUpdates = new DocumentUpdateRouter();
+  private readonly nodeUpdates = new NodeUpdateFeeds();
 
   private rereading = false;
   private rereadAgain = false;
@@ -62,6 +64,11 @@ class SocketService {
         this.documentUpdates
           .publish(event)
           .catch(() => logger.warn('Could not notify document subscribers'));
+        return;
+      }
+
+      if (event.type === 'node.created' || event.type === 'node.updated') {
+        void this.nodeUpdates.publish(event);
         return;
       }
 
@@ -239,7 +246,8 @@ class SocketService {
           if (this.connections.get(context.deviceId) === connection)
             this.connections.delete(context.deviceId);
         },
-        this.documentUpdates
+        this.documentUpdates,
+        this.nodeUpdates
       );
       this.connections.set(context.deviceId, connection);
       existingConnection?.close();
