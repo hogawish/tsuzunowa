@@ -11,7 +11,10 @@ import { LocalFileDownloadJobHandler } from '@colanode/client/jobs/local-file-do
 import { STANDARD_STORAGE_LIMITS } from '@colanode/client/lib/browser-storage';
 import type { AppService } from '@colanode/client/services/app-service';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
-import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
+import {
+  accountWorkspacePaths,
+  type WorkspaceService,
+} from '@colanode/client/services/workspaces/workspace-service';
 import { DownloadStatus, type LocalFileNode } from '@colanode/client/types';
 import { WebPathService } from '@colanode/web/services/path-service';
 
@@ -135,6 +138,7 @@ const setup = async (answers: Answers = {}) => {
   const workspace = {
     userId: 'viewer',
     workspaceId: 'workspace',
+    paths: accountWorkspacePaths(app.path, 'viewer'),
     accountId: 'account',
     database,
     account: { app, client, server },

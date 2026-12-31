@@ -19,7 +19,7 @@ import { useRootsSyncing } from '@colanode/ui/hooks/use-roots-syncing';
 import {
   useHandoffs,
   WHOLE_WORKSPACE,
-} from '@colanode/ui/lib/library-handoffs';
+} from '@colanode/ui/lib/library-handoff-state';
 
 // Only this provider can attest to the workspace and chat policy under
 // which the live ancestor was resolved. Shared pages replace the workspace

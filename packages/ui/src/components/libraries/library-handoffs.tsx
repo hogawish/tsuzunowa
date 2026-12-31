@@ -10,12 +10,14 @@ import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { leaveNode } from '@colanode/ui/lib/leave-node';
 import {
+  type Handoff,
+  useIsMoving,
+} from '@colanode/ui/lib/library-handoff-state';
+import {
   checkHandoffs,
   explainReceiver,
   explainWorkspaceEnd,
-  type Handoff,
   handOverWorkspace,
-  useIsMoving,
 } from '@colanode/ui/lib/library-handoffs';
 import { serverWorkspace } from '@colanode/ui/lib/workspace-names';
 

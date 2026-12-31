@@ -4,10 +4,10 @@ import { toast } from 'sonner';
 import { ReceiverMissing } from '@colanode/ui/components/libraries/library-handoff-dialog';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
-  askToMoveWorkspace,
   useHandoffs,
   WHOLE_WORKSPACE,
-} from '@colanode/ui/lib/library-handoffs';
+} from '@colanode/ui/lib/library-handoff-state';
+import { askToMoveWorkspace } from '@colanode/ui/lib/library-handoffs';
 import type { LibraryReceiver } from '@colanode/ui/window';
 
 /** The two ways to a server, and which of them somebody has to approve. */

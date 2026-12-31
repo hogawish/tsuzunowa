@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
 import { NodeRole } from '@colanode/core';
-import type { Handoff } from '@colanode/ui/lib/library-handoffs';
+import type { Handoff } from '@colanode/ui/lib/library-handoff-state';
 
 export type NodeContextValue<T extends LocalNode = LocalNode> = {
   node: T;

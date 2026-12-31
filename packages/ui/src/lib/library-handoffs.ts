@@ -1,10 +1,13 @@
-import { useSyncExternalStore } from 'react';
-
 import type {
-  LibraryHandoff,
   LibraryWorkspaceEnd,
   LibraryWorkspaceHandoff,
 } from '@colanode/client/services';
+import {
+  type Handoff,
+  listHandoffs,
+  publishHandoffs,
+  WHOLE_WORKSPACE,
+} from '@colanode/ui/lib/library-handoff-state';
 import { createExportReader } from '@colanode/ui/lib/transfer/client';
 import {
   collectTransfer,
@@ -19,45 +22,6 @@ import {
 import { deviceWorkspace } from '@colanode/ui/lib/workspace-names';
 import type { LibraryReceiver } from '@colanode/ui/window';
 
-/** What cannot be changed: a page, or with an origin the whole library. */
-export type Handoff = LibraryHandoff & { origin?: string | null };
-type Waiting = ReadonlyMap<string, Handoff>;
-
-/** Stands for every page of a library that is moved as a whole. */
-export const WHOLE_WORKSPACE = 'workspace';
-
-let waiting: Waiting = new Map();
-/** Whether the library as a whole is to be moved, however far that has come. */
-let isAsked = false;
-const listeners = new Set<() => void>();
-
-const publish = (handoffs: readonly Handoff[], asked = isAsked) => {
-  const same =
-    asked === isAsked &&
-    handoffs.length === waiting.size &&
-    handoffs.every(
-      ({ nodeId, id, origin }) =>
-        waiting.get(nodeId)?.id === id && waiting.get(nodeId)?.origin === origin
-    );
-  if (same) return;
-  isAsked = asked;
-  waiting = new Map(handoffs.map((handoff) => [handoff.nodeId, handoff]));
-  listeners.forEach((listener) => listener());
-};
-
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => void listeners.delete(listener);
-};
-
-/** The pages of a library that are on their way to a server, by their id. */
-export const useHandoffs = (): Waiting =>
-  useSyncExternalStore(subscribe, () => waiting);
-
-/** Whether there is anything the other app may answer. */
-export const useIsMoving = (): boolean =>
-  useSyncExternalStore(subscribe, () => isAsked || waiting.size > 0);
-
 const wholeOf = ({ id, origin }: LibraryWorkspaceHandoff): Handoff => ({
   id,
   origin,
@@ -71,7 +35,10 @@ export const checkHandoffs = async () => {
     await window.colanode.library!.checkHandoffs();
   const isHeld =
     workspace?.state === 'preparing' || workspace?.state === 'moving';
-  publish(isHeld ? [...waiting, wholeOf(workspace)] : waiting, !!workspace);
+  publishHandoffs(
+    isHeld ? [...waiting, wholeOf(workspace)] : waiting,
+    !!workspace
+  );
   return { ended, workspace, workspaceEnd };
 };
 
@@ -149,7 +116,7 @@ export const handOverWorkspace = async (
   const { id } = handoff;
   const spaces = await library.beginWorkspaceHandoff(id);
   try {
-    publish([...waiting.values(), wholeOf(handoff)]);
+    publishHandoffs([...listHandoffs(), wholeOf(handoff)]);
     const reader = createExportReader(userId, accountId);
     const draft = await collectWorkspace(spaces, {
       ...reader,
@@ -166,7 +133,7 @@ export const handOverWorkspace = async (
     });
   } catch (error) {
     await library.abandonWorkspaceHandoff(id);
-    publish([...waiting.values()].filter((held) => held.id !== id));
+    publishHandoffs(listHandoffs().filter((held) => held.id !== id));
     throw error;
   }
   // The page of the server hears that the file is there.
@@ -188,7 +155,7 @@ export const handOver = async (
   if (receiver !== 'ready') throw new Error(explainReceiver(receiver));
   const handoff = await library.beginHandoff(nodeId);
   try {
-    publish([...waiting.values(), handoff]);
+    publishHandoffs([...listHandoffs(), handoff]);
     const draft = await readForHandoff(nodeId, options);
     const { blob } = await writeTransfer(draft, {
       ...createExportReader(options.userId, options.accountId),
@@ -205,7 +172,7 @@ export const handOver = async (
     });
   } catch (error) {
     await library.abandonHandoff(handoff.id);
-    publish([...waiting.values()].filter(({ id }) => id !== handoff.id));
+    publishHandoffs(listHandoffs().filter(({ id }) => id !== handoff.id));
     throw error;
   }
   await library.openServerApp(handoff.id);
