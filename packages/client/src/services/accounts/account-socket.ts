@@ -21,6 +21,9 @@ import {
 
 const debug = createDebugger('desktop:service:account-socket');
 
+/** Longer timers run out at once. The try then sees that it is too early. */
+const longestTimer = 60 * 60 * 1000;
+
 /** Why a lost connection should be tried sooner than planned. */
 export type ConnectionWakeReason = 'online' | 'shown' | 'edit';
 
@@ -40,6 +43,9 @@ export class AccountSocket {
   // for the previous one is then dropped.
   private generation = 0;
   private trying = false;
+  // While the account is being removed from this device, and after that.
+  private pauses = 0;
+  private disposed = false;
   private readonly watchedUsers = new Set<string>();
   private negotiatedChatEnabled: boolean | undefined;
 
@@ -52,9 +58,10 @@ export class AccountSocket {
   /** Opens a connection if there is none, and plans the next try if it fails. */
   private async connect(): Promise<void> {
     this.cancelNextTry();
-    if (!this.account.token || this.trying || this.isOpenOrOpening()) return;
-    if (Date.now() < this.notBefore) {
-      this.planTry(this.notBefore);
+    if (this.isPaused || !this.account.token) return;
+    if (this.trying || this.isOpenOrOpening()) return;
+    if (Date.now() < this.waitUntil) {
+      this.planTry(this.waitUntil);
       return;
     }
 
@@ -89,6 +96,8 @@ export class AccountSocket {
         .post('v1/sockets', syncMetrics?.httpOptions('socketSetup'))
         .json<SocketInitOutput>();
     } catch (error) {
+      // Also when this try was given up. The next one has to wait as well.
+      this.noteWait(error);
       const { code } = await parseApiError(error);
       if (this.generation !== generation) return;
       if (
@@ -98,7 +107,7 @@ export class AccountSocket {
         await this.account.requireReauthentication(token);
       } else if (this.account.token === token) {
         debug('Could not open socket connection', error);
-        this.failed(error);
+        this.failed();
       }
       return;
     }
@@ -228,27 +237,51 @@ export class AccountSocket {
     );
   }
 
-  private failed(error?: unknown): void {
+  private get isPaused(): boolean {
+    return this.disposed || this.pauses > 0;
+  }
+
+  /** The server asked for no new try before this time. */
+  public get waitUntil(): number {
+    // What it said about its settings holds until those could be read.
+    const { isAvailable, retryAt } = this.account.server;
+    return Math.max(this.notBefore, isAvailable ? 0 : retryAt);
+  }
+
+  /** Goes on with a wait from before this tab had the connection. */
+  public restoreWait(until: number): void {
+    this.notBefore = Math.max(this.notBefore, until);
+  }
+
+  private noteWait(error: unknown): void {
+    if (!(error instanceof HTTPError)) return;
+    const { status, headers } = error.response;
+    const wait =
+      readRetryAfter(headers) ??
+      (status === 429 ? RECONNECT.refused : undefined);
+    if (wait === undefined) return;
+    // Not exactly then, or the clients that were sent away together would
+    // come back together.
+    const until = Date.now() + wait + reconnectDelay(0);
+    if (until <= this.notBefore) return;
+    this.notBefore = until;
+    void this.account
+      .keepConnectionWait(until)
+      .catch((error) => debug('Could not keep when to try again', error));
+  }
+
+  private failed(): void {
     this.failures += 1;
     // The regular check of the server notices when this address is let in.
     if (this.account.server.isRefused) return;
-    if (error instanceof HTTPError) {
-      const { status, headers } = error.response;
-      const wait =
-        readRetryAfter(headers) ??
-        (status === 429 ? RECONNECT.refused : undefined);
-      // Not exactly then, or the clients that were sent away together would
-      // come back together.
-      if (wait !== undefined)
-        this.notBefore = Date.now() + wait + reconnectDelay(0);
-    }
     this.planTry(
-      Math.max(Date.now() + reconnectDelay(this.failures), this.notBefore)
+      Math.max(Date.now() + reconnectDelay(this.failures), this.waitUntil)
     );
   }
 
   /** Tries at this time, or sooner if that was planned already. */
   private planTry(at: number): void {
+    if (this.isPaused) return;
     if (this.nextTry && this.nextTry.at <= at) return;
     this.cancelNextTry();
     const timer = setTimeout(
@@ -256,7 +289,7 @@ export class AccountSocket {
         this.nextTry = null;
         this.tryNow();
       },
-      Math.max(0, at - Date.now())
+      Math.min(Math.max(0, at - Date.now()), longestTimer)
     );
     this.nextTry = { at, timer };
   }
@@ -274,7 +307,7 @@ export class AccountSocket {
 
   /** Somebody needs the connection, or the network has just come back. */
   public wake(reason: ConnectionWakeReason): void {
-    if (!this.account.token) return;
+    if (this.isPaused || !this.account.token) return;
     const now = Date.now();
     if (reason === 'online') {
       if (this.trying || this.isOpenOrOpening()) {
@@ -290,13 +323,13 @@ export class AccountSocket {
       }
       this.failures = 0;
       this.planTry(
-        Math.max(now, this.notBefore) + Math.random() * RECONNECT.online
+        Math.max(now, this.waitUntil) + Math.random() * RECONNECT.online
       );
       return;
     }
     if (this.trying || this.isOpenOrOpening()) return;
     if (reason === 'edit' && this.account.server.isRefused) return;
-    this.planTry(Math.max(now, this.notBefore, this.lastTryAt + RECONNECT.gap));
+    this.planTry(Math.max(now, this.waitUntil, this.lastTryAt + RECONNECT.gap));
   }
 
   public close(): void {
@@ -310,19 +343,45 @@ export class AccountSocket {
     }
   }
 
+  /**
+   * Opens no new connection until the returned function is called. One that is
+   * open stays, as it asks for nothing.
+   */
+  public pause(): () => void {
+    this.pauses += 1;
+    if (this.isConnected()) this.cancelNextTry();
+    else this.close();
+    let isOver = false;
+    return () => {
+      if (isOver) return;
+      isOver = true;
+      this.pauses -= 1;
+      this.tryNow();
+    };
+  }
+
+  /** Closes the connection for good. */
+  public dispose(): void {
+    this.disposed = true;
+    this.close();
+  }
+
   public reconnect(): void {
     this.close();
     this.failures = 0;
-    this.notBefore = 0;
     this.checkConnection();
   }
 
-  /** Opens a new connection and tells whether that worked. */
+  /**
+   * Opens a new connection and tells whether that worked. It does not when the
+   * server asked to wait for longer than that. The open one then stays.
+   */
   public async testConnection(timeout: number): Promise<boolean> {
     const deadline = Date.now() + timeout;
+    if (this.waitUntil >= deadline) return false;
     this.reconnect();
     while (!this.isConnected()) {
-      if (Date.now() >= deadline) return false;
+      if (Date.now() >= deadline || this.waitUntil >= deadline) return false;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     return true;
@@ -332,6 +391,9 @@ export class AccountSocket {
     try {
       debug(`Checking connection for account ${this.account.id}`);
       if (!this.account.server.isAvailable) {
+        // Nothing else is planned when this tab has just taken over.
+        if (Date.now() < this.waitUntil && !this.isOpenOrOpening())
+          this.planTry(this.waitUntil);
         return;
       }
 

@@ -240,6 +240,11 @@ sequenceDiagram
   lost, the servers give each other `events.missed`, and every open connection
   reads from its own positions again. See
   [`socket-service.ts`](../apps/server/src/services/socket-service.ts).
+- **A lost connection is tried again by its own plan.** A server that answers with
+  `Retry-After` is asked neither for its settings nor for a connection before
+  that time. It is kept in `metadata`, so that another tab or a reload waits as
+  well. Signing out stops all tries as it begins. See
+  [`account-socket.ts`](../packages/client/src/services/accounts/account-socket.ts).
 - **A device compares once what it has with the server.** This brings back what
   it missed before the server did that. See
   [`sync-repair-service.ts`](../packages/client/src/services/workspaces/sync-repair-service.ts).

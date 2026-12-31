@@ -61,12 +61,14 @@ const create = (server: Record<string, unknown> = {}) => {
     server: {
       isAvailable: true,
       isRefused: false,
+      retryAt: 0,
       socketBaseUrl: 'wss://server.example.test',
       sync: vi.fn(async () => true),
       ...server,
     },
     client: { post: () => ({ json: ask }) },
     requireReauthentication: vi.fn(),
+    keepConnectionWait: vi.fn(async () => {}),
   };
   return { ask, account, socket: new AccountSocket(account as never) };
 };

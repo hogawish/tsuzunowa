@@ -6,7 +6,7 @@ import { AccountService } from '@colanode/client/services/accounts/account-servi
 
 vi.mock('@colanode/client/services/accounts/account-socket', () => ({
   AccountSocket: class {
-    close() {}
+    dispose() {}
   },
 }));
 
