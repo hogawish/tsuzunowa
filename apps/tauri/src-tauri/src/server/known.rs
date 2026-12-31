@@ -30,6 +30,8 @@ pub struct Workspace {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Said {
+    #[serde(default)]
+    pub is_signed_in: bool,
     pub workspaces: Vec<Workspace>,
     /// Whether the person may create one there.
     pub can_create: bool,
@@ -75,6 +77,7 @@ pub fn read(message: &Value) -> Said {
         })
     });
     Said {
+        is_signed_in: given.is_some(),
         workspaces: workspaces.collect(),
         can_create: message["canCreate"] == true,
         open: message["open"]
@@ -110,7 +113,11 @@ impl Known {
             said.map(|said| {
                 let names = said.workspaces.iter();
                 let names = names.map(|w| (w.user_id.clone(), w.id.clone(), w.name.clone()));
-                (names.collect::<Vec<_>>(), said.can_create)
+                (
+                    names.collect::<Vec<_>>(),
+                    said.can_create,
+                    said.is_signed_in,
+                )
             })
         };
         let is_same = names(all.get(server)) == names(said.as_ref());
@@ -157,6 +164,8 @@ mod tests {
         assert!(one.name.starts_with("ab<i>ccc"));
         assert!(one.name.len() <= MOST_LETTERS);
         assert_eq!((one.unread, one.has_unread), (5, true));
+        assert_eq!(read(&json!({ "workspaces": null })), Said::default());
+        assert!(read(&json!({ "workspaces": [] })).is_signed_in);
         assert_eq!(read(&json!(null)), Said::default());
     }
 
@@ -170,7 +179,7 @@ mod tests {
         ] }));
         known.set("s", Some(said)).unwrap();
         let found = Known::new(path.clone()).of("s").unwrap();
-        assert!(found.can_create);
+        assert!(found.can_create && found.is_signed_in);
         assert_eq!(
             (found.workspaces[0].unread, found.workspaces[0].has_unread),
             (0, false)

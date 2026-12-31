@@ -116,12 +116,14 @@ const thereSays = (text: string, seconds?: number) =>
       ),
     seconds
   );
+/** What is about a move. The page below may ask for a workspace of its own. */
+const MOVE_THERE = `(document.querySelector('section[aria-label^="Move of "]') ?? document)`;
 const clickThere = (label: string, seconds?: number) =>
   retry(
     async () =>
       assert(
         await there(`(() => {
-          const button = [...document.querySelectorAll('button')].find((item) =>
+          const button = [...${MOVE_THERE}.querySelectorAll('button')].find((item) =>
             item.textContent.trim() === ${JSON.stringify(label)} && !item.disabled);
           button?.click();
           return !!button;
@@ -169,10 +171,13 @@ const startHere = async (library: string) => {
       (await there('document.visibilityState').catch(() => '')) === 'visible';
     if (!(await isCovered())) return;
     await retry(() => there('tsuzunowaShell.openList({ x: 0, y: 0 })'));
-    // It is no longer there once it was moved as a whole.
+    // Once it was moved as a whole, one of that name is on the server instead.
     const isListed = await retry(async () => {
-      const list = await app.inWindow('list.html', 'document.body.innerText');
-      assert(list.includes(library));
+      const names = await app.inWindow(
+        'list.html',
+        `window.__TAURI__.core.invoke('list_state').then(({ libraries }) => libraries.map(({ name }) => name))`
+      );
+      assert(names.includes(library));
       return true;
     }, 5).catch(() => false);
     await app.pickOpen(isListed ? library : 'Manage workspaces…');
@@ -935,9 +940,17 @@ const runWorkspace = async () => {
   const empty = counts();
 
   const ask = async (purpose: string) => {
-    await thereSays('What is it for?', 60);
+    await retry(
+      async () =>
+        assert(
+          await there(
+            `document.querySelector('section[aria-label^="Move of "]')?.innerText.includes('What is it for?')`
+          )
+        ),
+      60
+    );
     await there(`(() => {
-      const label = [...document.querySelectorAll('label')]
+      const label = [...${MOVE_THERE}.querySelectorAll('label')]
         .find((item) => item.textContent === 'What is it for?');
       const input = document.getElementById(label.htmlFor);
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set

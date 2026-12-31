@@ -97,7 +97,15 @@ it('does not offer to create one to those who may not', async () => {
 it('says nothing of a person who is not signed in', () => {
   state.accounts = [];
   show(false);
-  expect(setWorkspaces.mock.calls).toEqual([[[], false, null]]);
+  expect(setWorkspaces.mock.calls).toEqual([[null, false, null]]);
+});
+
+it('tells a person without a workspace from one who is not signed in', async () => {
+  state.workspaces = [];
+  show(false);
+  await waitFor(() =>
+    expect(setWorkspaces).toHaveBeenLastCalledWith([], false, 'u1')
+  );
 });
 
 it('goes where a person chose in the list, until it is gone', () => {

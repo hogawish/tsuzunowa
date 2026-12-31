@@ -15,6 +15,7 @@ const fixtures = vi.hoisted(() => ({
     { userId: string; workspaceId: string; localAvailable: boolean }
   >(),
   metadata: new Map<string, { value: string }>(),
+  accounts: [] as { token?: string; localAvailable?: boolean }[],
   readOnDemand: false,
 }));
 
@@ -27,7 +28,9 @@ vi.mock('@colanode/ui/collections', () => ({
       entries: () => fixtures.workspaces.entries(),
     },
     metadata: fixtures.metadata,
-    accounts: [],
+    get accounts() {
+      return fixtures.accounts;
+    },
   },
 }));
 vi.mock('@colanode/ui/components/workspaces/workspace', () => ({
@@ -74,9 +77,15 @@ const loginRoute = createRoute({
   path: '/auth/login',
   component: () => <p>Sign in</p>,
 });
+const createWorkspaceRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/create',
+  component: () => <p>New workspace</p>,
+});
 const routeTree = rootRoute.addChildren([
   homeRoute,
   loginRoute,
+  createWorkspaceRoute,
   workspaceRoute.addChildren([
     workspaceRedirectRoute,
     workspaceHomeRoute,
@@ -110,6 +119,7 @@ const open = async (path: string) => {
 beforeEach(() => {
   fixtures.workspaces.clear();
   fixtures.metadata.clear();
+  fixtures.accounts = [];
   fixtures.workspaces.set('first', {
     userId: 'first',
     workspaceId: 'workspace-first',
@@ -163,10 +173,18 @@ it('retains the unavailable workspace recovery screen', async () => {
   expect(await screen.findByText('Workspaces unavailable')).toBeVisible();
 });
 
-it('retains sign-in when there are no workspaces', async () => {
+it('retains sign-in when nobody is signed in', async () => {
   fixtures.workspaces.clear();
+  fixtures.accounts = [{}, { token: 't', localAvailable: false }];
   await open('/');
   expect(await screen.findByText('Sign in')).toBeVisible();
+});
+
+it('does not ask a signed-in person without a workspace to sign in', async () => {
+  fixtures.workspaces.clear();
+  fixtures.accounts = [{ token: 't' }];
+  await open('/');
+  expect(await screen.findByText('New workspace')).toBeVisible();
 });
 
 it('still opens an explicit page URL', async () => {

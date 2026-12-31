@@ -24,6 +24,7 @@ type State = {
     origin: string;
     /** What it told when it was open last. A server may never have. */
     said: {
+      isSignedIn: boolean;
       workspaces: ShellWorkspace[];
       canCreate: boolean;
       open: string | null;
@@ -248,7 +249,7 @@ const Server = ({
           <Globe className="mx-2 size-4" />
           <span className="flex-1">
             {/* An older server says nothing, and nor does a new one yet. */}
-            {said ? 'Sign in' : 'Open'}
+            {said && !said.isSignedIn ? 'Sign in' : 'Open'}
           </span>
           {isOpen && <Check className="size-4" />}
         </button>

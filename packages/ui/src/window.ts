@@ -108,7 +108,8 @@ export interface AppShell {
 /** The same for the page of a server. It learns nothing of what else is listed. */
 export interface ServerShell extends AppShell {
   setWorkspaces?: (
-    workspaces: ShellWorkspace[],
+    /** `null` while nobody is signed in. */
+    workspaces: ShellWorkspace[] | null,
     canCreate: boolean,
     /** The person whose workspace is on the screen. */
     open: string | null

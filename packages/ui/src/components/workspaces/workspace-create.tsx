@@ -107,6 +107,23 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
     <DeviceWorkspaceCreate appUrl={appUrl} onCancel={handleCancel} />
   );
 
+  // Without a workspace there is no other place to do it.
+  const signOut = workspaces.length === 0 && (
+    <Button
+      variant="outline"
+      disabled={isPending}
+      onClick={() =>
+        mutate({
+          input: { type: 'account.logout', accountId },
+          onSuccess: () => void router.navigate({ to: '/', replace: true }),
+          onError: (error) => toast.error(error.message),
+        })
+      }
+    >
+      Sign out
+    </Button>
+  );
+
   if (!canCreate) {
     const isJoined = workspaces.length > 0;
     return (
@@ -152,20 +169,7 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
               {canAsk && ' Or ask here for a new workspace.'}
             </p>
             {canAsk && <WorkspaceRequest accountId={accountId} />}
-            <Button
-              variant="outline"
-              disabled={isPending}
-              onClick={() =>
-                mutate({
-                  input: { type: 'account.logout', accountId },
-                  onSuccess: () =>
-                    void router.navigate({ to: '/', replace: true }),
-                  onError: (error) => toast.error(error.message),
-                })
-              }
-            >
-              Sign out
-            </Button>
+            {signOut}
             {offersDevice && (
               <section className="space-y-3 border-t pt-4">
                 <h2 className="font-semibold">{deviceWorkspace.one}</h2>
@@ -256,6 +260,9 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
               onCancel={handleCancel}
               saveText="Create"
             />
+          )}
+          {signOut && (
+            <div className="mx-auto max-w-xl px-6 py-4">{signOut}</div>
           )}
           <WorkspaceCreationManagement
             accountId={accountId}

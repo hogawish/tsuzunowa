@@ -30,7 +30,7 @@ const Workspaces = ({ shell }: { shell: ServerShell }) => {
 
 /** Nobody is signed in, and the list offers that. */
 const NoWorkspaces = ({ shell }: { shell: ServerShell }) => {
-  useEffect(() => shell.setWorkspaces?.([], false, null), [shell]);
+  useEffect(() => shell.setWorkspaces?.(null, false, null), [shell]);
   return null;
 };
 

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { WorkspaceCreate } from '@colanode/ui/components/workspaces/workspace-create';
@@ -106,6 +106,19 @@ it('starts with the device for those who cannot', async () => {
 it('says that a request is approved only where the server takes one', async () => {
   await show(false, { requestWorkspace: true });
   expect(screen.getByText(/has to approve/)).toBeInTheDocument();
+});
+
+it('lets a person sign out only while there is no workspace to do it in', async () => {
+  const signOut = () => screen.queryByRole('button', { name: 'Sign out' });
+  await show(true);
+  expect(signOut()).toBeNull();
+  cleanup();
+  state.workspaces = [];
+  await show(true);
+  expect(signOut()).toBeInTheDocument();
+  cleanup();
+  await show(false);
+  expect(signOut()).toBeInTheDocument();
 });
 
 it('offers no app where nobody hands it out', async () => {

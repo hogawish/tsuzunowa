@@ -33,6 +33,12 @@ export const homeRoute = createRoute({
     )
       return;
 
-    throw redirect({ to: '/auth/login', replace: true });
+    const isSignedIn = collections.accounts
+      .map((account) => account)
+      .some((account) => account.localAvailable !== false && !!account.token);
+    throw redirect({
+      to: isSignedIn ? '/create' : '/auth/login',
+      replace: true,
+    });
   },
 });
