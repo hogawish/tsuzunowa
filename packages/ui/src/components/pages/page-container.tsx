@@ -6,12 +6,15 @@ import { mergeText } from '@colanode/crdt';
 import { Document } from '@colanode/ui/components/documents/document';
 import { LockBadge } from '@colanode/ui/components/nodes/lock-badge';
 import { PageExport } from '@colanode/ui/components/pages/page-export';
+import { KeptValueMark } from '@colanode/ui/components/records/kept-value-mark';
 import { Input } from '@colanode/ui/components/ui/input';
 import { useContainer } from '@colanode/ui/contexts/container';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useDraft } from '@colanode/ui/hooks/use-draft';
 import { useIsMobile } from '@colanode/ui/hooks/use-is-mobile';
+import { useKeptValues } from '@colanode/ui/hooks/use-kept-values';
 import { usePageLock } from '@colanode/ui/hooks/use-page-lock';
+import { findKeptTitle } from '@colanode/ui/lib/kept-values';
 import { isNewOwnPage } from '@colanode/ui/lib/new-page';
 import { isOwnInput } from '@colanode/ui/lib/own-input';
 import { cn } from '@colanode/ui/lib/utils';
@@ -25,10 +28,13 @@ const PageTitle = ({
   page,
   canEdit,
   locked,
+  hugsText,
 }: {
   page: LocalPageNode;
   canEdit: boolean;
   locked: boolean;
+  /** Only as wide as the title, to have what follows right behind it. */
+  hugsText: boolean;
 }) => {
   const { collections } = useWorkspace();
   const [composing, setComposing] = useState(false);
@@ -55,8 +61,8 @@ const PageTitle = ({
       readOnly={readOnly}
       className={cn(
         'page-title h-auto min-w-0 border-none px-1 py-1 font-heading text-2xl leading-normal font-bold shadow-none focus-visible:ring-0 md:text-4xl',
-        // Only as wide as the title, to have what follows right behind it.
-        locked && 'supports-[field-sizing:content]:w-auto field-sizing-content'
+        hugsText &&
+          'supports-[field-sizing:content]:w-auto field-sizing-content'
       )}
       onCompositionStart={() => setComposing(true)}
       onCompositionEnd={() => setComposing(false)}
@@ -84,6 +90,10 @@ export const PageContainer = ({ page, role }: PageContainerProps) => {
   const setLocked = usePageLock(page);
   const isMobile = useIsMobile();
   const { userId } = useWorkspace();
+  const keptTitle = findKeptTitle(
+    useKeptValues(page.id, !page.publicationId),
+    page
+  );
   // Focus brings the first line into view.
   const { returning } = useContainer();
   return (
@@ -94,7 +104,11 @@ export const PageContainer = ({ page, role }: PageContainerProps) => {
           page={page}
           canEdit={canEdit}
           locked={locked}
+          hugsText={locked || !!keptTitle}
         />
+        {keptTitle && (
+          <KeptValueMark choice={keptTitle} canEdit={canEdit && !locked} />
+        )}
         {locked && (
           <LockBadge
             item="page"

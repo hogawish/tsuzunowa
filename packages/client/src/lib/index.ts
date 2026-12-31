@@ -18,4 +18,5 @@ export * from './view-record-order';
 
 export { hasOptionSort, buildRecordComparator } from './record-sorting';
 export * from './retry-after';
+export { readPlace } from './kept-values';
 export { isNodeSynced } from './nodes';

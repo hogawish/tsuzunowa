@@ -11,12 +11,15 @@ import { useApp } from '@colanode/ui/contexts/app';
 import { useServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useIsMobile } from '@colanode/ui/hooks/use-is-mobile';
+import { useSyncBlocked } from '@colanode/ui/hooks/use-not-up-to-date';
 
 export const WorkspaceLayout = () => {
   const isMobile = useIsMobile();
   const { readOnDemand, userId } = useWorkspace();
   const chatPolicy = useServer().attributes?.chatEnabled;
   const isWeb = useApp().type === 'web';
+  // The other apps have no bar until there is something to say.
+  const isBlocked = useSyncBlocked(userId);
 
   if (readOnDemand) {
     return (
@@ -41,7 +44,7 @@ export const WorkspaceLayout = () => {
         <div className="w-full h-full flex">
           {!isMobile && <SidebarDesktop />}
           <div className="flex min-w-0 flex-1 flex-col">
-            {isWeb && (
+            {(isWeb || isBlocked) && (
               <SyncStatusBar>
                 <WorkspaceSyncStatus />
               </SyncStatusBar>

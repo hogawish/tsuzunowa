@@ -40,6 +40,7 @@ import { EmailRegisterMutationHandler } from './auth/email-register';
 import { EmailVerifyMutationHandler } from './auth/email-verify';
 import { GoogleLoginMutationHandler } from './auth/google-login';
 import { AvatarUploadMutationHandler } from './avatars/avatar-upload';
+import { KeptValueForgetMutationHandler } from './changes/kept-value-forget';
 import { UndoneChangesClearMutationHandler } from './changes/undone-changes-clear';
 import { ChatCreateMutationHandler } from './chats/chat-create';
 import { DocumentRestoreMutationHandler } from './documents/document-restore';
@@ -108,6 +109,7 @@ export const buildMutationHandlerMap = (
     'email.verify': new EmailVerifyMutationHandler(app),
     'google.login': new GoogleLoginMutationHandler(app),
     'node.delete': new NodeDeleteMutationHandler(app),
+    'kept.value.forget': new KeptValueForgetMutationHandler(app),
     'undone.changes.clear': new UndoneChangesClearMutationHandler(app),
     'node.create': new NodeCreateMutationHandler(app),
     'node.duplicate': new NodeDuplicateMutationHandler(app),

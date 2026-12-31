@@ -87,6 +87,32 @@ it('counts unsent edits and files, and says when it cannot', async () => {
     )
     .execute();
 
+  // The row of the second is no longer here, so nobody can choose it.
+  await workspace
+    .insertInto('nodes')
+    .values({
+      id: 'row',
+      root_id: 'space',
+      attributes: JSON.stringify({ type: 'record', name: 'Row' }),
+      created_at: new Date().toISOString(),
+      created_by: 'user-1',
+      local_revision: '0',
+      server_revision: '1',
+    })
+    .execute();
+  await workspace
+    .insertInto('kept_values')
+    .values(
+      ['row', 'gone'].map((node_id) => ({
+        node_id,
+        place: 'name',
+        base: null,
+        mine: '"Mine"',
+        created_at: new Date().toISOString(),
+      }))
+    )
+    .execute();
+
   let open = true;
   const handler = new AccountUnsentChangesQueryHandler({
     database: app,
@@ -97,7 +123,11 @@ it('counts unsent edits and files, and says when it cannot', async () => {
     accountId: 'account-1',
   };
 
-  expect(await handler.handleQuery(input)).toEqual({ edits: 2, files: 2 });
+  expect(await handler.handleQuery(input)).toEqual({
+    edits: 2,
+    files: 2,
+    values: 1,
+  });
   open = false;
   expect(await handler.handleQuery(input)).toBeNull();
 });
