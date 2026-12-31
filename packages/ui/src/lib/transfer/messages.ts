@@ -51,6 +51,19 @@ const messages: Record<ImportNoteCode, string> = {
     'View filters lose people, rows or options that are not here, so these views can show more rows.',
 };
 
+/** What differs when the source is a library, whose pages have no address. */
+export const libraryMessages: Partial<Record<ImportNoteCode, string>> = {
+  'link-outside': 'Links to pages that stay in the library become text.',
+  'page-outside':
+    'Pages shown in a body that stay in the library become a line with the name.',
+  'database-outside':
+    'Embedded databases that stay in the library become a line with the name.',
+  'record-not-linked':
+    'Related rows that stay in the library are kept by name in a text column.',
+  'relation-without-database':
+    'Relation columns to a database that stays in the library have no database to choose from.',
+};
+
 export type NoteSummary = {
   code: ImportNoteCode;
   message: string;
@@ -59,12 +72,15 @@ export type NoteSummary = {
   places: string[];
 };
 
-export const summarizeNotes = (notes: readonly ImportNote[]): NoteSummary[] => {
+export const summarizeNotes = (
+  notes: readonly ImportNote[],
+  instead: Partial<Record<ImportNoteCode, string>> = {}
+): NoteSummary[] => {
   const groups = new Map<ImportNoteCode, NoteSummary>();
   for (const note of notes) {
     const group = groups.get(note.code) ?? {
       code: note.code,
-      message: messages[note.code],
+      message: instead[note.code] ?? messages[note.code],
       count: 0,
       places: [],
     };

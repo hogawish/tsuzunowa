@@ -3,6 +3,11 @@ export type FileCreateMutationInput = {
   userId: string;
   parentId: string;
   tempFileId: string;
+  /**
+   * The id the file gets. A file that has it already is not created again; it
+   * only gets its content when that never arrived.
+   */
+  fileId?: string;
 };
 
 export type FileCreateMutationOutput = {

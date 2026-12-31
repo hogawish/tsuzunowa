@@ -148,6 +148,18 @@ export class FileService {
     tempFile: SelectTempFile,
     parentId: string
   ): Promise<void> {
+    // Only an id that was given can be there already, from a try that was cut
+    // off. What is on its way or on the server stays as it is.
+    const existing = await this.workspace.database
+      .selectFrom('nodes')
+      .selectAll()
+      .where('id', '=', fileId)
+      .executeTakeFirst();
+    if (existing && !(await this.lacksContent(existing, parentId))) {
+      await this.dropTempFile(tempFile);
+      return;
+    }
+
     const destinationFilePath = this.buildFilePath(fileId, tempFile.extension);
     await this.app.fs.makeDirectory(this.filesDir);
     await this.app.fs.copy(tempFile.path, destinationFilePath);
@@ -166,16 +178,28 @@ export class FileService {
       version: generateId(IdType.Version),
     };
 
-    const createdNode = await this.workspace.nodes.createNode({
-      id: fileId,
-      attributes: attributes,
-      parentId: parentId,
-    });
+    const createdNode =
+      existing ??
+      (await this.workspace.nodes.createNode({
+        id: fileId,
+        attributes: attributes,
+        parentId: parentId,
+      }));
 
     // Together: without the upload, this is a file that may be removed.
     const { createdLocalFile, createdUpload } = await this.workspace.database
       .transaction()
       .execute(async (trx) => {
+        if (existing) {
+          await trx
+            .deleteFrom('local_files')
+            .where('id', '=', fileId)
+            .execute();
+          await trx
+            .deleteFrom('uploads')
+            .where('file_id', '=', fileId)
+            .execute();
+        }
         const createdLocalFile = await trx
           .insertInto('local_files')
           .returningAll()
@@ -258,6 +282,34 @@ export class FileService {
         delay: ms('2 seconds'),
       }
     );
+  }
+
+  /** Whether a file was created here but its content never got on its way. */
+  private async lacksContent(
+    node: SelectNode,
+    parentId: string
+  ): Promise<boolean> {
+    const file = mapNode(node);
+    if (file.type !== 'file' || file.parentId !== parentId)
+      throw new MutationError(
+        MutationErrorCode.FileCreateFailed,
+        'Something else has the id of this file.'
+      );
+    if (file.status === FileStatus.Ready) return false;
+    const upload = await this.workspace.database
+      .selectFrom('uploads')
+      .select('status')
+      .where('file_id', '=', node.id)
+      .executeTakeFirst();
+    return !upload || upload.status === UploadStatus.Failed;
+  }
+
+  private async dropTempFile(tempFile: SelectTempFile): Promise<void> {
+    await this.app.fs.delete(tempFile.path);
+    await this.app.database
+      .deleteFrom('temp_files')
+      .where('id', '=', tempFile.id)
+      .execute();
   }
 
   /**

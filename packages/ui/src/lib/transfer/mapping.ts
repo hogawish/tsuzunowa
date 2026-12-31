@@ -1,7 +1,6 @@
 import { boardColumnOrderKey } from '@colanode/client/lib';
 import {
   EditorNodeTypes,
-  generateId,
   IdType,
   readContainerImage,
   SpecialId,
@@ -14,6 +13,7 @@ import {
 } from '@colanode/core';
 
 import type { TransferBlock, TransferView } from './format';
+import type { NewId } from './ids';
 
 /** Gives the id something has at the destination, or null when it has none. */
 export type Resolve = (id: string) => string | null;
@@ -126,7 +126,11 @@ export type MappedView = {
 };
 
 /** Rewrites every id a view holds. What points at nothing is left out. */
-export const mapView = (source: TransferView, map: DatabaseMap): MappedView => {
+export const mapView = (
+  source: TransferView,
+  map: DatabaseMap,
+  newId: NewId
+): MappedView => {
   const { id: _id, originId: _originId, ...view } = source;
   let changedFilters = 0;
   const fieldId = (id: string) => (id === SpecialId.Name ? id : map.field(id));
@@ -140,7 +144,7 @@ export const mapView = (source: TransferView, map: DatabaseMap): MappedView => {
     if (!target) return null;
     const mapped = {
       ...filter,
-      id: generateId(IdType.ViewFilter),
+      id: newId(IdType.ViewFilter, `${source.id}:${filter.id}`),
       fieldId: target,
     };
     const field = map.fields.get(filter.fieldId);
@@ -163,7 +167,7 @@ export const mapView = (source: TransferView, map: DatabaseMap): MappedView => {
         (child) => mapFilter(child) ?? []
       );
       if (children.length === 0 && filter.filters.length > 0) continue;
-      const id = generateId(IdType.ViewFilter);
+      const id = newId(IdType.ViewFilter, `${source.id}:${filter.id}`);
       filters[id] = { ...filter, id, filters: children };
       continue;
     }
@@ -222,7 +226,11 @@ export const mapView = (source: TransferView, map: DatabaseMap): MappedView => {
         sorts: entries(view.sorts, (sort) => {
           const target = fieldId(sort.fieldId);
           return target
-            ? { ...sort, id: generateId(IdType.ViewSort), fieldId: target }
+            ? {
+                ...sort,
+                id: newId(IdType.ViewSort, `${source.id}:${sort.id}`),
+                fieldId: target,
+              }
             : null;
         }),
       }),
@@ -253,11 +261,16 @@ export const mapView = (source: TransferView, map: DatabaseMap): MappedView => {
           }),
           ...(view.canvas.connections && {
             connections: Object.fromEntries(
-              Object.values(view.canvas.connections).flatMap((edge) => {
-                const source = map.node(edge.source);
-                const target = map.node(edge.target);
-                return source && target && source !== target
-                  ? [[generateId(IdType.Node), { ...edge, source, target }]]
+              Object.entries(view.canvas.connections).flatMap(([key, edge]) => {
+                const from = map.node(edge.source);
+                const to = map.node(edge.target);
+                return from && to && from !== to
+                  ? [
+                      [
+                        newId(IdType.Node, `${source.id}:${key}`),
+                        { ...edge, source: from, target: to },
+                      ],
+                    ]
                   : [];
               })
             ),
@@ -350,8 +363,10 @@ export const bodyReferences = (
 
 /** Gives every block of a body the id it will have at the destination. */
 export const planBlockIds = (
+  nodeId: string,
   blocks: readonly TransferBlock[],
-  node: Resolve
+  node: Resolve,
+  newId: NewId
 ) => {
   const ids = new Map<string, string>();
   for (const block of blocks) {
@@ -360,7 +375,8 @@ export const planBlockIds = (
       (isDatabase(block) && !linkedDatabaseId(block));
     ids.set(
       block.id,
-      (showsNode && node(block.id)) || generateId(IdType.Block)
+      (showsNode && node(block.id)) ||
+        newId(IdType.Block, `${nodeId}:${block.id}`)
     );
   }
   return ids;
@@ -377,6 +393,8 @@ export type BodyNote =
 
 export type BodyMap = {
   source: SourceAddress;
+  /** Set when nobody can open the address of the source. */
+  sourceHasNoAddress?: boolean;
   workspaceId: string;
   sourceId: string;
   targetId: string;
@@ -406,7 +424,9 @@ export const mapBody = (
   const address = (id: string) =>
     map.existing(id)
       ? `/${map.workspaceId}/${id}`
-      : `${map.source.origin}/${map.source.workspaceId}/${id}`;
+      : map.sourceHasNoAddress
+        ? undefined
+        : `${map.source.origin}/${map.source.workspaceId}/${id}`;
 
   const mapHref = (href: string): string | null => {
     if (!isSafeLink(href)) {
@@ -424,7 +444,7 @@ export const mapBody = (
     }
     if (map.existing(link.id)) return href;
     notes.push({ code: 'link-outside', detail: map.nameOf(link.id) });
-    return link.url.href;
+    return map.sourceHasNoAddress ? null : link.url.href;
   };
 
   const mapLeaf = (leaf: BlockLeaf): BlockLeaf => {

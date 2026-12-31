@@ -2,6 +2,7 @@ import { EventBus } from '@colanode/client/lib';
 import { MutationInput, MutationResult } from '@colanode/client/mutations';
 import { QueryInput, QueryMap } from '@colanode/client/queries';
 import { AppInitOutput, TempFile } from '@colanode/client/types';
+import type { LibraryMoves } from '@colanode/ui/lib/transfer/moves';
 
 interface SaveDialogOptions {
   name: string;
@@ -56,5 +57,7 @@ declare global {
   interface Window {
     colanode: ColanodeWindowApi;
     eventBus: EventBus;
+    /** Only in the app that opens a server, next to a library. */
+    tsuzunowaMoves?: LibraryMoves;
   }
 }

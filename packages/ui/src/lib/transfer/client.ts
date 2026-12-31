@@ -59,7 +59,12 @@ const askFor = async (
   return statuses;
 };
 
-const listNodes = async (userId: string, ids: readonly string[]) => {
+/** The nodes on this device with one of these ids, or in one of them. */
+export const listNodes = async (
+  userId: string,
+  ids: readonly string[],
+  by: 'id' | 'parentId' = 'id'
+) => {
   const found: LocalNode[] = [];
   for (let start = 0; start < ids.length; start += LOOKUP_SIZE)
     found.push(
@@ -68,7 +73,7 @@ const listNodes = async (userId: string, ids: readonly string[]) => {
         userId,
         filters: [
           {
-            field: ['id'],
+            field: [by],
             operator: 'in',
             value: ids.slice(start, start + LOOKUP_SIZE),
           },

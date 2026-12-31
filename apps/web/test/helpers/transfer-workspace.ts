@@ -2,6 +2,8 @@
 import { vi } from 'vitest';
 
 import { addDatabaseOptions } from '@colanode/client/handlers/mutations/nodes/database-options-add';
+import { MutationErrorCode } from '@colanode/client/mutations';
+import { UploadStatus } from '@colanode/client/types';
 import {
   FileStatus,
   generateId,
@@ -42,6 +44,8 @@ export class TransferWorkspace {
   /** Lets a test refuse a call. Returns the reason to fail with. */
   public refuse: (input: Record<string, unknown>) => string | undefined = () =>
     undefined;
+  /** How far each attachment that was added here got on its way. */
+  public readonly uploads = new Map<string, UploadStatus>();
   private readonly temp = new Map<string, File>();
 
   constructor(
@@ -56,9 +60,15 @@ export class TransferWorkspace {
     return id;
   }
 
-  public addFile(parentId: string, name: string, data: string, extra = {}) {
+  public addFile(
+    parentId: string,
+    name: string,
+    data: string,
+    extra = {},
+    id = generateId(IdType.File)
+  ) {
     const bytes = new TextEncoder().encode(data);
-    const id = this.create(IdType.File, {
+    this.nodes.set(id, {
       type: 'file',
       parentId,
       name,
@@ -190,13 +200,29 @@ export class TransferWorkspace {
         return { success: true };
       case 'file.create': {
         const file = this.temp.get(input.tempFileId)!;
-        const id = this.addFile(input.parentId, file.name, '', {
-          mimeType: file.type,
-          size: file.size,
-          subtype: file.type.startsWith('image/') ? 'image' : 'other',
-        });
+        const id = this.addFile(
+          input.parentId,
+          file.name,
+          '',
+          {
+            mimeType: file.type,
+            size: file.size,
+            subtype: file.type.startsWith('image/') ? 'image' : 'other',
+          },
+          input.fileId
+        );
+        this.uploads.set(id, UploadStatus.Completed);
         this.bytes.set(id, this.bytes.get(input.tempFileId)!);
         return { id };
+      }
+      case 'node.delete': {
+        const remove = (id: string) => {
+          for (const child of this.children(id)) remove(child.id);
+          this.nodes.delete(id);
+          this.bodies.delete(id);
+        };
+        remove(input.nodeId);
+        return { success: true };
       }
       case 'document.update':
         this.applyBody(input.documentId, input.update);
@@ -225,7 +251,15 @@ export class TransferWorkspace {
       try {
         return { success: true, output: this.mutate(input) };
       } catch (cause) {
-        return { success: false, error: { message: (cause as Error).message } };
+        return {
+          success: false,
+          error: {
+            message: (cause as Error).message,
+            ...(input.type === 'page.share' && {
+              code: MutationErrorCode.NodeNotFound,
+            }),
+          },
+        };
       }
     });
     Object.assign(window, {
@@ -235,8 +269,27 @@ export class TransferWorkspace {
           if (input.type === 'user.list') return this.people;
           if (input.type === 'node.list')
             return [...this.nodes]
-              .filter(([id]) => input.filters[0].value.includes(id))
-              .map(([id, attributes]) => ({ id, ...attributes }));
+              .map(([id, attributes]) => ({ id, ...attributes }) as any)
+              .filter((node) =>
+                input.filters.every((filter: any) =>
+                  filter.value.includes(node[filter.field[0]])
+                )
+              );
+          if (input.type === 'document.get')
+            return this.bodies.get(input.documentId) ?? null;
+          if (input.type === 'document.presence')
+            return this.nodes.has(input.documentId)
+              ? { revision: this.bodies.has(input.documentId) ? '1' : null }
+              : 'denied';
+          if (input.type === 'upload.list')
+            return [...this.uploads].map(([fileId, status]) => ({
+              fileId,
+              status,
+            }));
+          if (input.type === 'account.unsent.changes')
+            return { edits: 0, files: 0 };
+          if (input.type === 'file.download.request.get')
+            return { url: `https://files.test/${input.id}`, headers: {} };
           throw new Error(`Unexpected query ${input.type}`);
         },
         saveTempFile: async (file: File) => {
@@ -246,6 +299,12 @@ export class TransferWorkspace {
           return { id, name: file.name };
         },
       },
+    });
+    vi.stubGlobal('fetch', async (url: string) => {
+      const bytes = this.bytes.get(url.split('/').at(-1)!);
+      return bytes
+        ? new Response(bytes as Uint8Array<ArrayBuffer>)
+        : new Response(null, { status: 404 });
     });
     return executeMutation;
   }
