@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 
 import {
+  extractNodeRole,
   getIdType,
   getNodeModel,
   getSpaceChildIndex,
@@ -14,6 +15,10 @@ import {
 import { database } from '@colanode/server/data/database';
 import { isArchived } from '@colanode/server/lib/archive-filter';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import {
+  allowsDownload,
+  readSpaceDownloads,
+} from '@colanode/server/lib/file-downloads';
 import { renewHistory } from '@colanode/server/lib/node-history';
 import {
   persistRepairAttributes,
@@ -105,6 +110,18 @@ const planMove = async (ctx: RepairContext, candidate: SpaceMoveInput) => {
   )
     throw repairUnavailable();
   const isSameSpace = fromSpace.id === toSpace.id;
+  // Attachments move along, into a space that may let more people download.
+  // Inside a space its own limit goes on to apply, so nothing is asked there.
+  // Only managers get this far, and they always may. This keeps it true if
+  // others are allowed to move pages one day.
+  if (
+    !isSameSpace &&
+    !allowsDownload(
+      await readSpaceDownloads(fromSpace.id, trx),
+      extractNodeRole(source.nodes, user.id, user.groupRoles)
+    )
+  )
+    throw repairUnavailable();
   if (
     !['space', 'page', 'folder'].includes(target.node.type) &&
     // The body of a row can show an item only from its own Space.

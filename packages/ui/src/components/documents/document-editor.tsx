@@ -27,6 +27,10 @@ import { RichTextContent, richTextContentSchema } from '@colanode/core';
 import { mergeUpdates, YDoc } from '@colanode/crdt';
 import { ContainerIcons } from '@colanode/ui/components/documents/container-icons';
 import { DocumentBlockMenu } from '@colanode/ui/components/documents/document-block-menu';
+import {
+  forgetUnreadableBody,
+  UnreadableBodyNotice,
+} from '@colanode/ui/components/documents/unreadable-body-notice';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { sharedDocumentEditorClass } from '@colanode/ui/editor/classes';
@@ -132,6 +136,7 @@ import {
   reportUnchangedBody,
   saveBody,
 } from '@colanode/ui/lib/body-saves';
+import { blockIds, readBody } from '@colanode/ui/lib/readable-body';
 
 interface DocumentEditorProps {
   node: LocalNode;
@@ -164,11 +169,12 @@ interface UndoRedoParams {
   ydoc: YDoc;
   nodeId: string;
   userId: string;
+  showBody: (editor: Editor, content: JSONContent) => void;
 }
 
 const performUndoRedo = (
   step: 'undo' | 'redo',
-  { editor, ydoc, nodeId, userId }: UndoRedoParams
+  { editor, ydoc, nodeId, userId, showBody }: UndoRedoParams
 ) => {
   const beforeContent = ydoc.getObject<RichTextContent>();
   const update = step === 'undo' ? ydoc.undo() : ydoc.redo();
@@ -188,9 +194,7 @@ const performUndoRedo = (
   const editorContent = buildEditorContent(nodeId, afterContent);
   // Replacing the content would leave the caret somewhere else in the text.
   const selection = getRelativeSelection(editor);
-  // This is what the document has now. Taken for an edit still to be saved, it
-  // would hold back what others write.
-  editor.commands.setContent(editorContent, { emitUpdate: false });
+  showBody(editor, editorContent);
   if (selection) restoreRelativeSelection(editor, selection);
 
   saveBody(userId, nodeId, update);
@@ -216,6 +220,9 @@ export const DocumentEditor = ({
   // them, and what is typed on top of them would be lost with them.
   const undoneUpdates = useRef(new Set<string>());
   const [undoneCount, setUndoneCount] = useState(0);
+  // What others write meanwhile waits until nothing is typed or composed. An
+  // edit that is stored comes back and shows it. This is for when none does.
+  const [settledCount, setSettledCount] = useState(0);
   const editingAllowed = useRef(canEdit);
   editingAllowed.current = canEdit;
   const stored = useRef({ state, updates });
@@ -229,6 +236,27 @@ export const DocumentEditor = ({
   });
   const ydocRef = useRef<YDoc>(initialYDoc);
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
+  // Only a part of the body is on screen. Saved, it would delete the rest.
+  const isUnreadable = useRef(false);
+  const [unreadable, setUnreadable] = useState(false);
+  // Only a block that was on screen can have been deleted there.
+  const shownIds = useRef(new Set<string>());
+
+  const readShown = (editor: Editor, content: JSONContent) => {
+    const { doc, readable } = readBody(editor.schema, content);
+    isUnreadable.current = !readable;
+    if (readable) for (const id of blockIds(doc)) shownIds.current.add(id);
+    return doc;
+  };
+
+  const showBody = (editor: Editor, content: JSONContent) => {
+    const doc = readShown(editor, content);
+    if (isUnreadable.current) editor.setEditable(false, false);
+    // This is what the document has now. Taken for an edit still to be saved, it
+    // would hold back what others write.
+    editor.commands.setContent(doc, { emitUpdate: false });
+    setUnreadable(isUnreadable.current);
+  };
 
   const debouncedSave = useMemo(
     () =>
@@ -236,8 +264,8 @@ export const DocumentEditor = ({
         (content: JSONContent) => {
           if (
             !editingAllowed.current ||
-            undoneUpdates.current.size > 0 ||
-            (isWeb && editorRef.current?.view.composing)
+            isUnreadable.current ||
+            undoneUpdates.current.size > 0
           )
             return;
           try {
@@ -255,6 +283,9 @@ export const DocumentEditor = ({
               content.content ?? [],
               indexMap
             );
+            for (const id of Object.keys(afterBlocks)) shownIds.current.add(id);
+            for (const [id, block] of Object.entries(beforeBlocks ?? {}))
+              if (!shownIds.current.has(id)) afterBlocks[id] = block;
 
             const afterContent: RichTextContent = {
               type: 'rich_text',
@@ -277,25 +308,31 @@ export const DocumentEditor = ({
               ydocRef.current.update(richTextContentSchema, afterContent),
             ].filter((change) => change !== null);
 
-            hasPendingChanges.current = false;
+            // A word that is being composed is saved once it is finished. Waiting
+            // for it with the words before would never end while typing goes on.
+            hasPendingChanges.current = !!editorRef.current?.view.composing;
 
             if (changes.length > 0)
               saveBody(workspace.userId, node.id, mergeUpdates(changes));
-            else reportUnchangedBody(workspace.userId, node.id);
+            else {
+              reportUnchangedBody(workspace.userId, node.id);
+              setSettledCount((count) => count + 1);
+            }
           } catch {
             // The edit stays on screen, and is part of the next one.
             reportInvalidBody(workspace.userId, node.id);
           }
         },
         500,
-        isWeb ? { maxWait: 1200 } : undefined
+        // Someone who types without a pause would lose it all in a crash.
+        { maxWait: 1200 }
       ),
-    [node.id, workspace.userId, isWeb]
+    [node.id, workspace.userId]
   );
 
   const undoRedo = (step: 'undo' | 'redo') => {
     const editor = editorRef.current;
-    if (!editor) return;
+    if (!editor || isUnreadable.current) return;
     if (hasPendingChanges.current) {
       // The document takes edits a moment after they are made. Hand over the
       // last ones now, as a step of their own, to have them undone first.
@@ -310,6 +347,7 @@ export const DocumentEditor = ({
       ydoc: ydocRef.current,
       nodeId: node.id,
       userId: workspace.userId,
+      showBody,
     });
   };
 
@@ -427,8 +465,20 @@ export const DocumentEditor = ({
       ],
       editorProps: {
         handleDOMEvents: {
+          // Chosen in a menu of the browser. Its own undo would put the text
+          // back as it was before, without what others have written since.
+          beforeinput: (view, event) => {
+            const step = {
+              historyUndo: 'undo' as const,
+              historyRedo: 'redo' as const,
+            }[event.inputType];
+            // A cell or a title in the page has an undo of its own.
+            if (!step || event.target !== view.dom) return false;
+            event.preventDefault();
+            if (view.editable) undoRedo(step);
+            return true;
+          },
           compositionend: () => {
-            if (!isWeb) return false;
             const composingEditor = editorRef.current;
             // ProseMirror finishes its DOM reconciliation after the event.
             setTimeout(() => {
@@ -437,11 +487,12 @@ export const DocumentEditor = ({
                 editor === composingEditor &&
                 editor &&
                 !editor.isDestroyed &&
-                !editor.view.composing &&
-                editingAllowed.current &&
-                hasPendingChanges.current
+                !editor.view.composing
               ) {
-                debouncedSave(editor.getJSON());
+                if (!hasPendingChanges.current)
+                  setSettledCount((count) => count + 1);
+                else if (editingAllowed.current)
+                  debouncedSave(editor.getJSON());
               }
             }, 0);
             return false;
@@ -483,10 +534,17 @@ export const DocumentEditor = ({
           }
         },
       },
-      content: buildEditorContent(
-        node.id,
-        ydocRef.current.getObject<RichTextContent>()
-      ),
+      // The body is read once the editor knows which blocks there are.
+      onBeforeCreate: ({ editor }) => {
+        editor.options.content = readShown(
+          editor,
+          buildEditorContent(
+            node.id,
+            ydocRef.current.getObject<RichTextContent>()
+          )
+        ).toJSON();
+        if (isUnreadable.current) editor.options.editable = false;
+      },
       editable: canEdit && !locked,
       shouldRerenderOnTransaction: false,
       // Only an empty body: with the caret in text the reader has not touched,
@@ -496,6 +554,7 @@ export const DocumentEditor = ({
         if (
           transaction.docChanged &&
           editingAllowed.current &&
+          !isUnreadable.current &&
           // In a locked page the editor still adds an empty last line, say.
           (editor.isEditable || transaction.getMeta(BEGUN_EARLIER))
         ) {
@@ -522,7 +581,7 @@ export const DocumentEditor = ({
             ydocRef.current.closeUndoStep();
             return;
           }
-          if (!isWeb || !editor.view.composing) debouncedSave(editor.getJSON());
+          if (!editor.view.composing) debouncedSave(editor.getJSON());
         }
       },
     },
@@ -530,9 +589,16 @@ export const DocumentEditor = ({
   );
 
   useEffect(() => {
+    if (!editor) return;
+    setUnreadable(isUnreadable.current);
+    if (!isUnreadable.current) forgetUnreadableBody(node.id);
+  }, [editor, node.id]);
+
+  useEffect(() => {
     if (canEdit && locked) return;
-    if (editor && editor.isEditable !== canEdit) {
-      editor.setEditable(canEdit, false);
+    const editable = canEdit && !isUnreadable.current;
+    if (editor && editor.isEditable !== editable) {
+      editor.setEditable(editable, false);
       // Has the handles in the text look at it again.
       editor.view.dispatch(editor.state.tr);
     }
@@ -543,7 +609,7 @@ export const DocumentEditor = ({
         hasPendingChanges.current = false;
       }
     }
-  }, [editor, canEdit, locked, debouncedSave]);
+  }, [editor, canEdit, locked, unreadable, debouncedSave]);
 
   useEffect(() => {
     if (!editor?.isEditable || !canEdit || !locked) return;
@@ -578,23 +644,22 @@ export const DocumentEditor = ({
   }, [editor, canEdit, locked, debouncedSave]);
 
   useEffect(() => {
-    const warnIfNotSavedLocally = (event: BeforeUnloadEvent) => {
+    const beforeClosing = (event: BeforeUnloadEvent) => {
+      if (!isWeb) {
+        // An app has no such question. Prevented, its window would not close.
+        debouncedSave.flush();
+        return;
+      }
       // What was handed over to be saved is looked after there.
       if (hasPendingChanges.current) {
         event.preventDefault();
         event.returnValue = true;
       }
     };
-    if (isWeb) window.addEventListener('beforeunload', warnIfNotSavedLocally);
+    window.addEventListener('beforeunload', beforeClosing);
     return () => {
-      if (isWeb)
-        window.removeEventListener('beforeunload', warnIfNotSavedLocally);
-      if (
-        editingAllowed.current &&
-        (!isWeb || !editorRef.current?.view.composing)
-      ) {
-        void debouncedSave.flush();
-      }
+      window.removeEventListener('beforeunload', beforeClosing);
+      if (editingAllowed.current) void debouncedSave.flush();
       debouncedSave.cancel();
     };
   }, [debouncedSave, isWeb]);
@@ -605,6 +670,7 @@ export const DocumentEditor = ({
       isWeb,
       readText: () => editor.getText(),
       saveScreen: () => {
+        if (isUnreadable.current) return;
         dropUnsavedUpdates(workspace.userId, node.id);
         ydocRef.current = buildYDoc(
           stored.current.state,
@@ -648,7 +714,10 @@ export const DocumentEditor = ({
       undoneUpdates.current.clear();
       ydocRef.current = buildYDoc(state, updates);
       // They build on what was taken out, so they cannot be saved as they are.
-      if (dropUnsavedUpdates(workspace.userId, node.id))
+      if (
+        !isUnreadable.current &&
+        dropUnsavedUpdates(workspace.userId, node.id)
+      )
         hasPendingChanges.current = true;
       if (hasPendingChanges.current && editingAllowed.current) {
         // Someone is typing. What is on screen is saved as one new edit.
@@ -656,18 +725,18 @@ export const DocumentEditor = ({
         return;
       }
       const selection = getRelativeSelection(editor);
-      editor.commands.setContent(
+      showBody(
+        editor,
         buildEditorContent(
           node.id,
           ydocRef.current.getObject<RichTextContent>()
-        ),
-        { emitUpdate: false }
+        )
       );
       if (selection != null) restoreRelativeSelection(editor, selection);
       return;
     }
 
-    if (hasPendingChanges.current || (isWeb && editor.view.composing)) {
+    if (hasPendingChanges.current || editor.view.composing) {
       return;
     }
 
@@ -687,7 +756,7 @@ export const DocumentEditor = ({
     const editorContent = buildEditorContent(node.id, afterContent);
 
     const relativeSelection = getRelativeSelection(editor);
-    editor.commands.setContent(editorContent, { emitUpdate: false });
+    showBody(editor, editorContent);
 
     if (relativeSelection != null) {
       restoreRelativeSelection(editor, relativeSelection);
@@ -696,8 +765,8 @@ export const DocumentEditor = ({
     state,
     updates,
     editor,
-    isWeb,
     undoneCount,
+    settledCount,
     debouncedSave,
     node.id,
     workspace.userId,
@@ -708,7 +777,8 @@ export const DocumentEditor = ({
 
   return (
     <>
-      {editor && canEdit && !locked && (
+      {unreadable && <UnreadableBodyNotice documentId={node.id} />}
+      {editor && canEdit && !locked && !unreadable && (
         <Fragment>
           <ToolbarMenu editor={editor} />
           <ActionMenu editor={editor} documentId={node.id} />

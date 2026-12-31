@@ -92,12 +92,13 @@ export class NodeAheadService {
       this.workspace.synchronizer.isReadingFirst(rootId) &&
       !nodes.some((node) => request.deleted.has(node.id));
     if (!current()) throw new Error('The space changed.');
-    await this.workspace.nodes.createNodesAhead(
+    const unsaved = await this.workspace.nodes.createNodesAhead(
       nodes,
       current,
       (id) => authorized() && !request.deleted.has(id)
     );
     if (!current()) throw new Error('The space changed.');
+    if (unsaved.length > 0) throw new Error('Not all of it could be stored.');
     return { status: 'ready' };
   }
 }

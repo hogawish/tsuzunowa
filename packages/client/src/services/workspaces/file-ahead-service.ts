@@ -1,16 +1,19 @@
 import type { FileAheadFetchMutationOutput } from '@colanode/client/mutations/nodes/file-ahead-fetch';
 import type { NodeListQueryInput } from '@colanode/client/queries/nodes/node-list';
+import { UnsavedNodesError } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   createDebugger,
   fileAheadInputLimit,
   getIdType,
   IdType,
+  nodeCatchUpPageSize,
   type DatabaseAheadNode,
   type FileAheadInput,
   type FileAheadOutput,
   type FilePositionOutput,
 } from '@colanode/core';
+import { YDoc } from '@colanode/crdt';
 
 type By = Exclude<FileAheadInput['by'], 'children'>;
 type Status = FileAheadFetchMutationOutput['status'];
@@ -27,6 +30,12 @@ type Request = {
   active: boolean;
   /** Deleted while this was on its way. The answer may still have them. */
   deleted: Set<string>;
+  /**
+   * What the server handed over and could not be stored, with what holds it
+   * where that is known. No stream brings these files, so nobody may be told
+   * that they are here.
+   */
+  unsaved: Map<string, string | undefined>;
 };
 
 const debug = createDebugger('desktop:service:file-ahead');
@@ -147,11 +156,12 @@ export class FileAheadService {
       lost: new Set(),
       active: true,
       deleted: new Set(),
+      unsaved: new Map(),
     };
     this.requests.add(request);
     try {
       await this.read('children', [nodeId], request);
-      return 'ready';
+      return request.unsaved.size === 0 ? 'ready' : 'failed';
     } catch (error) {
       debug(`Could not read what ${nodeId} holds: ${error}`);
       return 'failed';
@@ -253,6 +263,7 @@ export class FileAheadService {
         lost: new Set(),
         active: !this.closed,
         deleted: new Set(),
+        unsaved: new Map(),
       };
       this.requests.add(request);
       let statuses = new Map<string, Status>();
@@ -306,7 +317,9 @@ export class FileAheadService {
     if (open.size === 0) return statuses;
 
     await this.read('parent', [...open.keys()], request);
+    const incomplete = new Set(request.unsaved.values());
     for (const [id, rootId] of open) {
+      if (incomplete.has(id) || incomplete.has(undefined)) continue;
       // From here on the sync alone keeps these files up to date.
       if (!this.canRead(rootId, request)) continue;
       await this.save(heldKey(rootId, id), '1');
@@ -330,7 +343,10 @@ export class FileAheadService {
       for (const id of await this.readHeld(wanted)) held.add(id);
     }
     return new Map<string, Status>(
-      ids.map((id) => [id, held.has(id) ? 'ready' : 'missing'])
+      ids.map((id) => [
+        id,
+        held.has(id) ? 'ready' : request.unsaved.has(id) ? 'failed' : 'missing',
+      ])
     );
   }
 
@@ -357,10 +373,26 @@ export class FileAheadService {
         })
         .json<FileAheadOutput>();
       await this.write(answer.nodes, request);
-      if (answer.left.length > 0)
-        await this.workspace.nodes.catchUpNodes(answer.left);
+      await this.readLeft(answer.left, request);
       after = answer.after;
     } while (after !== null);
+  }
+
+  private async readLeft(ids: string[], request: Request) {
+    for (let index = 0; index < ids.length; index += nodeCatchUpPageSize)
+      try {
+        await this.workspace.nodes.readNodesNow(
+          ids.slice(index, index + nodeCatchUpPageSize),
+          (id) =>
+            request.active &&
+            request.lost.size === 0 &&
+            !request.deleted.has(id),
+          () => {}
+        );
+      } catch (error) {
+        if (!(error instanceof UnsavedNodesError)) throw error;
+        for (const id of error.nodeIds) request.unsaved.set(id, undefined);
+      }
   }
 
   private async write(nodes: DatabaseAheadNode[], request: Request) {
@@ -375,11 +407,13 @@ export class FileAheadService {
         this.canRead(rootId, request) &&
         !group.some((node) => request.deleted.has(node.id));
       if (!current()) throw new Error('The space changed.');
-      await this.workspace.nodes.createNodesAhead(
+      const unsaved = await this.workspace.nodes.createNodesAhead(
         group,
         current,
         (id) => this.canRead(rootId, request) && !request.deleted.has(id)
       );
+      for (const { id, state } of unsaved)
+        request.unsaved.set(id, readParentId(state));
       if (!current()) throw new Error('The space changed.');
     }
   }
@@ -394,3 +428,11 @@ export class FileAheadService {
     );
   }
 }
+
+const readParentId = (state: string): string | undefined => {
+  try {
+    return new YDoc(state).getObject<{ parentId?: string }>().parentId;
+  } catch {
+    return undefined;
+  }
+};

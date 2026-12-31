@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { SQLInputValue } from 'node:sqlite';
 
-import { Kysely, Migrator, SqliteDialect } from 'kysely';
+import { Kysely, Migrator, sql, SqliteDialect } from 'kysely';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspace/migrations';
@@ -10,9 +10,14 @@ import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspa
 import { NodeInteractionOpenedMutationHandler } from '@colanode/client/handlers/mutations/nodes/node-interaction-opened';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import type { AppService } from '@colanode/client/services/app-service';
+import { CollaborationService } from '@colanode/client/services/workspaces/collaboration-service';
+import { NodeInteractionService } from '@colanode/client/services/workspaces/node-interaction-service';
+import { NodeReactionService } from '@colanode/client/services/workspaces/node-reaction-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import { SyncRepairService } from '@colanode/client/services/workspaces/sync-repair-service';
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
+import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer';
+import { UserService } from '@colanode/client/services/workspaces/user-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   formatNodeCheck,
@@ -24,6 +29,7 @@ import {
   type NodeCheckOutput,
   type NodeStatesInput,
   type SyncNodeUpdateData,
+  type SynchronizerInput,
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 
@@ -86,12 +92,12 @@ const build = async () => {
   expect(migration.error).toBeUndefined();
 
   const pages: Page[] = [];
-  const server = { failure: undefined as unknown };
+  const server = { failure: undefined as unknown, answerSize: 200 };
   const asked: { path: string; json: unknown }[] = [];
   const answer = (path: string, json: unknown) => {
     if (path === 'node-check') {
-      const { ranges, until } = json as NodeCheckInput;
-      const listed = pages
+      const { ranges, until, rootId: asked } = json as NodeCheckInput;
+      const listed = (asked === rootId ? pages : [])
         .map(({ id, updates }) => ({
           id,
           revision: updates.at(-1)!.revision,
@@ -126,12 +132,15 @@ const build = async () => {
     }
     const { nodes } = json as NodeCatchUpInput;
     return {
-      updates: nodes.flatMap(({ id, after }) =>
-        pages
-          .filter((page) => page.id === id)
-          .flatMap((page) => page.updates)
-          .filter(({ revision }) => BigInt(revision) > BigInt(after))
-      ),
+      updates: nodes
+        .flatMap(({ id, after }) =>
+          pages
+            .filter((page) => page.id === id)
+            .flatMap((page) => page.updates)
+            .filter(({ revision }) => BigInt(revision) > BigInt(after))
+        )
+        .sort((a, b) => Number(a.revision) - Number(b.revision))
+        .slice(0, server.answerSize),
     };
   };
   const post = (url: string, { json }: { json: unknown }) => ({
@@ -150,7 +159,7 @@ const build = async () => {
     userId: 'member',
     accountId: 'account',
     account: { client: { post }, app: {}, server: { server: { attributes } } },
-    archives: { leavesOutContents: false },
+    archives: { leavesOutContents: false, noteDeleted: () => {} },
     fetchesNodeStates: true,
     collaborations: {
       getCollaboration: (id: string) => (access.has(id) ? {} : undefined),
@@ -233,7 +242,9 @@ it('brings what was passed over, and asks for nothing else', async () => {
   });
   const named = f.asked
     .filter(({ path }) => path === 'node-catch-up')
-    .flatMap(({ json }) => (json as NodeCatchUpInput).nodes.map(({ id }) => id));
+    .flatMap(({ json }) =>
+      (json as NodeCatchUpInput).nodes.map(({ id }) => id)
+    );
   expect(new Set(named)).toEqual(new Set([missing.id, behind.id]));
   // The stream goes on from where it was.
   expect((await f.readCursors())['node.updates']).toBe('9');
@@ -439,9 +450,377 @@ it('tries again when the server could not be asked', async () => {
   expect((await f.readCursors()).repair).toBe('1');
 
   f.server.failure = undefined;
+  // Every change in the space brings the stream to its end again.
+  f.service.checkLater(rootId, undefined);
+  await settled();
+  expect(f.asked).toHaveLength(1);
+
+  f.service.retry();
   f.service.checkLater(rootId, undefined);
   await isChecked();
   expect(await f.readNames()).toEqual({ [missing.id]: 'First' });
+});
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 60));
+/** Refuses to store one node, until it is told to stop. */
+const refuse = async (
+  id: string,
+  what: 'INSERT ON nodes' | 'UPDATE ON nodes' | 'INSERT ON node_states'
+) => {
+  await sql
+    .raw(
+      `CREATE TEMP TRIGGER refuse_${id} BEFORE ${what} WHEN NEW.id = '${id}'
+       BEGIN SELECT RAISE(ABORT, 'refused'); END`
+    )
+    .execute(f.database);
+  return () => sql.raw(`DROP TRIGGER refuse_${id}`).execute(f.database);
+};
+const startAgain = async () => {
+  await f.service.invalidate();
+  f.service = new SyncRepairService(f.workspace);
+  await f.service.prepareRoot(rootId);
+  f.service.checkLater(rootId, undefined);
+};
+const askedFor = (path: string) =>
+  f.asked
+    .filter((request) => request.path === path)
+    .flatMap(({ json }) =>
+      path === 'node-catch-up'
+        ? (json as NodeCatchUpInput).nodes.map(({ id }) => id)
+        : [path]
+    );
+const begin = async () => {
+  await f.setCursor(`${rootId}.node.updates`, '9');
+  await f.service.prepareRoot(rootId);
+  f.service.checkLater(rootId, undefined);
+};
+
+it.each([
+  ['the next start', startAgain],
+  [
+    'the next connection',
+    async () => {
+      f.service.retry();
+      f.service.checkLater(rootId, undefined);
+    },
+  ],
+])('brings a page that could not be stored at %s', async (_, again) => {
+  const [refused, other] = [buildPage(2), buildPage(3)];
+  f.pages.push(refused, other);
+  const allow = await refuse(refused.id, 'INSERT ON nodes');
+  await begin();
+  await vi.waitFor(async () =>
+    expect(await f.readNames()).toEqual({ [other.id]: 'First' })
+  );
+  await settled();
+  expect((await f.readCursors()).repair).toBe('1');
+
+  // It fails again, and only this page is asked for.
+  f.asked.length = 0;
+  await again();
+  await settled();
+  expect((await f.readCursors()).repair).toBe('1');
+  expect(askedFor('node-check')).toEqual([]);
+  expect(new Set(askedFor('node-catch-up'))).toEqual(new Set([refused.id]));
+
+  // Changes in the space alone do not have it asked for once more.
+  f.asked.length = 0;
+  f.service.checkLater(rootId, undefined);
+  await settled();
+  expect(f.asked).toEqual([]);
+
+  await allow();
+  await again();
+  await isChecked();
+  expect(await f.readNames()).toEqual({
+    [refused.id]: 'First',
+    [other.id]: 'First',
+  });
+  expect(askedFor('node-check')).toEqual([]);
+  // Nothing is left behind.
+  expect(Object.keys(await f.readCursors()).sort()).toEqual([
+    'node.updates',
+    'repair',
+  ]);
+});
+
+it.each(['UPDATE ON nodes', 'INSERT ON node_states'] as const)(
+  'goes on past a page that refuses %s, and comes back to it',
+  async (what) => {
+    const [refused, other] = [buildPage(1), buildPage(2)];
+    f.pages.push(refused, other);
+    for (const page of f.pages)
+      await f.nodes.syncServerNodeUpdate(page.updates[0]!);
+    refused.change(3, 'Second');
+    other.change(4, 'Second');
+    const allow = await refuse(refused.id, what);
+    await begin();
+    await vi.waitFor(async () =>
+      expect(await f.readNames()).toEqual({
+        [refused.id]: 'First',
+        [other.id]: 'Second',
+      })
+    );
+    await settled();
+    expect((await f.readCursors()).repair).toBe('1');
+
+    await allow();
+    await startAgain();
+    await isChecked();
+    expect((await f.readNames())[refused.id]).toBe('Second');
+  }
+);
+
+it('brings every page once the device can store again, without a new connection', async () => {
+  const pages = [1, 2, 3].map(buildPage);
+  f.pages.push(...pages);
+  const allow = [];
+  for (const { id } of pages) allow.push(await refuse(id, 'INSERT ON nodes'));
+  await begin();
+  await settled();
+  expect(await f.readNames()).toEqual({});
+  expect((await f.readCursors()).repair).toBe('1');
+
+  for (const each of allow) await each();
+  const now = Date.now();
+  vi.spyOn(Date, 'now').mockReturnValue(now + 11 * 60_000);
+  f.service.checkLater(rootId, undefined);
+  await isChecked();
+  expect(Object.keys(await f.readNames()).sort()).toEqual(
+    pages.map(({ id }) => id).sort()
+  );
+});
+
+it.each(['before', 'during'])(
+  'holds a page once that the stream brings %s the next try',
+  async (when) => {
+    const page = buildPage(2);
+    f.pages.push(page);
+    const allow = await refuse(page.id, 'INSERT ON nodes');
+    await begin();
+    await settled();
+    expect((await f.readCursors()).repair).toBe('1');
+    await allow();
+
+    const created = vi.fn();
+    const subscription = eventBus.subscribe((event) => {
+      if (event.type === 'node.created') created(event.node.id);
+    });
+    const bring = () => f.nodes.syncServerNodeUpdate(page.updates[0]!);
+    try {
+      if (when === 'before') await bring();
+      else {
+        const { client } = f.workspace.account;
+        const post = client.post.bind(client);
+        let isFirst = true;
+        vi.spyOn(client, 'post').mockImplementation(((
+          ...args: Parameters<typeof post>
+        ) => ({
+          json: async () => {
+            const answer = await post(...args).json();
+            if (isFirst) await bring();
+            isFirst = false;
+            return answer;
+          },
+        })) as never);
+      }
+      await startAgain();
+      await isChecked();
+    } finally {
+      eventBus.unsubscribe(subscription);
+    }
+    expect(await f.readNames()).toEqual({ [page.id]: 'First' });
+    expect(created.mock.calls).toEqual([[page.id]]);
+  }
+);
+
+it('does not hold up another space for a page that is never stored', async () => {
+  const refused = buildPage(2);
+  f.pages.push(refused);
+  await refuse(refused.id, 'INSERT ON nodes');
+  const otherRoot = generateId(IdType.Space);
+  f.access.add(otherRoot);
+  await f.setCursor(`${otherRoot}.node.updates`, '9');
+  await f.service.prepareRoot(otherRoot);
+  await begin();
+  f.service.checkLater(otherRoot, undefined);
+  await vi.waitFor(async () =>
+    expect((await f.readCursors())[`${otherRoot}.repair`]).toBe('2')
+  );
+  expect((await f.readCursors()).repair).toBe('1');
+});
+
+it.each(['deleted on the server', 'deleted here', 'out of reach by now'])(
+  'does not bring back a page that is %s',
+  async (how) => {
+    const refused = buildPage(2);
+    f.pages.push(refused);
+    const allow = await refuse(refused.id, 'INSERT ON nodes');
+    await begin();
+    await settled();
+    expect((await f.readCursors()).repair).toBe('1');
+    await allow();
+
+    if (how === 'deleted on the server') f.pages.length = 0;
+    else if (how === 'deleted here')
+      await f.database
+        .insertInto('tombstones')
+        .values({ id: refused.id, data: '{}', deleted_at: createdAt })
+        .execute();
+    else f.access.clear();
+    await startAgain();
+    if (how === 'out of reach by now') await settled();
+    else await isChecked();
+    expect(await f.readNames()).toEqual({});
+  }
+);
+
+it('keeps an unsent change to a page that could not be stored', async () => {
+  const page = buildPage(1);
+  f.pages.push(page);
+  await f.nodes.syncServerNodeUpdate(page.updates[0]!);
+  const data = new YDoc(page.doc.getState()).update(pageAttributesSchema, {
+    type: 'page',
+    name: 'First',
+    avatar: 'mine',
+    parentId: rootId,
+  })!;
+  await f.database
+    .insertInto('node_updates')
+    .values({
+      id: generateId(IdType.Update),
+      node_id: page.id,
+      data,
+      created_at: createdAt,
+    })
+    .execute();
+  page.change(6, 'Theirs');
+  const allow = await refuse(page.id, 'UPDATE ON nodes');
+  await begin();
+  await settled();
+  expect((await f.readCursors()).repair).toBe('1');
+  await allow();
+  await startAgain();
+  await isChecked();
+  const { attributes } = await f.database
+    .selectFrom('nodes')
+    .select('attributes')
+    .where('id', '=', page.id)
+    .executeTakeFirstOrThrow();
+  expect(JSON.parse(attributes)).toMatchObject({
+    name: 'Theirs',
+    avatar: 'mine',
+  });
+  expect(
+    await f.database.selectFrom('node_updates').select('node_id').execute()
+  ).toEqual([{ node_id: page.id }]);
+});
+
+it('goes on asking when an answer has no room for every page', async () => {
+  const pages = [1, 2, 3].map(buildPage);
+  f.pages.push(...pages);
+  for (const page of pages)
+    await f.nodes.syncServerNodeUpdate(page.updates[0]!);
+  let revision = 10;
+  for (const page of pages)
+    for (const name of ['Second', 'Third']) page.change(revision++, name);
+  f.server.answerSize = 2;
+  await begin();
+  await isChecked();
+  expect(Object.values(await f.readNames())).toEqual([
+    'Third',
+    'Third',
+    'Third',
+  ]);
+});
+
+it('leaves each small stream before what could not be stored', async () => {
+  Object.assign(f.workspace, {
+    role: 'owner',
+    account: {
+      ...f.workspace.account,
+      socket: { isConnected: () => false, send: () => false },
+    },
+    workspace: { name: 'Synthetic' },
+  });
+  const page = buildPage(1);
+  await f.nodes.syncServerNodeUpdate(page.updates[0]!);
+  const place = { workspaceId: 'workspace', rootId, revision: '7' };
+  const seen = { collaboratorId: 'member', nodeId: page.id };
+  const interactions = new NodeInteractionService(f.workspace);
+  const reactions = new NodeReactionService(f.workspace);
+  Object.assign(f.workspace.nodeCounters, {
+    checkCountersForUpdatedNodeInteraction: async () => {},
+  });
+  const collaborations = new CollaborationService(f.workspace);
+  const users = new UserService(f.workspace);
+  const streams = {
+    'INSERT ON node_interactions': [
+      { type: 'node.interactions', rootId },
+      interactions.syncServerNodeInteraction.bind(interactions),
+      { ...place, ...seen, firstSeenAt: createdAt },
+    ],
+    'INSERT ON node_reactions': [
+      { type: 'node.reactions', rootId },
+      reactions.syncServerNodeReaction.bind(reactions),
+      { ...place, ...seen, reaction: 'like', createdAt },
+    ],
+    'INSERT ON collaborations': [
+      { type: 'collaborations' },
+      collaborations.syncServerCollaboration.bind(collaborations),
+      { ...place, nodeId: rootId, role: 'viewer', createdAt },
+    ],
+    'INSERT ON users': [
+      { type: 'users' },
+      users.syncServerUser.bind(users),
+      {
+        ...place,
+        id: 'other',
+        name: 'Other',
+        email: '',
+        role: 'owner',
+        status: 1,
+        createdAt,
+      },
+    ],
+    'DELETE ON nodes': [
+      { type: 'node.tombstones', rootId },
+      f.nodes.syncServerNodeDelete.bind(f.nodes),
+      { ...place, id: page.id, deletedBy: 'owner', deletedAt: createdAt },
+    ],
+  } as unknown as Record<
+    string,
+    [SynchronizerInput, (data: never) => Promise<void>, object]
+  >;
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  for (const [what, [input, process, data]] of Object.entries(streams)) {
+    const stream = new Synchronizer(
+      f.workspace,
+      input,
+      `small.${what}`,
+      process
+    );
+    const receive = () =>
+      (stream as unknown as { sync: (message: object) => Promise<void> }).sync({
+        items: [{ cursor: '7', data }],
+      });
+    const position = async () => (await f.readCursors())[`small.${what}`];
+    try {
+      await sql
+        .raw(
+          `CREATE TEMP TRIGGER refuse_row BEFORE ${what}
+           BEGIN SELECT RAISE(ABORT, 'refused'); END`
+        )
+        .execute(f.database);
+      await receive();
+      expect(await position(), what).toBeUndefined();
+      await sql`DROP TRIGGER refuse_row`.execute(f.database);
+      await receive();
+      expect(await position(), what).toBe('7');
+    } finally {
+      stream.destroy();
+    }
+  }
 });
 
 it('writes nothing of a space that was taken away', async () => {

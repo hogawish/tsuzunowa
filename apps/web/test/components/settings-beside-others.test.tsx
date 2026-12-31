@@ -36,6 +36,9 @@ vi.mock('@colanode/ui/components/spaces/space-admin-records', () => ({
 vi.mock('@colanode/ui/components/spaces/space-delete', () => ({
   SpaceDelete: () => null,
 }));
+vi.mock('@colanode/ui/components/spaces/space-downloads', () => ({
+  SpaceDownloads: () => null,
+}));
 
 afterEach(cleanup);
 
