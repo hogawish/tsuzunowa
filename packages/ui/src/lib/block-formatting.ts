@@ -2,8 +2,10 @@ import { Editor } from '@tiptap/core';
 import { Fragment, Node as PMNode } from '@tiptap/pm/model';
 import { NodeSelection } from '@tiptap/pm/state';
 
+import { KEPT_ATTRS } from '@colanode/client/lib';
 import { getToggleHeadingLevel } from '@colanode/core';
 import { editorColors } from '@colanode/ui/lib/editor';
+import { joinKeptAttrs } from '@colanode/ui/lib/kept-attrs';
 import { markToggleCreated } from '@colanode/ui/lib/toggle-state';
 
 export const blockTypes = [
@@ -106,10 +108,15 @@ export const formatBlockText = (
     color === 'default' ||
     (!color && runs.every(({ node }) => markType.isInSet(node.marks)));
   const tr = editor.state.tr;
-  const mark = markType.create(color ? { [name]: color } : undefined);
-  runs.forEach(({ from, to }) => {
+  runs.forEach(({ node, from, to }) => {
+    const before = markType.isInSet(node.marks);
     tr.removeMark(from, to, markType);
-    if (!remove) tr.addMark(from, to, mark);
+    if (!remove)
+      tr.addMark(
+        from,
+        to,
+        markType.create({ ...before?.attrs, ...(color && { [name]: color }) })
+      );
   });
   editor.view.dispatch(tr);
   return true;
@@ -159,6 +166,8 @@ export const convertBlock = (
             id: null,
             blockBackground: null,
             textAlign: null,
+            // They are on the block around it, as the background is.
+            [KEPT_ATTRS]: null,
           },
       first.content
     );
@@ -175,6 +184,10 @@ export const convertBlock = (
         ...node.attrs,
         blockBackground:
           node.attrs.blockBackground ?? first.attrs.blockBackground,
+        [KEPT_ATTRS]: joinKeptAttrs(
+          first.attrs[KEPT_ATTRS],
+          node.attrs[KEPT_ATTRS]
+        ),
         id,
       },
       first.content
@@ -190,6 +203,8 @@ export const convertBlock = (
             id: null,
             blockBackground: null,
             textAlign: null,
+            // They are on the block around it, as the background is.
+            [KEPT_ATTRS]: null,
           },
       first.content
     );

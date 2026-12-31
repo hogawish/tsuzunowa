@@ -89,6 +89,7 @@ import {
   Heading3Node,
   HighlightMark,
   IdExtension,
+  KeptAttrsExtension,
   ItalicMark,
   LinkMark,
   ListItemNode,
@@ -357,6 +358,7 @@ export const DocumentEditor = ({
         IdExtension,
         BlockIndentExtension,
         TextAlignExtension,
+        KeptAttrsExtension,
         PageClipboardExtension.configure({
           userId: workspace.userId,
           workspaceId: workspace.workspaceId,
