@@ -17,6 +17,7 @@ import { eventBus } from '@colanode/server/lib/event-bus';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
 import { socketService } from '@colanode/server/services/socket-service';
 import { DocumentUpdateSynchronizer } from '@colanode/server/synchronizers/document-updates';
+import { NodeInteractionSynchronizer } from '@colanode/server/synchronizers/node-interactions';
 import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
 
 import {
@@ -46,6 +47,93 @@ class TestSocket extends EventEmitter {
     this.messages.push(JSON.parse(data));
   }
 }
+
+it('discards a personal interaction result after access is revoked before send', async () => {
+  const account = await createAccount();
+  const { device } = await createDevice({ accountId: account.id });
+  const workspace = await createWorkspace({ createdBy: account.id });
+  const user = await createUser({
+    workspaceId: workspace.id,
+    account,
+    role: 'owner',
+  });
+  const rootId = await createSpaceNode({
+    workspaceId: workspace.id,
+    userId: user.id,
+  });
+  await database
+    .insertInto('node_interactions')
+    .values({
+      node_id: rootId,
+      collaborator_id: user.id,
+      root_id: rootId,
+      workspace_id: workspace.id,
+      last_opened_at: new Date(),
+    })
+    .execute();
+  const emitter = new TestSocket();
+  const socket = new SocketConnection(
+    {
+      id: 'revoke-interaction',
+      accountId: account.id,
+      deviceId: device.id,
+      client,
+    },
+    emitter as unknown as WebSocket,
+    () => {}
+  );
+  const input = {
+    type: 'synchronizer.input',
+    id: 'interaction',
+    userId: user.id,
+    cursor: '0',
+    input: { type: 'node.interactions', rootId },
+  } satisfies SynchronizerInputMessage;
+  const queried = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const fetch = NodeInteractionSynchronizer.prototype.fetchData;
+  const pause = vi
+    .spyOn(NodeInteractionSynchronizer.prototype, 'fetchData')
+    .mockImplementationOnce(async function (this: NodeInteractionSynchronizer) {
+      const output = await fetch.call(this);
+      queried.resolve();
+      await resume.promise;
+      return output;
+    });
+  const serving = (
+    socket as unknown as {
+      handleSynchronizerInput(input: SynchronizerInputMessage): Promise<void>;
+    }
+  ).handleSynchronizerInput(input);
+  try {
+    await Promise.race([
+      queried.promise,
+      serving.then(() => {
+        throw new Error('The interaction read was not reached');
+      }),
+    ]);
+    const { attributes } = await database
+      .selectFrom('nodes')
+      .select('attributes')
+      .where('id', '=', rootId)
+      .executeTakeFirstOrThrow();
+    await database
+      .updateTable('nodes')
+      .set({ attributes: JSON.stringify({ ...attributes, collaborators: {} }) })
+      .where('id', '=', rootId)
+      .execute();
+    resume.resolve();
+    await serving;
+    expect(
+      emitter.messages.filter(({ type }) => type === 'synchronizer.output')
+    ).toEqual([]);
+  } finally {
+    resume.resolve();
+    await serving.catch(() => {});
+    pause.mockRestore();
+    socket.close();
+  }
+});
 
 it('sends an empty node completion only to a client that requested it', async () => {
   const account = await createAccount();
