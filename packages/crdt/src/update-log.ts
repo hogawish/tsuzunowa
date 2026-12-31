@@ -45,6 +45,9 @@ export type LostView<T> = {
 /** The block or the field among the names something is under. */
 const keyOf = (names: string[]) => names[1] ?? names[0] ?? null;
 
+/** What several devices make in the same way has an id above theirs. */
+const isSharedId = (client: number) => client >= 2 ** 32;
+
 const overlapping = (ranges: Owned[], clock: number, end: number) =>
   ranges.filter((range) => range.clock < end && range.end > clock);
 
@@ -298,11 +301,17 @@ export class UpdateLog {
     const kept = this.bases.get(index);
     if (kept) return kept;
     const bases = new Set<number>();
+    const { structs, ds } = this.decoded[index]!;
+    // Several devices can each have made the same thing. One that brings it
+    // along did not get it from the update that was first.
+    const madeAlike = new Set(
+      structs.map(({ id }) => id.client).filter(isSharedId)
+    );
     const add = (client: number, clock: number, end?: number) => {
+      if (madeAlike.has(client)) return;
       for (const { update } of this.owners.find(client, clock, end))
         bases.add(update);
     };
-    const { structs, ds } = this.decoded[index]!;
     for (const struct of structs) {
       if (struct.id.clock > 0) add(struct.id.client, struct.id.clock - 1);
       if (!(struct instanceof Y.Item)) continue;

@@ -28,7 +28,6 @@ import { nodeUpdatesMergeHandler } from '@colanode/server/jobs/node-updates-merg
 import { config } from '@colanode/server/lib/config';
 import { setCounter } from '@colanode/server/lib/counters';
 import { expireDocumentHistory } from '@colanode/server/lib/document-history-retention';
-import { createDocument } from '@colanode/server/lib/documents';
 import {
   runFieldChange,
   type FieldChangeJob,
@@ -38,6 +37,7 @@ import { createNode } from '@colanode/server/lib/nodes';
 import { jobService } from '@colanode/server/services/job-service';
 
 import { buildTestApp } from '../helpers/app';
+import { OlderBody } from '../helpers/older-body';
 import {
   buildAuthHeader,
   createAccount,
@@ -146,7 +146,7 @@ const setUp = async (fields: FieldAttributes[] = []) => {
     return response.json<HistoryResponse>();
   };
 
-  const readDoc = async (
+  const readUpdates = async (
     table: 'node_updates' | 'document_updates',
     id: string
   ) => {
@@ -162,8 +162,12 @@ const setUp = async (fields: FieldAttributes[] = []) => {
             .select('data')
             .where('document_id', '=', id)
             .execute();
-    return new YDoc(rows.map(({ data }) => data));
+    return rows.map(({ data }) => data);
   };
+  const readDoc = async (
+    table: 'node_updates' | 'document_updates',
+    id: string
+  ) => new YDoc(await readUpdates(table, id));
   const send = async (person: Person, mutation: object) => {
     const response = await request(person, 'mutations', {
       mutations: [mutation],
@@ -240,13 +244,11 @@ const setUp = async (fields: FieldAttributes[] = []) => {
     ).toBe(MutationStatus.OK);
   };
   /** A device that writes on without anything reaching it. */
-  const openDevice = async (person: Person) => {
-    const doc = await readDoc('document_updates', recordId);
+  const openDevice = async (person: Person, nodeId = recordId) => {
+    const doc = new OlderBody(await readUpdates('document_updates', nodeId));
     return (change: (blocks: Record<string, Block>) => void, ago = 0) => {
-      const content = doc.getObject<DocumentContent>();
-      change(content.blocks);
-      const data = doc.update(richTextContentSchema, content)!;
-      return () => sendBody(person, data, ago);
+      const data = doc.change(change);
+      return () => sendBody(person, data, ago, nodeId);
     };
   };
   /** Writes the body on a device. The answer sends it. */
@@ -267,18 +269,11 @@ const setUp = async (fields: FieldAttributes[] = []) => {
     nodeId?: string
   ) => (await prepareBody(person, change, nodeId))();
   const createBody = async (nodeId = recordId) => {
-    await createDocument({
-      nodeId,
-      userId: owner.id,
-      workspaceId: workspace.id,
-      content: {
-        type: 'rich_text',
-        blocks: {
-          one: line('one', nodeId, 'a0', 'first'),
-          two: line('two', nodeId, 'a1', 'second'),
-        },
-      },
-    });
+    const device = await openDevice(owner, nodeId);
+    await device((blocks) => {
+      blocks.one = line('one', nodeId, 'a0', 'first');
+      blocks.two = line('two', nodeId, 'a1', 'second');
+    })();
   };
   /** Lets the time pass that a copy of the body is kept for. */
   const passTime = (ago = 10 * minute) =>
@@ -530,15 +525,17 @@ it('shows nothing to people who cannot edit, or not any more', async () => {
   const t = await setUp([note]);
   await t.set(t.editor, 5 * minute, note, text('sky'));
   await t.createBody();
-  await t.write(t.editor, (blocks) => {
-    blocks.one!.content = [{ type: 'text', text: 'changed' }];
-  });
+  await (
+    await t.openDevice(t.editor)
+  )((blocks) => {
+    blocks.one!.content = say('changed');
+  })();
   const [entry] = await t.bodies();
   const { from, to } = entry!.range;
-  const winner = await t.prepareBody(t.owner, (blocks) => {
+  const winner = (await t.openDevice(t.owner))((blocks) => {
     delete blocks.two;
   });
-  const loser = await t.prepareBody(t.editor, (blocks) => {
+  const loser = (await t.openDevice(t.editor))((blocks) => {
     blocks.two!.content = say('second lost');
   });
   await winner();
@@ -906,10 +903,10 @@ it('keeps what was lost when two wrote in one paragraph', async () => {
     const t = await setUp();
     await t.createBody();
     const sends = [
-      await t.prepareBody(t.owner, (blocks) => {
+      (await t.openDevice(t.owner))((blocks) => {
         blocks.one!.content = say('first, by the owner');
       }),
-      await t.prepareBody(t.editor, (blocks) => {
+      (await t.openDevice(t.editor))((blocks) => {
         blocks.one!.content = say('by the editor: first');
       }),
     ];
@@ -918,6 +915,12 @@ it('keeps what was lost when two wrote in one paragraph', async () => {
     const [kept] = await t.body();
     const gone = wrote.find((value) => value !== kept)!;
     expect(wrote).toContain(kept);
+    // Others write on in it.
+    const now = run % 2 ? `${kept}!` : kept!;
+    if (run % 2)
+      await t.write(t.owner, (blocks) => {
+        blocks.one!.content = say(now);
+      });
 
     const [lost, ...others] = await t.lostBodies();
     expect(others).toEqual([]);
@@ -936,9 +939,9 @@ it('keeps what was lost when two wrote in one paragraph', async () => {
 
     // It comes back below, and only once.
     expect((await t.restoreBody(lost!)).statusCode).toBe(200);
-    expect(await t.body()).toEqual([kept, gone, 'second']);
+    expect(await t.body()).toEqual([now, gone, 'second']);
     expect((await t.restoreBody(lost!)).statusCode).toBe(200);
-    expect(await t.body()).toEqual([kept, gone, 'second']);
+    expect(await t.body()).toEqual([now, gone, 'second']);
     expect(await t.lostBodies()).toEqual([]);
   }
 });
@@ -947,9 +950,11 @@ it('keeps what was written in a paragraph another had deleted', async () => {
   const t = await setUp();
   await t.createBody();
   const device = await t.openDevice(t.editor);
-  await t.write(t.owner, (blocks) => {
+  await (
+    await t.openDevice(t.owner)
+  )((blocks) => {
     delete blocks.two;
-  });
+  })();
   await device((blocks) => {
     blocks.two!.content = say('second and');
   })();
@@ -964,6 +969,9 @@ it('keeps what was written in a paragraph another had deleted', async () => {
     delete blocks.own;
   })();
   expect(await t.body()).toEqual(['first']);
+  await t.write(t.owner, (blocks) => {
+    blocks.one!.content = say('first, later');
+  });
 
   const lost = await t.lostBodies();
   expect(shorten(lost)).toEqual([['lost-body', 1, [t.editor.id]]]);
@@ -971,7 +979,7 @@ it('keeps what was written in a paragraph another had deleted', async () => {
     { id: 'two', after: { text: 'second and more' } },
   ]);
   expect((await t.restoreBody(lost[0]!)).statusCode).toBe(200);
-  expect(await t.body()).toEqual(['first', 'second and more']);
+  expect(await t.body()).toEqual(['first, later', 'second and more']);
 });
 
 it('lists the value and the title that lost, once', async () => {
@@ -1023,9 +1031,11 @@ it('lists an edit whose base is missing until the base arrives', async () => {
   });
   await next();
   // Others are not held up by it.
-  await t.write(t.owner, (blocks) => {
+  await (
+    await t.openDevice(t.owner)
+  )((blocks) => {
     blocks.one!.content = say('first, changed');
-  });
+  })();
   expect(await t.body()).toEqual(['first, changed', 'second']);
   const [lost] = await t.lostBodies();
   expect((await t.details(lost!))[0]!.after!.text).toContain('goes on');
@@ -1116,9 +1126,11 @@ it('counts the 30 days from when an edit arrived', async () => {
       record.name = 'cut_020';
     }
   );
-  await t.write(t.owner, (blocks) => {
+  await (
+    await t.openDevice(t.owner)
+  )((blocks) => {
     delete blocks.two;
-  });
+  })();
   await early();
   await value();
   await written();
@@ -1153,12 +1165,13 @@ it('lists what is lost to updates that are one by now', async () => {
   const t = await setUp();
   await t.createBody();
   const device = await t.openDevice(t.editor);
-  await t.write(t.owner, (blocks) => {
+  const other = await t.openDevice(t.owner);
+  await other((blocks) => {
     blocks.one!.content = say('first, changed');
-  });
-  await t.write(t.owner, (blocks) => {
+  })();
+  await other((blocks) => {
     delete blocks.two;
-  });
+  })();
   await sql`update document_updates
     set created_at = created_at - interval '40 days', received_at = null
     where document_id = ${t.recordId}`.execute(database);
