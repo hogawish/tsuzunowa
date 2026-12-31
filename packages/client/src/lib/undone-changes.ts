@@ -114,7 +114,9 @@ export const dropQueuedChanges = async (
     .$if(exceptWriting, (query) => query.where('type', 'not in', written))
     .returning('type')
     .execute();
-  return dropped.some(({ type }) =>
-    (written as readonly string[]).includes(type)
+  return dropped.some(
+    ({ type }) =>
+      // Without the state of the node, it can never be sent.
+      type === 'node.edit' || (written as readonly string[]).includes(type)
   );
 };

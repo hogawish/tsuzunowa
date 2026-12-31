@@ -20,17 +20,38 @@ const plural = (count: number, word: string) =>
   `${count} ${word}${count === 1 ? '' : 's'}`;
 
 const describeUnsent = (unsent: AccountUnsentChanges) => {
-  if (unsent.edits === 0 && unsent.files === 0) {
-    return 'No unsent edits or files were found on this device.';
-  }
-  return `Not yet on the server: ${plural(unsent.edits, 'edit')} and ${plural(unsent.files, 'file')}. They will be lost.`;
+  const { edits, files, values } = unsent;
+  return [
+    edits || files
+      ? `Not yet on the server: ${plural(edits, 'edit')} and ${plural(files, 'file')}. They will be lost.`
+      : values
+        ? ''
+        : 'No unsent edits or files were found on this device.',
+    values &&
+      `Only on this device: ${plural(values, 'value')} you have not chosen yet. ${values === 1 ? 'It' : 'They'} will be lost.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
 };
 
-const UnsentChanges = ({ accountId }: { accountId: string }) => {
+/** Says what a logout would lose, and counts again while it is open. */
+export const UnsentChanges = ({
+  accountId,
+  onlyLosses = false,
+}: {
+  accountId: string;
+  onlyLosses?: boolean;
+}) => {
   const query = useQuery(
     { type: 'account.unsent.changes', accountId },
-    { gcTime: 0, retry: false }
+    { gcTime: 0, retry: false, refetchInterval: 2000 }
   );
+  const { data } = query;
+  if (
+    onlyLosses &&
+    (query.isPending || (data && !data.edits && !data.files && !data.values))
+  )
+    return null;
 
   return (
     <p role="status" className="text-sm font-medium">

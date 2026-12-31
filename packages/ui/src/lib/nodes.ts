@@ -137,11 +137,7 @@ const saveNodeTransaction = async (
 
       if (!isReportedByCaller(mutation.metadata)) {
         if (mutation.type === 'delete') {
-          toast.error(
-            isUnknown
-              ? `Could not confirm that ${describeNode(node)} was deleted.`
-              : `Could not delete ${describeNode(node)}.`
-          );
+          toast.error(`Could not delete ${describeNode(node)}.`);
         } else {
           const writes = transaction.mutations.filter(
             ({ type }) => type === mutation.type
@@ -151,8 +147,7 @@ const saveNodeTransaction = async (
             writes.map(({ type, original, modified }) => ({
               before: type === 'update' ? (original as LocalNode) : undefined,
               after: modified,
-            })),
-            isUnknown
+            }))
           );
         }
       }
@@ -195,7 +190,7 @@ export const applyNodeReactionTransaction = async (
     }
   } catch (error) {
     transaction.isPersisted.promise.catch(() => {});
-    toast.error('Could not save your reaction.');
+    // It is taken back on the screen, which says enough.
     throw error;
   }
 };

@@ -1,5 +1,5 @@
 // Modified in the Tsuzunowa fork.
-import { type KeyboardEvent, useRef } from 'react';
+import { type ComponentProps, type KeyboardEvent, useRef } from 'react';
 import { toast } from 'sonner';
 
 import { LocalRecordNode } from '@colanode/client/types';
@@ -7,6 +7,7 @@ import { extractNodeRole } from '@colanode/core';
 import { TableRowDragHandle } from '@colanode/ui/components/databases/tables/table-row-drag-handle';
 import { useTableSelection } from '@colanode/ui/components/databases/tables/table-selection';
 import { TableViewNameCell } from '@colanode/ui/components/databases/tables/table-view-name-cell';
+import { KeptValueMark } from '@colanode/ui/components/records/kept-value-mark';
 import { RecordFieldValue } from '@colanode/ui/components/records/record-field-value';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
 import { Checkbox } from '@colanode/ui/components/ui/checkbox';
@@ -18,9 +19,12 @@ import {
 } from '@colanode/ui/components/ui/context-menu';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
+import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useDuplicateNode } from '@colanode/ui/hooks/use-duplicate-node';
+import { useKeptValues } from '@colanode/ui/hooks/use-kept-values';
 import { isInputMethodKey } from '@colanode/ui/lib/ime';
+import { findKeptCell, findKeptTitle } from '@colanode/ui/lib/kept-values';
 import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 import { cn } from '@colanode/ui/lib/utils';
 
@@ -81,6 +85,11 @@ const goToNextRow = (event: KeyboardEvent<HTMLDivElement>) => {
   nextInput?.setSelectionRange(nextInput.value.length, nextInput.value.length);
 };
 
+/** Whether the person can edit is known inside the row. */
+const RowKeptValueMark = (
+  props: Omit<ComponentProps<typeof KeptValueMark>, 'canEdit'>
+) => <KeptValueMark {...props} canEdit={useRecord().canEdit} />;
+
 export const TableViewRow = ({
   index,
   record,
@@ -96,6 +105,8 @@ export const TableViewRow = ({
   const selection = useTableSelection();
   const row = useRef<HTMLDivElement>(null);
   const duplicate = useDuplicateNode();
+  const keptValues = useKeptValues(record.id, !database.shared);
+  const keptTitle = findKeptTitle(keptValues, record);
   const canDuplicate = database.canCreateRecord && !record.publicationId;
 
   // A view that shows chosen rows only would leave the new row out.
@@ -150,16 +161,22 @@ export const TableViewRow = ({
             </span>
             <div
               className={cn(
-                'database-table-cell database-table-name-cell border-r overflow-hidden',
+                'database-table-cell database-table-name-cell flex border-r overflow-hidden',
                 view.wrapCells ? 'min-h-8' : 'h-8'
               )}
               style={{ width: `${view.nameWidth}px`, minWidth: '300px' }}
               data-column={nameColumn}
               onKeyDown={goToNextRow}
             >
-              <TableViewNameCell record={record} />
+              <div className="min-w-0 flex-1">
+                <TableViewNameCell record={record} />
+              </div>
+              {keptTitle && (
+                <RowKeptValueMark choice={keptTitle} className="mt-1.5 mr-1" />
+              )}
             </div>
             {view.fields.map((field) => {
+              const kept = findKeptCell(keptValues, record, field.field);
               return (
                 <div
                   key={`row-${record.id}-${field.field.id}`}
@@ -168,13 +185,21 @@ export const TableViewRow = ({
                     // In a high row each value starts at the top.
                     view.wrapCells
                       ? 'min-h-8 [&>.flex-wrap]:content-start [&>.flex-wrap]:items-start [&>.items-center]:items-start [&>.items-center]:pt-0.5'
-                      : 'h-8'
+                      : 'h-8',
+                    kept && 'relative pr-6'
                   )}
                   style={{ width: `${field.width}px` }}
                   data-column={field.field.id}
                   onKeyDown={goToNextRow}
                 >
                   <RecordFieldValue field={field.field} wrap={view.wrapCells} />
+                  {kept && (
+                    <RowKeptValueMark
+                      choice={kept}
+                      field={field.field}
+                      className="absolute top-1.5 right-1"
+                    />
+                  )}
                 </div>
               );
             })}
