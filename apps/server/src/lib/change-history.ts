@@ -269,6 +269,11 @@ const readPart = (
   for (const version of [field, ...previousFields(field).reverse()]) {
     const part = parts.find(({ key }) => key === version.id);
     if (!part) continue;
+    // A cell is stored as one value under the column. Its type and what it
+    // holds can also be stored one by one.
+    const cell = part.values[version.id]?.at(-1);
+    if (cell && typeof cell === 'object' && 'value' in cell)
+      return readCellAsNow({ [version.id]: cell as FieldValue }, field);
     const { type: types, value: values = [] } = part.values;
     const type = types?.at(-1) ?? now[version.id]?.type;
     if (part.text) return { [version.id]: { type: 'text', value: part.text } };

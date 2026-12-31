@@ -180,6 +180,27 @@ const setUp = async (fields: FieldAttributes[] = []) => {
     return response.json<{ results: { status: number }[] }>().results[0]!
       .status;
   };
+  const sendValues = async (
+    person: Person,
+    data: Uint8Array,
+    ago = 0,
+    nodeId = recordId
+  ) => {
+    const createdAt = new Date(Date.now() - ago).toISOString();
+    expect(
+      await send(person, {
+        id: generateId(IdType.Mutation),
+        createdAt,
+        type: 'node.update',
+        data: {
+          nodeId,
+          updateId: generateId(IdType.Update),
+          createdAt,
+          data: encodeState(data),
+        },
+      })
+    ).toBe(MutationStatus.OK);
+  };
   /** An edit made `ago` on a device. The answer sends it. */
   const prepare = async <T extends NodeAttributes>(
     person: Person,
@@ -194,21 +215,7 @@ const setUp = async (fields: FieldAttributes[] = []) => {
       getNodeModel(attributes.type).attributesSchema,
       attributes
     )!;
-    const createdAt = new Date(Date.now() - ago).toISOString();
-    return async () =>
-      expect(
-        await send(person, {
-          id: generateId(IdType.Mutation),
-          createdAt,
-          type: 'node.update',
-          data: {
-            nodeId,
-            updateId: generateId(IdType.Update),
-            createdAt,
-            data: encodeState(data),
-          },
-        })
-      ).toBe(MutationStatus.OK);
+    return () => sendValues(person, data, ago, nodeId);
   };
   const edit = async <T extends NodeAttributes = RecordAttributes>(
     person: Person,
@@ -338,6 +345,7 @@ const setUp = async (fields: FieldAttributes[] = []) => {
     add,
     request,
     list,
+    sendValues,
     prepare,
     edit,
     set,
@@ -408,10 +416,12 @@ const mergeUpdates = async (id: string, run: () => Promise<void>) => {
       ['node_updates', 'node_id', 'node.updates.merge.cursor'],
       ['document_updates', 'document_id', 'document.updates.merge.cursor'],
     ] as const) {
-      const { rows } = await sql<{ first: string }>`
+      const { rows } = await sql<{ first: string | null }>`
         select min(revision) as first from ${sql.table(table)}
         where ${sql.ref(owner)} = ${id}`.execute(database);
-      await setCounter(database, cursor, BigInt(rows[0]!.first) - 1n);
+      const { first } = rows[0]!;
+      if (first !== null)
+        await setCounter(database, cursor, BigInt(first) - 1n);
     }
     await run();
   } finally {
@@ -1143,34 +1153,200 @@ it('lists a value whose column cannot be told without its base', async () => {
     record.fields[note.id] = text(value);
     return doc.update(getNodeModel('record').attributesSchema, record)!;
   };
-  const send = async (data: Uint8Array) => {
-    const createdAt = new Date().toISOString();
-    const response = await t.request(t.editor, 'mutations', {
-      mutations: [
-        {
-          id: generateId(IdType.Mutation),
-          createdAt,
-          type: 'node.update',
-          data: {
-            nodeId: t.recordId,
-            updateId: generateId(IdType.Update),
-            createdAt,
-            data: encodeState(data),
-          },
-        },
-      ],
-    });
-    expect(response.body).toContain(`"status":${MutationStatus.OK}`);
-  };
   const [base, next] = [write('sky'), write('sky and sea')];
-  await send(next);
+  await t.sendValues(t.editor, next);
   expect(shorten((await t.list()).entries)).toEqual([
     ['lost-text', 'sky and sea', t.editor.id],
   ]);
-  await send(base);
+  await t.sendValues(t.editor, base);
   expect(shorten((await t.list()).entries)).toEqual([
     ['field', null, 'sky and sea', t.editor.id],
   ]);
+});
+
+const single = (type: 'string' | 'number' | 'boolean', values: unknown[]) =>
+  values.map((value) => ({ type, value }) as FieldValue);
+const several = (values: string[]) =>
+  values.map(
+    (value): FieldValue => ({
+      type: 'string_array',
+      value: [value, 'both'],
+    })
+  );
+/** A column of every kind, with what it held, and what two people wrote. */
+const cells = (
+  [
+    ['text', ['base', 'theirs', 'mine'].map(text)],
+    ['number', single('number', [1, 2, 0])],
+    // Of two values, one was not there yet.
+    ['boolean', [null, ...single('boolean', [true, false])]],
+    ['url', single('string', ['https://a.test', 'https://b.test', 'c.test'])],
+    ['email', single('string', ['a@a.test', 'b@a.test', 'c@a.test'])],
+    ['phone', single('string', ['1', '2', '3'])],
+    ['date', single('string', ['2026-01-01', '2026-01-02', '2026-01-03'])],
+    ['select', single('string', ['base', 'theirs', 'mine'])],
+    ['multi_select', several(['base', 'theirs', 'mine'])],
+    ['collaborator', several(['base', 'theirs', 'mine'])],
+    ['relation', several(['base', 'theirs', 'mine'])],
+  ] as const
+).map(([type, values]) => ({ column: field(type, type), values }));
+
+type Wrote = 0 | 1 | 2;
+const fillIn = (record: RecordAttributes, wrote: Wrote) => {
+  for (const { column, values } of cells) {
+    const value = values[wrote];
+    if (value) record.fields[column.id] = value;
+  }
+};
+/** The newest value of each column in the entries of one kind. */
+const cellsOf = (entries: HistoryEntry[], kind: HistoryEntry['kind']) =>
+  Object.assign(
+    {},
+    ...entries
+      .toReversed()
+      .map((entry) =>
+        entry.kind === kind && entry.kind.endsWith('field') && entry.after
+          ? entry.after
+          : {}
+      )
+  ) as Record<string, FieldValue>;
+const written = (wrote: Wrote) =>
+  Object.fromEntries(
+    cells.flatMap(({ column, values }) =>
+      values[wrote] ? [[column.id, values[wrote]]] : []
+    )
+  );
+const recordSchema = getNodeModel('record').attributesSchema;
+
+/** An edit on a device that has seen no more than `seen`. */
+const editOn = (
+  seen: Uint8Array,
+  change: (record: RecordAttributes) => void
+): Uint8Array => {
+  const doc = new YDoc(seen);
+  const record = doc.getObject<RecordAttributes>();
+  change(record);
+  return doc.update(recordSchema, record)!;
+};
+/** The same, but one that is not kept beside another one made at once. */
+const editThatLoses = (
+  seen: Uint8Array,
+  other: Uint8Array,
+  id: string,
+  change: (record: RecordAttributes) => void
+): Uint8Array => {
+  for (;;) {
+    const data = editOn(seen, change);
+    const cell = (updates: Uint8Array[]) =>
+      new YDoc(updates).getObject<RecordAttributes>().fields[id];
+    // Which of the two stays is up to chance.
+    if (
+      JSON.stringify(cell([seen, other, data])) ===
+      JSON.stringify(cell([seen, other]))
+    )
+      return data;
+  }
+};
+/** Makes one update of all that was written since the row was made. */
+const mergeValues = async (id: string) => {
+  await sql`update node_updates
+    set created_at = created_at - interval '40 days', received_at = null
+    where node_id = ${id}`.execute(database);
+  await mergeUpdates(id, () =>
+    nodeUpdatesMergeHandler({ type: 'node.updates.merge' })
+  );
+  const { rows } = await sql`select id from node_updates
+    where node_id = ${id}`.execute(database);
+  expect(rows).toHaveLength(2);
+};
+
+it.each([false, true])(
+  'lists a lost value of every kind of column, with what it was made on merged: %s',
+  async (isMerged) => {
+    const t = await setUp(cells.map(({ column }) => column));
+    await t.edit<RecordAttributes>(t.owner, minute, (row) => fillIn(row, 0));
+    const seen = (await t.readDoc('node_updates', t.recordId)).getState();
+    const theirs = editOn(seen, (row) => fillIn(row, 1));
+    const mine = editThatLoses(seen, theirs, cells[0]!.column.id, (row) =>
+      fillIn(row, 2)
+    );
+    await t.sendValues(t.owner, theirs);
+    if (isMerged) await mergeValues(t.recordId);
+    await t.sendValues(t.editor, mine);
+
+    const row = await t.readDoc('node_updates', t.recordId);
+    expect(row.getObject<RecordAttributes>().fields).toEqual(written(1));
+    const { entries } = await t.list();
+    expect(cellsOf(entries, 'lost-field')).toEqual(written(2));
+    expect(entries.filter(({ kind }) => kind === 'lost-field')).toHaveLength(
+      cells.length
+    );
+  }
+);
+
+it('lists a value that arrives before what it was written on', async () => {
+  const empty = field('text', 'Empty');
+  const t = await setUp([...cells.map(({ column }) => column), empty]);
+  await t.edit<RecordAttributes>(t.owner, minute, (row) => fillIn(row, 0));
+  const device = await t.readDoc('node_updates', t.recordId);
+  const write = (change: (row: RecordAttributes) => void) => {
+    const row = device.getObject<RecordAttributes>();
+    change(row);
+    return device.update(recordSchema, row)!;
+  };
+  const title = write((row) => {
+    row.name = 'cut_020';
+  });
+  const values = write((row) => {
+    fillIn(row, 2);
+    row.fields[empty.id] = text('first');
+  });
+  const all = { ...written(2), [empty.id]: text('first') };
+
+  await t.sendValues(t.editor, values);
+  expect(cellsOf((await t.list()).entries, 'lost-field')).toEqual(all);
+
+  await t.sendValues(t.editor, title);
+  const row = await t.readDoc('node_updates', t.recordId);
+  expect(row.getObject()).toMatchObject({ name: 'cut_020', fields: all });
+  const { entries } = await t.list();
+  expect(entries.filter(({ kind }) => kind.startsWith('lost'))).toEqual([]);
+  expect(cellsOf(entries, 'field')).toMatchObject(all);
+});
+
+it('lists a value lost before the type of its column changed', async () => {
+  const price = field('text', 'Price');
+  const t = await setUp([price]);
+  await t.set(t.owner, minute, price, text('10'));
+  const seen = (await t.readDoc('node_updates', t.recordId)).getState();
+  const theirs = editOn(seen, ({ fields }) => {
+    fields[price.id] = text('30');
+  });
+  const [mine, note] = ['20', 'about 20'].map((value) =>
+    editThatLoses(seen, theirs, price.id, ({ fields }) => {
+      fields[price.id] = text(value);
+    })
+  );
+  await t.sendValues(t.owner, theirs);
+  await mergeValues(t.recordId);
+  const started = await t.request(t.owner, 'field-changes/start', {
+    databaseId: t.databaseId,
+    fieldId: price.id,
+    type: 'number',
+  });
+  expect(started.statusCode, started.body).toBe(200);
+  for (let job = jobs.shift(); job; job = jobs.shift())
+    await runFieldChange(job);
+  await t.sendValues(t.editor, mine!);
+  await t.sendValues(t.owner, note!);
+  const lost = (await t.list()).entries.flatMap((entry) =>
+    entry.kind === 'lost-field' ? Object.values(entry.after) : []
+  );
+  // What the new type cannot hold is shown as it was.
+  expect(lost).toHaveLength(2);
+  expect(lost).toEqual(
+    expect.arrayContaining([{ type: 'number', value: 20 }, text('about 20')])
+  );
 });
 
 it('counts the 30 days from when an edit arrived', async () => {
