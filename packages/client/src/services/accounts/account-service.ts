@@ -10,6 +10,7 @@ import {
   mapWorkspace,
 } from '@colanode/client/lib/mappers';
 import { describeReauthenticationRefusal } from '@colanode/client/lib/reauthentication-refusal';
+import { keepRetryTime, readRetryTime } from '@colanode/client/lib/retry-times';
 import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import { removeWorkspaceFromDevice } from '@colanode/client/services/accounts/account-removal';
 import { AccountSocket } from '@colanode/client/services/accounts/account-socket';
@@ -109,7 +110,17 @@ export class AccountService {
       }
     );
 
+    this.socket.restoreWait(await readRetryTime(this.app.database, this.id));
     this.socket.checkConnection();
+  }
+
+  /** Remembers until when the server wants no new connection. */
+  public async keepConnectionWait(until: number): Promise<void> {
+    await this.app.accountSessions.run(this.id, async () => {
+      // Nothing of a removed account stays behind.
+      if (this.app.getAccount(this.id) !== this) return;
+      await keepRetryTime(this.app.database, this.id, until);
+    });
   }
 
   public updateAccount(account: Account): void {
@@ -229,22 +240,25 @@ export class AccountService {
     expectedToken?: string,
     revision?: number
   ): Promise<void> {
-    await this.app.accountSessions.run(this.id, async () => {
-      if (
-        this.app.getAccount(this.id) !== this ||
-        (expectedToken !== undefined && this.token !== expectedToken) ||
-        (revision !== undefined &&
-          !this.app.accountSessions.isCurrent(this.id, revision))
-      )
-        return;
-      // Leave a revision behind even after removing the AccountService.
-      this.app.accountSessions.advance(this.id);
-      await this.deleteAccount();
-    });
+    const resume = this.socket.pause();
+    await this.app.accountSessions
+      .run(this.id, async () => {
+        if (
+          this.app.getAccount(this.id) !== this ||
+          (expectedToken !== undefined && this.token !== expectedToken) ||
+          (revision !== undefined &&
+            !this.app.accountSessions.isCurrent(this.id, revision))
+        )
+          return;
+        // Leave a revision behind even after removing the AccountService.
+        this.app.accountSessions.advance(this.id);
+        await this.deleteAccount();
+      })
+      .finally(resume);
   }
 
   public dispose(): void {
-    this.socket.close();
+    this.socket.dispose();
     eventBus.unsubscribe(this.eventSubscriptionId);
   }
 

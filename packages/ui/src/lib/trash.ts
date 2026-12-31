@@ -66,10 +66,17 @@ export const isKeptWhenDeleted = (node: { id: string; rootId: string }) =>
   getIdType(node.rootId) === IdType.Space;
 
 const undoDeletion = async (userId: string, nodeIds: string[]) => {
-  // What was not sent yet comes back at once, without the server.
+  let notice: string | number | undefined;
+  const wait = () => {
+    notice ??= toast.loading('Restoring…');
+  };
+  // What was not sent yet comes back at once, without the server. What is
+  // being sent waits for the answer.
+  const waiting = setTimeout(wait, 500);
   const answers = await Promise.allSettled(
     nodeIds.map(async (nodeId) => (await undo(userId, nodeId)).result)
   );
+  clearTimeout(waiting);
   const errors = answers.flatMap((answer) =>
     answer.status === 'rejected' ? [answer.reason as unknown] : []
   );
@@ -79,7 +86,7 @@ const undoDeletion = async (userId: string, nodeIds: string[]) => {
   });
   let movedTo: DeletedNodeRestoreResult['movedTo'] = null;
   if (deleted.length > 0) {
-    const notice = toast.loading('Restoring…');
+    wait();
     for (const nodeId of deleted) {
       try {
         movedTo = (await restoreTrashed(userId, nodeId)).movedTo ?? movedTo;
@@ -87,8 +94,8 @@ const undoDeletion = async (userId: string, nodeIds: string[]) => {
         errors.push(error);
       }
     }
-    toast.dismiss(notice);
   }
+  if (notice !== undefined) toast.dismiss(notice);
   if (errors.length > 0) {
     const [first] = errors;
     const reason =

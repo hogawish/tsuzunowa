@@ -256,6 +256,11 @@ sequenceDiagram
   lost, the servers give each other `events.missed`, and every open connection
   reads from its own positions again. See
   [`socket-service.ts`](../apps/server/src/services/socket-service.ts).
+- **A lost connection is tried again by its own plan.** A server that answers with
+  `Retry-After` is asked neither for its settings nor for a connection before
+  that time. It is kept in `metadata`, so that another tab or a reload waits as
+  well. Signing out stops all tries as it begins. See
+  [`account-socket.ts`](../packages/client/src/services/accounts/account-socket.ts).
 - **A device compares once what it has with the server.** This brings back what
   it missed before the server did that. See
   [`sync-repair-service.ts`](../packages/client/src/services/workspaces/sync-repair-service.ts).
@@ -365,10 +370,15 @@ says in `/config` that it keeps things.
 
 Then a deletion is not confirmed first, except for a Space. A notice offers
 **Undo** instead. If the deletion is still queued on the device, it is taken out
-of the queue and the node comes back at once, also offline. If it was sent, the
-device waits for the answer and asks the server for a restore. A node that the
-server never had stays queued for 30 seconds after its deletion, as only the
-device could bring it back.
+of the queue and the node comes back at once, also offline or after a request
+that failed. While it is being sent, the device waits for the answer. Once the
+server has taken it, the device asks for a restore. If only the answer had been
+lost, the node goes away again when the server says so, and a notice points to
+the Trash.
+
+What was written before the deletion is sent before it, and comes back with the
+node. A file that was not sent completely stays on the device until the rest of it
+is sent, also while it is deleted.
 
 An edit that arrives after the deletion is put into what is kept, by the same
 code and checks as any other. It comes back with a restore, and never causes one.

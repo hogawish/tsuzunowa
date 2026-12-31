@@ -13,6 +13,12 @@ export const documentHistoryCutoff = sql<Date>`
 `;
 
 /**
+ * When the server got an update. How long one is kept and shown counts from
+ * here, so that what was written offline has its time as well.
+ */
+export const updateReceivedAt = sql<Date>`coalesce(received_at, created_at)`;
+
+/**
  * Up to when the merge jobs may make one update out of several. The history
  * of a page or row is read from its updates, so they stay as they are for as
  * long as it is shown, and a day more for clocks that differ.
