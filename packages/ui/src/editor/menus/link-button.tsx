@@ -123,7 +123,12 @@ export const LinkButton = ({ editor, isOpen, setIsOpen }: LinkButtonProps) => {
         </form>
         {state?.label && (
           <form
-            key={JSON.stringify(state.label)}
+            // Not its place, which moves when others write above it.
+            key={JSON.stringify([
+              state.label.blockId,
+              state.label.href,
+              state.label.text,
+            ])}
             className="mt-1 flex flex-row items-center gap-2"
             onSubmit={(event) => {
               event.preventDefault();

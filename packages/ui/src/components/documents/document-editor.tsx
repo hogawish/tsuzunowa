@@ -124,6 +124,7 @@ import { COLUMNS_RESIZED } from '@colanode/ui/editor/extensions/column-resize';
 import { ForeignEditsExtension } from '@colanode/ui/editor/extensions/foreign-edits';
 import { PageClipboardExtension } from '@colanode/ui/editor/extensions/page-clipboard';
 import { ToolbarMenu, ActionMenu } from '@colanode/ui/editor/menus';
+import { showDocument } from '@colanode/ui/editor/show-document';
 import { BEGUN_EARLIER } from '@colanode/ui/editor/unsaved-block';
 import { BLOCK_ALIGNED } from '@colanode/ui/lib/block-align';
 import {
@@ -303,7 +304,7 @@ export const DocumentEditor = ({
     if (isUnreadable.current) editor.setEditable(false, false);
     // This is what the document has now. Taken for an edit still to be saved, it
     // would hold back what others write.
-    editor.commands.setContent(doc, { emitUpdate: false });
+    showDocument(editor, doc);
     setUnreadable(isUnreadable.current);
   };
 

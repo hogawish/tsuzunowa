@@ -29,6 +29,7 @@ import {
   ScrollViewport,
   ScrollBar,
 } from '@colanode/ui/components/ui/scroll-area';
+import { createKeptItems } from '@colanode/ui/editor/kept-items';
 import { updateScrollView } from '@colanode/ui/lib/utils';
 
 interface CommanderOptions {
@@ -193,6 +194,7 @@ const CommandList = ({
 
 const renderItems = () => {
   let component: ReactRenderer | null = null;
+  const kept = createKeptItems<EditorCommand>();
 
   return {
     onStart: (props: SuggestionProps<EditorCommand>) => {
@@ -204,7 +206,8 @@ const renderItems = () => {
         editor: props.editor,
       });
     },
-    onUpdate: (props: SuggestionProps<EditorCommand>) => {
+    onUpdate: (update: SuggestionProps<EditorCommand>) => {
+      const props = kept.keep(update);
       component?.updateProps({
         ...props,
         props,
@@ -223,6 +226,7 @@ const renderItems = () => {
       return component?.ref?.onKeyDown(props);
     },
     onExit: () => {
+      kept.forget();
       component?.destroy();
     },
   };

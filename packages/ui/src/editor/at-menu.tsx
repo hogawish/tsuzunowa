@@ -31,6 +31,7 @@ import {
   ScrollViewport,
   ScrollBar,
 } from '@colanode/ui/components/ui/scroll-area';
+import { createKeptItems } from '@colanode/ui/editor/kept-items';
 import { buildPageLink } from '@colanode/ui/lib/block-links';
 import {
   type DateSuggestion,
@@ -220,6 +221,7 @@ export const createAtMenuRenderer =
     let editor: Editor | null = null;
     // Also while the items load, so that a quick Enter is not a line break.
     let isOpen = false;
+    const kept = createKeptItems<AtMenuItem>();
 
     const show = (props: SuggestionProps<AtMenuItem>) => {
       editor = props.editor;
@@ -238,7 +240,8 @@ export const createAtMenuRenderer =
           editor: props.editor,
         });
       },
-      onUpdate: (props: SuggestionProps<AtMenuItem>) => {
+      onUpdate: (update: SuggestionProps<AtMenuItem>) => {
+        const props = kept.keep(update);
         show(props);
         component?.updateProps({
           ...props,
@@ -251,6 +254,7 @@ export const createAtMenuRenderer =
         navigationKeys.includes(event.key) &&
         (isOpen || isInputMethodKey(event)),
       onExit: () => {
+        kept.forget();
         component?.destroy();
         isOpen = false;
         if (editor) {
