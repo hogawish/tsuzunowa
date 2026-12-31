@@ -16,10 +16,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
-import {
-  getDocumentSyncAccess,
-  getRootSyncAccess,
-} from '@colanode/server/lib/groups';
+import { getDocumentSyncAccess } from '@colanode/server/lib/groups';
 import { normalizeAddress } from '@colanode/server/lib/ip-restriction/addresses';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
@@ -33,6 +30,7 @@ import {
 } from '@colanode/server/lib/usage/collector';
 import { websocketBytes } from '@colanode/server/lib/usage/traffic';
 import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
+import { SocketSyncReaders } from '@colanode/server/services/socket-sync-readers';
 import {
   findEnd,
   NodeUpdateFeeds,
@@ -119,6 +117,7 @@ export class SocketConnection {
   private readonly users: Map<string, SocketUser> = new Map();
   private readonly watchedWorkspaces = new Map<string, string>();
   private readonly syncLog: SyncLog;
+  private readonly syncReaders: SocketSyncReaders;
   private readonly pendingUsers: Map<string, Promise<SocketUser | null>> =
     new Map();
   private closed = false;
@@ -128,12 +127,18 @@ export class SocketConnection {
     socket: WebSocket,
     onClose: () => void,
     private readonly documentUpdates = new DocumentUpdateRouter(),
-    private readonly nodeUpdates = new NodeUpdateFeeds()
+    private readonly nodeUpdates = new NodeUpdateFeeds(),
+    syncReaders?: SocketSyncReaders
   ) {
     // The connection itself is reported by SyncLog at info. The debug line
     // that stood here carried the whole context, the client IP included.
     this.context = context;
     this.socket = socket;
+    this.syncReaders =
+      syncReaders ??
+      new SocketSyncReaders((workspaceId) =>
+        this.connectedUserIds(workspaceId)
+      );
     this.syncLog = new SyncLog(context);
 
     this.socket.on('message', (data) => {
@@ -176,6 +181,15 @@ export class SocketConnection {
 
   public getDeviceId() {
     return this.context.deviceId;
+  }
+
+  public connectedUserIds(workspaceId: string) {
+    if (this.closed) return [];
+    const ids: string[] = [];
+    for (const { user } of this.users.values()) {
+      if (user.workspaceId === workspaceId) ids.push(user.userId);
+    }
+    return ids;
   }
 
   public getAddress() {
@@ -359,6 +373,12 @@ export class SocketConnection {
     const ownsRequest = () =>
       user.synchronizers.get(synchronizer.id) === pending;
     if (!pending.waitingForEvent || !ownsRequest()) return;
+    const readAccess = await this.getSynchronizerAccess(user, synchronizer);
+    if (!ownsRequest()) return;
+    if (!readAccess) {
+      this.removePending(user, synchronizer.id);
+      return;
+    }
     const output = event
       ? await synchronizer.fetchDataFromEvent(event)
       : await synchronizer.fetchData();
@@ -833,24 +853,13 @@ export class SocketConnection {
         input.documentId
       );
     }
-    if ('rootId' in input && typeof input.rootId === 'string') {
-      return getRootSyncAccess(
-        user.user.workspaceId,
-        user.user.userId,
-        input.rootId
-      );
-    }
-    const member = await database
-      .selectFrom('users')
-      .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
-      .select('users.id')
-      .where('users.id', '=', user.user.userId)
-      .where('users.workspace_id', '=', user.user.workspaceId)
-      .where('users.status', '=', UserStatus.Active)
-      .where('users.role', '!=', 'none')
-      .where('workspaces.status', '=', WorkspaceStatus.Active)
-      .executeTakeFirst();
-    return !!member;
+    return this.syncReaders.getAccess(
+      user.user.workspaceId,
+      user.user.userId,
+      'rootId' in input && typeof input.rootId === 'string'
+        ? input.rootId
+        : null
+    );
   }
 
   private buildSynchronizer(

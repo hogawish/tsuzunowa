@@ -14,6 +14,7 @@ import { database } from '@colanode/server/data/database';
 import { redis } from '@colanode/server/data/redis';
 import { createDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import * as groups from '@colanode/server/lib/groups';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
 import { socketService } from '@colanode/server/services/socket-service';
 import { DocumentUpdateSynchronizer } from '@colanode/server/synchronizers/document-updates';
@@ -131,6 +132,87 @@ it('discards a personal interaction result after access is revoked before send',
     resume.resolve();
     await serving.catch(() => {});
     pause.mockRestore();
+    socket.close();
+  }
+});
+
+it('keeps a pending interaction after a transient access check failure', async () => {
+  const account = await createAccount();
+  const { device } = await createDevice({ accountId: account.id });
+  const workspace = await createWorkspace({ createdBy: account.id });
+  const user = await createUser({
+    workspaceId: workspace.id,
+    account,
+    role: 'owner',
+  });
+  const rootId = await createSpaceNode({
+    workspaceId: workspace.id,
+    userId: user.id,
+  });
+  const emitter = new TestSocket();
+  const socket = new SocketConnection(
+    {
+      id: 'wake-after-failed-access',
+      accountId: account.id,
+      deviceId: device.id,
+      client,
+    },
+    emitter as unknown as WebSocket,
+    () => {}
+  );
+  const input = {
+    type: 'synchronizer.input',
+    id: 'wake-interaction',
+    userId: user.id,
+    cursor: '0',
+    input: { type: 'node.interactions', rootId },
+  } satisfies SynchronizerInputMessage;
+  const event = {
+    type: 'node.interaction.updated',
+    nodeId: rootId,
+    collaboratorId: user.id,
+    rootId,
+    workspaceId: workspace.id,
+  } as const;
+  try {
+    await (
+      socket as unknown as {
+        handleSynchronizerInput(input: SynchronizerInputMessage): Promise<void>;
+      }
+    ).handleSynchronizerInput(input);
+    await database
+      .insertInto('node_interactions')
+      .values({
+        node_id: rootId,
+        collaborator_id: user.id,
+        root_id: rootId,
+        workspace_id: workspace.id,
+        last_seen_at: new Date(),
+      })
+      .execute();
+    const failure = vi
+      .spyOn(groups, 'findSyncReaders')
+      .mockRejectedValueOnce(new Error('Access check interrupted'));
+    try {
+      await expect(socket.handleEvent(event)).rejects.toThrow(
+        'Access check interrupted'
+      );
+      expect(
+        emitter.messages.filter(({ type }) => type === 'synchronizer.output')
+      ).toEqual([]);
+    } finally {
+      failure.mockRestore();
+    }
+    await socket.handleEvent(event);
+    expect(
+      emitter.messages.filter(({ type }) => type === 'synchronizer.output')
+    ).toMatchObject([
+      {
+        id: input.id,
+        items: [{ data: { collaboratorId: user.id, nodeId: rootId } }],
+      },
+    ]);
+  } finally {
     socket.close();
   }
 });
