@@ -178,7 +178,7 @@ export async function repairDocumentState(
   id: string,
   before: Awaited<ReturnType<typeof readRepairBody>>
 ) {
-  const ydoc = new YDoc();
+  const ydoc = new YDoc(null, id);
   const updates = await ctx.trx
     .selectFrom('document_updates')
     .select('data')

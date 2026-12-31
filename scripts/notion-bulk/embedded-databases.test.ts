@@ -113,12 +113,13 @@ async function planned(
       );
       const nodes = db.prepare('SELECT * FROM nodes').all() as PlannedNode[];
       const blocks = (node: PlannedNode) =>
-        Object.values(
+        inOrder(
           (
             new YDoc(
               [...bodyMutations(db, node.id)].map(({ data }) => data.data)
             ).getObject() as { blocks?: Record<string, Block> }
-          ).blocks ?? {}
+          ).blocks ?? {},
+          node.id
         );
       await check({
         summary,
@@ -151,7 +152,19 @@ async function planned(
         );
   });
 }
-type Block = { id: string; type: string; attrs?: Record<string, unknown> };
+type Block = {
+  id: string;
+  type: string;
+  index: string;
+  parentId: string;
+  attrs?: Record<string, unknown>;
+};
+/** The blocks as one reads them, each before what is inside of it. */
+const inOrder = (blocks: Record<string, Block>, parentId: string): Block[] =>
+  Object.values(blocks)
+    .filter((block) => block.parentId === parentId)
+    .sort((a, b) => (a.index < b.index ? -1 : 1))
+    .flatMap((block) => [block, ...inOrder(blocks, block.id)]);
 const databases = (blocks: Block[]) =>
   blocks.filter(({ type }) => type === 'database').map(({ attrs }) => attrs!);
 const whole = (files: Files) => [{ [EXPORT + '-Part-1.zip']: files }];

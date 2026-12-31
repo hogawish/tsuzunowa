@@ -2172,11 +2172,18 @@ export class NodeService {
   ): Promise<ServerNodeDeletion | null> {
     const existing = await trx
       .selectFrom('nodes')
-      .select('root_id')
+      .select(['root_id', 'server_revision'])
       .where('id', '=', tombstone.id)
       .executeTakeFirst();
-    // It is gone from a root it has left, and here from the one it is in.
-    if (existing && existing.root_id !== tombstone.rootId) return null;
+    // It is gone from a root it has left, and here from the one it is in. A
+    // node the server has not sent yet has the root this device gave it. That
+    // is the wrong one when its parent had moved, so it says nothing.
+    if (
+      existing &&
+      existing.root_id !== tombstone.rootId &&
+      BigInt(existing.server_revision) !== 0n
+    )
+      return null;
 
     const deletedNode = await trx
       .deleteFrom('nodes')

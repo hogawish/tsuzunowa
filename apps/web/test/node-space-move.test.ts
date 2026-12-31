@@ -10,6 +10,7 @@ import { DocumentService } from '@colanode/client/services/workspaces/document-s
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
+  BODY_FORM,
   type Block,
   generateId,
   IdType,
@@ -171,7 +172,8 @@ const setup = async () => {
         .executeTakeFirstOrThrow();
       await documents.updateDocument(
         page,
-        new YDoc(state).update(richTextContentSchema, content(page, 'Unsent'))!
+        new YDoc(state).update(richTextContentSchema, content(page, 'Unsent'))!,
+        BODY_FORM
       );
     },
     /** What the server sends about the page in the Space it has left. */
@@ -260,6 +262,94 @@ describe('a person who can read the next Space too', () => {
     );
     await device.nodes.revertNodeDelete(JSON.parse(mutation.data));
     expect(await device.row()).toMatchObject({ root_id: newSpace });
+  });
+});
+
+describe('a page made in one that had moved without this device knowing', () => {
+  const create = async () => {
+    const id = generateId(IdType.Page);
+    await device.nodes.insertNode(id, {
+      type: 'page',
+      name: 'Made here',
+      parentId: device.page,
+    });
+    return id;
+  };
+  const find = (id: string) =>
+    device.database
+      .selectFrom('nodes')
+      .select('root_id')
+      .where('id', '=', id)
+      .executeTakeFirst();
+  const apply = async (items: SyncNodeTombstoneData[], isBatch: boolean) => {
+    if (isBatch)
+      expect(
+        await device.nodes.trySyncServerNodeDeleteBatch(items, () => true)
+      ).toBe(items.length);
+    else
+      for (const item of items) await device.nodes.syncServerNodeDelete(item);
+  };
+
+  it.each([false, true])(
+    'goes away when it is deleted there, and what was not sent is kept (batch: %s)',
+    async (isBatch) => {
+      const ids = [await create(), await create()];
+      expect(await find(ids[0]!)).toEqual({ root_id: oldSpace });
+      // The creation of the second one has been answered.
+      await device.database
+        .deleteFrom('mutations')
+        .where('data', 'like', `%${ids[1]}%`)
+        .execute();
+
+      await apply(
+        ids.map((id) => ({ ...device.leave('1', undefined, newSpace), id })),
+        isBatch
+      );
+      for (const id of ids) expect(await find(id)).toBeUndefined();
+      expect(await device.queued()).toEqual([]);
+      const undone = await device.undone();
+      expect(undone.map(({ type, node }) => [type, node.id])).toEqual([
+        ['node.gone', ids[0]],
+      ]);
+      expect(await device.row()).toBeDefined();
+    }
+  );
+
+  it.each([false, true])(
+    'stays when it only moved on (batch: %s)',
+    async (isBatch) => {
+      const ids = [await create(), await create()];
+      const thirdSpace = generateId(IdType.Space);
+      await apply(
+        ids.map((id) => ({ ...device.leave('1', thirdSpace, newSpace), id })),
+        isBatch
+      );
+      for (const id of ids) expect(await find(id)).toBeDefined();
+      expect(await device.queued()).toEqual(['node.create', 'node.create']);
+      expect(await device.undone()).toEqual([]);
+    }
+  );
+
+  it('stays when it has arrived from the next Space', async () => {
+    const id = await create();
+    const state = new YDoc().update(pageAttributesSchema, {
+      type: 'page',
+      name: 'Arrived',
+      parentId: device.page,
+    })!;
+    // The answer to asking the server for it.
+    await device.database
+      .insertInto('node_states')
+      .values({ id, state, revision: '1' })
+      .execute();
+    await device.nodes.syncServerNodeUpdate({
+      ...device.write(newSpace, 'Arrived', device.page),
+      nodeId: id,
+      data: encodeState(state),
+    });
+    expect(await find(id)).toEqual({ root_id: newSpace });
+    await device.nodes.syncServerNodeDelete({ ...device.leave('1'), id });
+    expect(await find(id)).toEqual({ root_id: newSpace });
   });
 });
 

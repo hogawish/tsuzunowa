@@ -236,6 +236,10 @@ sequenceDiagram
   (`hold_sync_position` in the database), and the streams stop there. Code that
   takes a revision itself has to call it first: see
   [`sync-position.ts`](../apps/server/src/lib/sync-position.ts).
+- **An event is only a hint to read again.** When the connection to Redis was
+  lost, the servers give each other `events.missed`, and every open connection
+  reads from its own positions again. See
+  [`socket-service.ts`](../apps/server/src/services/socket-service.ts).
 - **A device compares once what it has with the server.** This brings back what
   it missed before the server did that. See
   [`sync-repair-service.ts`](../packages/client/src/services/workspaces/sync-repair-service.ts).
@@ -279,6 +283,10 @@ Each kind of data has its own stream with its own position. The client sends
 | `document.updates`, `document.scoped.updates` | Changes to bodies: of a whole Space, or of one open page                      |
 | `record.activity`, `record.results`           | When a record's body last changed, and values the server computes for records |
 | `node.reactions`, `node.interactions`         | Emoji reactions, and what has been seen or opened                             |
+
+Apps that can read the text of a block as one shared text ask for bodies as
+`document.updates.text` and `document.scoped.updates.text`. Under the names in
+the table, older apps get only the changes that they can read.
 
 ## How data is stored
 

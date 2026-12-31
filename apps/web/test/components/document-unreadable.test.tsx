@@ -368,3 +368,65 @@ it('says what to do next, also when reloading did not help', async () => {
   await open([first, futureBlock], 'desktop');
   expect(notice()[0]).toHaveTextContent(/Update the app/);
 });
+
+const inEachOther = (inner: 'quotes' | 'columns', c: string, d: string) => {
+  const box = (id: string, index: string, parentId: string) =>
+    block(id, index, null, { type: 'blockquote', parentId });
+  const inside = (id: string, parentId: string, index = 'a0') =>
+    block(id, index, text(id), { parentId });
+  return [
+    first,
+    box('c', 'a1', c),
+    box('d', 'a2', d),
+    inside('In c', 'c'),
+    ...(inner === 'quotes'
+      ? [inside('In d', 'd')]
+      : [
+          block('list', 'a0', null, { type: 'columnList', parentId: 'd' }),
+          block('left', 'a0', null, { type: 'column', parentId: 'list' }),
+          block('right', 'a1', null, { type: 'column', parentId: 'list' }),
+          inside('In d', 'left'),
+          inside('In d too', 'right'),
+        ]),
+    last,
+  ];
+};
+
+it.each(['quotes', 'columns'] as const)(
+  'keeps %s that two people moved into each other',
+  async (inner) => {
+    const all = inEachOther(inner, 'd', 'c').map(({ id }) => id);
+    const texts = inner === 'quotes' ? ['In d'] : ['In d', 'In d too'];
+    const check = (page: Awaited<ReturnType<typeof open>>) => {
+      for (const value of ['First', 'In c', ...texts, 'Last'])
+        expect(page.editor.getText().split(value).length).toBeGreaterThan(1);
+      expect(page.editor.isEditable).toBe(true);
+      expect(notice()).toHaveLength(0);
+    };
+
+    const page = await open(inEachOther(inner, 'page', 'page'));
+    page.changeElsewhere(...inEachOther(inner, 'd', 'c'));
+    page.receive();
+    await page.settle();
+    check(page);
+    const shown = page.editor.getJSON();
+    expect(page.executeMutation).not.toHaveBeenCalled();
+    page.type('k');
+    await page.settle();
+    check(page);
+    expect(Object.keys(page.blocks()).sort()).toEqual([...all].sort());
+    expect(page.blocks().c!.parentId).toBe('page');
+    expect(page.blocks().d!.parentId).toBe('c');
+    cleanup();
+    vi.useRealTimers();
+
+    const later = await open(inEachOther(inner, 'd', 'c'));
+    check(later);
+    expect(later.editor.getJSON()).toEqual(shown);
+    expect(later.executeMutation).not.toHaveBeenCalled();
+    later.type('k');
+    await later.settle();
+    check(later);
+    expect(Object.keys(later.blocks()).sort()).toEqual([...all].sort());
+  }
+);
