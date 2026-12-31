@@ -97,6 +97,12 @@ type ServerNodeDeletion = {
   isKept: boolean;
 };
 
+/** What is held here is later than what the tombstone says was deleted. */
+type DoubtfulDeletion = {
+  tombstone: SyncNodeTombstoneData;
+  heldRevision: string;
+};
+
 export type CreateNodeInput = {
   id: string;
   attributes: NodeAttributes;
@@ -2381,8 +2387,6 @@ export class NodeService {
     this.workspace.databaseAhead?.stop(tombstone.rootId, tombstone.id);
     this.workspace.nodeAhead?.noteDeleted(tombstone.id);
     this.workspace.fileAhead?.noteDeleted(tombstone.id);
-    if (!tombstone.movedToRootId)
-      this.workspace.archives?.noteDeleted(tombstone.id);
     if (tombstone.nodeRevision)
       this.leftRoots.set(
         `${tombstone.id}.${tombstone.rootId}`,
@@ -2416,24 +2420,14 @@ export class NodeService {
       return batch.length;
     }
 
-    let deletions: ServerNodeDeletion[];
+    let doubtful: DoubtfulDeletion[];
     try {
-      deletions = await this.workspace.database
-        .transaction()
-        .execute(async (trx) => {
-          const result: ServerNodeDeletion[] = [];
-          for (const tombstone of batch) {
-            const deletion = await this.writeServerNodeDeletion(trx, tombstone);
-            if (deletion) result.push(deletion);
-          }
-          return result;
-        });
+      doubtful = await this.deleteServerNodes(batch);
     } catch (error) {
       debug(`Batch deletion failed; using ordinary deletion: ${error}`);
       return 0;
     }
-    for (const deletion of deletions)
-      await this.finishServerNodeDeletion(deletion);
+    await this.deleteGoneNodes(doubtful);
     return batch.length;
   }
 
@@ -2452,28 +2446,103 @@ export class NodeService {
       `Applying server delete transaction ${tombstone.id} for node ${tombstone.id}`
     );
 
-    const deletion = await this.workspace.database
+    await this.deleteGoneNodes(await this.deleteServerNodes([tombstone]));
+  }
+
+  /**
+   * Deletes nodes in one transaction. Leaves out, and returns, those that are
+   * held here in a later revision than the one that was deleted, unless
+   * `gone` names that revision: the server was asked, and no longer has it.
+   */
+  private async deleteServerNodes(
+    tombstones: SyncNodeTombstoneData[],
+    gone = new Map<string, string>()
+  ): Promise<DoubtfulDeletion[]> {
+    const { deletions, doubtful } = await this.workspace.database
       .transaction()
-      .execute((trx) => this.writeServerNodeDeletion(trx, tombstone));
-    if (deletion) await this.finishServerNodeDeletion(deletion);
+      .execute(async (trx) => {
+        const deletions: ServerNodeDeletion[] = [];
+        const doubtful: DoubtfulDeletion[] = [];
+        for (const tombstone of tombstones) {
+          const { id, rootId, nodeRevision } = tombstone;
+          const held = await trx
+            .selectFrom('nodes')
+            .select(['root_id', 'server_revision as revision'])
+            .where('id', '=', id)
+            .executeTakeFirst();
+          if (
+            nodeRevision &&
+            held?.root_id === rootId &&
+            BigInt(held.revision) > BigInt(nodeRevision) &&
+            gone.get(id) !== held.revision
+          ) {
+            doubtful.push({ tombstone, heldRevision: held.revision });
+            continue;
+          }
+          const deletion = await this.writeServerNodeDeletion(
+            trx,
+            tombstone,
+            held
+          );
+          if (deletion) deletions.push(deletion);
+        }
+        return { deletions, doubtful };
+      });
+
+    const kept = new Set(doubtful.map(({ tombstone }) => tombstone));
+    for (const tombstone of tombstones)
+      if (!kept.has(tombstone))
+        this.workspace.archives?.noteDeleted(tombstone.id);
+    for (const deletion of deletions)
+      await this.finishServerNodeDeletion(deletion);
+    return doubtful;
+  }
+
+  /**
+   * A tombstone can arrive after the node has come back, and is out of date
+   * then. The revisions alone do not tell: combining older updates gave some
+   * a later revision than their node, and with it its tombstone, has. So the
+   * server is asked, and only what it no longer has is deleted.
+   */
+  private async deleteGoneNodes(doubtful: DoubtfulDeletion[]): Promise<void> {
+    for (let i = 0; i < doubtful.length; i += nodeCatchUpPageSize) {
+      let page = doubtful.slice(i, i + nodeCatchUpPageSize);
+      while (page.length > 0) {
+        const updates = await this.requestNodeCatchUp(
+          page.map(({ tombstone }) => ({
+            id: tombstone.id,
+            after: tombstone.nodeRevision!,
+          }))
+        );
+        // What is still there has an update later than the one that was
+        // deleted. An answer is limited in size, so only an empty one says
+        // that the rest is gone.
+        const there = new Set(updates.map(({ nodeId }) => nodeId));
+        page =
+          there.size > 0
+            ? page.filter(({ tombstone }) => !there.has(tombstone.id))
+            : await this.deleteServerNodes(
+                page.map(({ tombstone }) => tombstone),
+                new Map(
+                  page.map((item) => [item.tombstone.id, item.heldRevision])
+                )
+              );
+      }
+    }
   }
 
   private async writeServerNodeDeletion(
     trx: Transaction<WorkspaceDatabaseSchema>,
-    tombstone: SyncNodeTombstoneData
+    tombstone: SyncNodeTombstoneData,
+    held: { root_id: string; revision: string } | undefined
   ): Promise<ServerNodeDeletion | null> {
-    const existing = await trx
-      .selectFrom('nodes')
-      .select(['root_id', 'server_revision'])
-      .where('id', '=', tombstone.id)
-      .executeTakeFirst();
     // It is gone from a root it has left, and here from the one it is in. A
     // node the server has not sent yet has the root this device gave it. That
     // is the wrong one when its parent had moved, so it says nothing.
     if (
-      existing &&
-      existing.root_id !== tombstone.rootId &&
-      BigInt(existing.server_revision) !== 0n
+      held &&
+      held.root_id !== tombstone.rootId &&
+      BigInt(held.revision) !== 0n
     )
       return null;
 
