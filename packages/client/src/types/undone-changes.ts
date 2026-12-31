@@ -26,6 +26,8 @@ export type UndoneChange =
       node: LocalNode;
       content: DocumentContent | null;
       isWaiting?: true;
-    };
+    }
+  /** The person took back a deletion that the server had taken already. */
+  | { type: 'node.undelete'; node: LocalNode };
 
 export type StoredUndoneChange = { id: string; change: UndoneChange };

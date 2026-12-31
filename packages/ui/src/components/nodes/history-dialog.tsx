@@ -154,7 +154,7 @@ const HistoryList = ({
     });
   };
 
-  const restoreBody = async (entry: EntryOf<'body'>) => {
+  const restoreBody = async (entry: EntryOf<'body' | 'lost-body'>) => {
     setBusy(true);
     try {
       const result = await window.colanode.executeMutation({
@@ -182,7 +182,7 @@ const HistoryList = ({
     );
 
   const rows = entries.map((entry) => {
-    if (entry.kind === 'body')
+    if (entry.kind === 'body' || entry.kind === 'lost-body')
       return (
         <BodyRow
           key={entry.id}
@@ -198,7 +198,17 @@ const HistoryList = ({
           }
         />
       );
-    if (entry.kind === 'name')
+    if (entry.kind === 'lost-text')
+      return (
+        <HistoryRow key={entry.id} entry={entry} label="" action={null}>
+          <div className="leading-6 wrap-anywhere">
+            {entry.text} <NotKept />
+          </div>
+        </HistoryRow>
+      );
+    if (entry.kind === 'name' || entry.kind === 'lost-name') {
+      // What was lost comes back, and what was changed goes back.
+      const value = entry.kind === 'name' ? entry.before : entry.after;
       return (
         <HistoryRow
           key={entry.id}
@@ -207,10 +217,10 @@ const HistoryList = ({
           action={
             !locked && (
               <RestoreButton
-                disabled={node.name === entry.before}
+                disabled={node.name === value}
                 onClick={() =>
                   restore((draft) => {
-                    draft.name = entry.before;
+                    draft.name = value;
                   })
                 }
               />
@@ -218,13 +228,16 @@ const HistoryList = ({
           }
         >
           <BeforeAfter
-            before={entry.before || <Empty />}
+            before={entry.before === null ? null : entry.before || <Empty />}
             after={entry.after || <Empty />}
+            isLost={entry.kind === 'lost-name'}
           />
         </HistoryRow>
       );
+    }
     const field = fields.find(({ id }) => id === entry.fieldId);
     if (!field || node.type !== 'record') return null;
+    const cell = entry.kind === 'field' ? entry.before : entry.after;
     return (
       <HistoryRow
         key={entry.id}
@@ -232,12 +245,12 @@ const HistoryList = ({
         label={field.name}
         action={
           <RestoreButton
-            disabled={isEqual(readCellAsNow(node.fields, field), entry.before)}
+            disabled={isEqual(readCellAsNow(node.fields, field), cell)}
             onClick={() =>
               restore((draft) => {
                 if (draft.type !== 'record') return;
                 const values = { ...draft.fields };
-                writeCell(values, field, entry.before);
+                writeCell(values, field, cell);
                 draft.fields = values;
               })
             }
@@ -245,8 +258,13 @@ const HistoryList = ({
         }
       >
         <BeforeAfter
-          before={<Cell record={node} field={field} cell={entry.before} />}
+          before={
+            entry.before && (
+              <Cell record={node} field={field} cell={entry.before} />
+            )
+          }
           after={<Cell record={node} field={field} cell={entry.after} />}
+          isLost={entry.kind === 'lost-field'}
         />
       </HistoryRow>
     );
@@ -344,23 +362,36 @@ const People = ({ ids }: { ids: string[] }) => {
     .join(', ');
 };
 
+/** Lost to an edit of somebody who did not know of it. */
+const NotKept = () => (
+  <span className="whitespace-nowrap text-muted-foreground">not kept</span>
+);
+
 const Empty = () => <span className="text-muted-foreground">(empty)</span>;
 
 const BeforeAfter = ({
   before,
   after,
+  isLost,
 }: {
+  /** Null when it is not known any more. */
   before: ReactNode;
   after: ReactNode;
+  isLost: boolean;
 }) => (
   <div className="flex min-w-0 items-start gap-2 leading-6">
-    <div className="max-w-[48%] shrink-0 wrap-anywhere">{before}</div>
-    <ArrowRight
-      role="img"
-      aria-label="changed to"
-      className="mt-1 size-4 shrink-0 text-muted-foreground"
-    />
+    {before !== null && (
+      <>
+        <div className="max-w-[48%] shrink-0 wrap-anywhere">{before}</div>
+        <ArrowRight
+          role="img"
+          aria-label="changed to"
+          className="mt-1 size-4 shrink-0 text-muted-foreground"
+        />
+      </>
+    )}
     <div className="min-w-0 wrap-anywhere">{after}</div>
+    {isLost && <NotKept />}
   </div>
 );
 
@@ -396,7 +427,7 @@ const BodyRow = ({
   action,
 }: {
   nodeId: string;
-  entry: EntryOf<'body'>;
+  entry: EntryOf<'body' | 'lost-body'>;
   action: ReactNode;
 }) => {
   const { userId } = useWorkspace();
@@ -455,6 +486,12 @@ const BodyRow = ({
       >
         {entry.changes === 1 ? '1 change' : `${entry.changes} changes`}
       </button>
+      {entry.kind === 'lost-body' && (
+        <>
+          {' '}
+          <NotKept />
+        </>
+      )}
     </HistoryRow>
   );
 };

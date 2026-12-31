@@ -8,12 +8,18 @@ import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspac
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
 import { UndoneChangesListQueryHandler } from '@colanode/client/handlers/queries/changes/undone-changes-list';
 import { MutationsSyncJobHandler } from '@colanode/client/jobs/mutations-sync';
+import {
+  mapKeptValue,
+  writePlaceValue,
+} from '@colanode/client/lib/kept-values';
 import type { AppService } from '@colanode/client/services/app-service';
 import { DocumentService } from '@colanode/client/services/workspaces/document-service';
 import { MutationService } from '@colanode/client/services/workspaces/mutation-service';
 import { NodeReactionService } from '@colanode/client/services/workspaces/node-reaction-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
+import type { UndoneChange } from '@colanode/client/types';
+import { TITLE_PLACE } from '@colanode/client/types/kept-values';
 import {
   BODY_FORM,
   type DatabaseViewAttributes,
@@ -146,6 +152,7 @@ const setup = async () => {
     fetchesNodeStates: false,
     canReadCachedNode: async () => true,
     account: {
+      socket: { wake: () => undefined },
       id: 'account',
       token: 'token',
       server: serverInfo,
@@ -290,6 +297,35 @@ const setup = async () => {
       );
     },
     types: () => server.received.map(({ type }) => type),
+    /** The server tells this device what it no longer has. */
+    hearOfDeletion: (id: string) =>
+      nodes.syncServerNodeDelete({
+        id,
+        rootId: spaceId,
+        workspaceId: 'workspace',
+        deletedBy: 'member',
+        deletedAt: '2026-12-02T00:00:00.000Z',
+        revision: `${++revision}`,
+      } as SyncNodeTombstoneData),
+    keep: (id: string, mine: string) =>
+      database
+        .insertInto('kept_values')
+        .values({
+          node_id: id,
+          place: TITLE_PLACE,
+          base: null,
+          mine: writePlaceValue(mine),
+          created_at: '2026-12-01T00:00:00.000Z',
+        })
+        .execute(),
+    keptValues: async () =>
+      (await database.selectFrom('kept_values').selectAll().execute()).map(
+        mapKeptValue
+      ),
+    copies: async () =>
+      (
+        await database.selectFrom('undone_changes').select('data').execute()
+      ).map(({ data }) => JSON.parse(data) as UndoneChange),
     queued: async () =>
       (
         await database
@@ -709,87 +745,191 @@ describe('a deletion that is undone', () => {
     const id = await device.newPage();
     await device.write(id, 'Written');
     await device.nodes.deleteNode(id);
-    // It waits for as long as it can be undone.
-    expect(await device.sync()).toBe(false);
-    expect(device.post).not.toHaveBeenCalled();
-
     expect(await device.nodes.undoDelete(id)).toBe(true);
     expect(await device.sync()).toBe(true);
     expect(device.types()).toEqual(['node.create', 'document.update']);
     expect(device.server.nodes).toContain(id);
   });
 
-  it('is forgotten after a while if the server never had it', async () => {
+  it('sends what the server never had, with what was made in it', async () => {
     const id = await device.newPage();
-    const other = await device.newPage();
+    await device.write(id, 'Written');
+    const child = generateId(IdType.Page);
+    await device.nodes.insertNode(child, {
+      type: 'page',
+      name: 'In it',
+      parentId: id,
+    });
     await device.nodes.deleteNode(id);
-    expect(await device.sync()).toBe(false);
-    expect([...device.server.nodes]).toContain(other);
-
-    const later = Date.now() + 31_000;
-    const now = vi.spyOn(Date, 'now').mockReturnValue(later);
-    try {
-      expect(await device.sync()).toBe(true);
-    } finally {
-      now.mockRestore();
-    }
+    expect(await device.sync()).toBe(true);
+    expect(device.types()).toEqual([
+      'node.create',
+      'document.update',
+      'node.create',
+      'node.delete',
+    ]);
+    expect(await device.find(child)).toBeDefined();
     expect(await device.queued()).toEqual([]);
-    expect(device.server.nodes).not.toContain(id);
   });
 
-  it('goes on with the upload of a file', async () => {
-    const id = await device.existing(IdType.File, {
-      type: 'file',
-      name: 'photo.png',
-      parentId: device.spaceId,
-      subtype: 'image',
-      originalName: 'photo.png',
-      mimeType: 'image/png',
-      extension: '.png',
-      size: 1,
-      version: 'v',
-      status: 0,
-    } as unknown as NodeAttributes);
-    const now = new Date().toISOString();
-    await device.database
-      .insertInto('local_files')
-      .values({
-        id,
-        version: 'v',
-        path: 'photo.png',
-        created_at: now,
-        opened_at: now,
-        download_status: 2,
-        download_progress: 100,
-        download_retries: 0,
-      } as never)
-      .execute();
-    await device.database
-      .insertInto('uploads')
-      .values({
-        file_id: id,
-        status: 1,
-        retries: 0,
-        created_at: now,
-        progress: 40,
-      })
-      .execute();
-    const upload = () =>
-      device.database.selectFrom('uploads').select('progress').execute();
+  it('works while the server is not known to be out of reach', async () => {
+    const id = await device.page();
+    await device.write(id, 'Written');
     await device.nodes.deleteNode(id);
-    expect(await upload()).toEqual([{ progress: 40 }]);
-    expect(await device.nodes.undoDelete(id)).toBe(true);
-    expect(await upload()).toEqual([{ progress: 40 }]);
+    device.connect(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    expect(await device.sync()).toBe(false);
+    expect(device.post).toHaveBeenCalled();
 
-    // The same when somebody else deletes it.
-    await device.goneOnServer(id);
+    expect(await device.nodes.undoDelete(id)).toBe(true);
+    device.connect(async (mutations) => device.server.sync(mutations));
+    expect(await device.sync()).toBe(true);
+    expect(device.types()).toEqual(['document.update']);
+    expect(device.server.nodes).toContain(id);
+    expect(await device.copies()).toEqual([]);
+  }, 20_000);
+
+  it('works after an error of the server', async () => {
+    const id = await device.page();
+    await device.nodes.deleteNode(id);
+    device.server.refuse(() => MutationStatus.INTERNAL_SERVER_ERROR);
+    expect(await device.sync()).toBe(false);
+    expect(await device.nodes.undoDelete(id)).toBe(true);
+    device.server.refuse(() => undefined);
+    expect(await device.sync()).toBe(true);
+    expect(device.server.nodes).toContain(id);
+  }, 20_000);
+
+  it('says so when the server had taken it, and its answer was lost', async () => {
+    const id = await device.page();
+    await device.write(id, 'Written');
+    await device.nodes.deleteNode(id);
+    device.connect(async (mutations) => {
+      device.server.sync(mutations);
+      throw new TypeError('Failed to fetch');
+    });
+    await device.sync();
+    expect(device.types()).toEqual(['document.update', 'node.delete']);
+    expect(await device.nodes.undoDelete(id)).toBe(true);
+
+    await device.hearOfDeletion(id);
     expect(await device.find(id)).toBeUndefined();
-    expect(await upload()).toEqual([{ progress: 40 }]);
-    expect(
-      await device.database.selectFrom('local_files').select('path').execute()
-    ).toEqual([{ path: 'photo.png' }]);
-    expect(device.deleteFile).not.toHaveBeenCalled();
+    expect(await device.copies()).toContainEqual({
+      type: 'node.undelete',
+      node: expect.objectContaining({ id }),
+    });
+  }, 20_000);
+
+  it('has the edits from before it on the server, for the restore', async () => {
+    const id = await device.page();
+    await device.rename(id, 'After');
+    await device.write(id, 'Written');
+    await device.nodes.deleteNode(id);
+    expect(await device.sync()).toBe(true);
+    expect(device.types()).toEqual([
+      'node.update',
+      'document.update',
+      'node.delete',
+    ]);
+    expect(await device.nodes.undoDelete(id)).toBe(false);
   });
+
+  it('puts aside an edit that could not be sent before it', async () => {
+    const id = await device.page();
+    await device.database.deleteFrom('node_states').execute();
+    await device.rename(id, 'After');
+    expect(await device.queued()).toEqual(['node.edit']);
+    await device.nodes.deleteNode(id);
+    expect(await device.sync()).toBe(true);
+    expect(await device.queued()).toEqual([]);
+    expect(await device.copies()).toEqual([
+      {
+        type: 'node.gone',
+        node: expect.objectContaining({ id, name: 'After' }),
+        content: null,
+      },
+    ]);
+  });
+
+  it('leaves a value that is still to be chosen', async () => {
+    const id = await device.page();
+    await device.keep(id, 'Mine');
+    await device.nodes.deleteNode(id);
+    expect(await device.nodes.undoDelete(id)).toBe(true);
+    expect(await device.keptValues()).toHaveLength(1);
+
+    await device.nodes.deleteNode(id);
+    await device.sync();
+    await device.hearOfDeletion(id);
+    expect(await device.nodes.undoDelete(id)).toBe(false);
+    expect(await device.keptValues()).toEqual([
+      expect.objectContaining({ nodeId: id, mine: 'Mine' }),
+    ]);
+    expect(await device.copies()).toEqual([]);
+  });
+
+  it('leaves a value to choose nowhere that it cannot come back', async () => {
+    device.serverInfo.keepsDeleted = false;
+    const id = await device.page();
+    await device.keep(id, 'Mine');
+    await device.nodes.deleteNode(id);
+    await device.sync();
+    await device.hearOfDeletion(id);
+    expect(await device.keptValues()).toEqual([]);
+  });
+
+  it.each(['the file', 'the page it is in'])(
+    'keeps what is needed to go on sending a file, with %s deleted',
+    async (what) => {
+      const page = await device.page();
+      const id = await device.existing(IdType.File, {
+        type: 'file',
+        name: 'photo.png',
+        parentId: page,
+        subtype: 'image',
+        originalName: 'photo.png',
+        mimeType: 'image/png',
+        extension: '.png',
+        size: 1,
+        version: 'v',
+        status: 0,
+      } as unknown as NodeAttributes);
+      const now = new Date().toISOString();
+      await device.database
+        .insertInto('local_files')
+        .values({
+          id,
+          version: 'v',
+          path: 'photo.png',
+          created_at: now,
+          opened_at: now,
+          download_status: 2,
+          download_progress: 100,
+          download_retries: 0,
+        } as never)
+        .execute();
+      await device.database
+        .insertInto('uploads')
+        .values({
+          file_id: id,
+          status: 1,
+          retries: 0,
+          created_at: now,
+          progress: 40,
+        })
+        .execute();
+      await device.nodes.deleteNode(what === 'the file' ? id : page);
+      await device.sync();
+      await device.hearOfDeletion(id);
+      expect(await device.find(id)).toBeUndefined();
+      const left = async (table: 'uploads' | 'local_files') =>
+        (await device.database.selectFrom(table).selectAll().execute()).length;
+      expect(await left('uploads')).toBe(1);
+      expect(await left('local_files')).toBe(1);
+      expect(device.deleteFile).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('a page that somebody else deleted before its edits were sent', () => {

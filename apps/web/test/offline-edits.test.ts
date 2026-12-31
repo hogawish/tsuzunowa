@@ -134,6 +134,7 @@ const setup = async () => {
       account: {
         token: 'token',
         server: serverInfo,
+        socket: { wake: () => undefined },
         client: {
           post: (url: string, { json }: { json: object }) => ({
             json: async () => server.post(url, json),

@@ -72,23 +72,25 @@ const setup = async () => {
     db: database,
     provider: { getMigrations: async () => workspaceDatabaseMigrations },
   }).migrateToLatest();
-  await database
-    .insertInto('nodes')
-    .values({
-      id: 'photo',
-      root_id: 'space',
-      attributes: JSON.stringify({
-        type: 'file',
-        name: 'photo.png',
-        parentId: 'space',
-        status: FileStatus.Pending,
-      }),
-      created_at: now,
-      created_by: 'author',
-      local_revision: '0',
-      server_revision: '1',
-    })
-    .execute();
+  const addNode = () =>
+    database
+      .insertInto('nodes')
+      .values({
+        id: 'photo',
+        root_id: 'space',
+        attributes: JSON.stringify({
+          type: 'file',
+          name: 'photo.png',
+          parentId: 'space',
+          status: FileStatus.Pending,
+        }),
+        created_at: now,
+        created_by: 'author',
+        local_revision: '0',
+        server_revision: '1',
+      })
+      .execute();
+  await addNode();
   await database
     .insertInto('local_files')
     .values({
@@ -140,7 +142,7 @@ const setup = async () => {
     });
   const read = () =>
     database.selectFrom('uploads').selectAll().executeTakeFirstOrThrow();
-  return { database, server, forgetSentFile, run, read };
+  return { database, server, addNode, forgetSentFile, run, read };
 };
 
 it('waits for room on the server without using up its tries', async () => {

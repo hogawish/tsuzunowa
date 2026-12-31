@@ -46,6 +46,7 @@ import {
   readDocumentContent,
 } from '@colanode/client/lib/undone-changes';
 import { deleteNodeRelations, fetchNodeTree } from '@colanode/client/lib/utils';
+import { MutationError, MutationErrorCode } from '@colanode/client/mutations';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   DownloadStatus,
@@ -80,7 +81,7 @@ import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
 
 const UPDATE_RETRIES_LIMIT = 20;
 // The web app stops waiting for an answer after 30 seconds.
-const UNDO_WAIT = 10_000;
+const UNDO_WAIT = 12_000;
 const MAX_CREATE_BATCH = 16;
 // After this many, the server is out of reach and not a single node at fault.
 const MISSING_STATES_LIMIT = 3;
@@ -215,6 +216,8 @@ export class NodeService {
   // The last revision of what has left a root while this was running. An
   // update read before that can still be on its way, and would bring it back.
   private readonly leftRoots = new Map<string, bigint>();
+  // Whose deletion was taken back while the server may have had it.
+  private readonly unsurelyUndone = new Set<string>();
 
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
@@ -1252,6 +1255,7 @@ export class NodeService {
     }
 
     debug(`Deleted node ${deletedNode.id} with type ${deletedNode.type}`);
+    this.unsurelyUndone.delete(nodeId);
 
     eventBus.publish({
       type: 'node.deleted',
@@ -2596,9 +2600,11 @@ export class NodeService {
 
     // Where it can be restored, what was written here is still sent, to come
     // back with it. Anywhere else the server would only refuse it. Values that
-    // the person was still to choose are never sent.
+    // the person was still to choose are never sent. They stay if the person
+    // deleted it here themselves: they can choose once it is restored.
     const isSent = this.workspace.account.server.keepsDeleted;
-    const values = await takeKeptValues(trx, tombstone.id);
+    const values =
+      deletedNode || !isSent ? await takeKeptValues(trx, tombstone.id) : [];
     const isKept =
       !!deletedNode &&
       ((await dropQueuedChanges(trx, tombstone.id, isSent)) ||
@@ -2614,6 +2620,15 @@ export class NodeService {
         ...(!isKept && { isWaiting: true }),
       });
     }
+    const isUndone =
+      !!deletedNode &&
+      tombstone.deletedBy === this.workspace.userId &&
+      this.unsurelyUndone.has(tombstone.id);
+    if (isUndone)
+      await keepUndoneChange(trx, {
+        type: 'node.undelete',
+        node: mapNode(deletedNode),
+      });
     const isStillSent = isSent && (await isUploading(trx, tombstone.id));
 
     const deletedCollaborations = await trx
@@ -2628,7 +2643,7 @@ export class NodeService {
       ? {
           deletedNode,
           deletedCollaborations,
-          isKept,
+          isKept: isKept || isUndone,
           isStillSent,
         }
       : null;
@@ -2640,6 +2655,7 @@ export class NodeService {
     isKept,
     isStillSent,
   }: ServerNodeDeletion): Promise<void> {
+    this.unsurelyUndone.delete(deletedNode.id);
     if (isKept) {
       eventBus.publish({
         type: 'kept.values.changed',
@@ -2986,7 +3002,11 @@ export class NodeService {
       }
 
       const { id, created_at: createdAt } = deletion;
-      if (this.workspace.mutations.withdraw({ id, createdAt })) {
+      if (this.workspace.mutations.withdraw({ id })) {
+        const isUnsure = this.workspace.mutations.mayBeOnServer({
+          id,
+          createdAt,
+        });
         try {
           const isBack = await this.bringBack(nodeId, async (trx) => {
             const removed = await trx
@@ -3009,6 +3029,7 @@ export class NodeService {
           this.workspace.mutations.putBack(id);
           throw error;
         }
+        if (isUnsure) this.unsurelyUndone.add(nodeId);
         // Edits from before the deletion were waiting behind it, and what
         // others changed since then was not taken in.
         void this.workspace.mutations.scheduleSync();
@@ -3018,8 +3039,9 @@ export class NodeService {
 
       // It is on its way, and only the answer tells what became of it.
       if (Date.now() > until)
-        throw new Error(
-          'Could not undo this now. You can restore it from Trash once you are connected.'
+        throw new MutationError(
+          MutationErrorCode.Unknown,
+          'The server has not answered yet, so this could not be undone. Once you are connected, you can restore it from Trash with your latest edits.'
         );
       await new Promise((resolve) => setTimeout(resolve, 100));
     }

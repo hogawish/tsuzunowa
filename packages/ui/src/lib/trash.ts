@@ -120,7 +120,11 @@ export const isKeptWhenDeleted = (node: { id: string; rootId: string }) =>
   getIdType(node.rootId) === IdType.Space;
 
 const undoDeletion = async (userId: string, nodeIds: string[]) => {
-  // What was not sent yet comes back at once, without the server.
+  let notice: string | number | undefined;
+  const wait = () => (notice ??= toast.loading('Restoring…'));
+  // What was not sent yet comes back at once, without the server. What is
+  // being sent waits for the answer.
+  const waiting = setTimeout(wait, 500);
   const answers: PromiseSettledResult<boolean>[] = [];
   while (answers.length < nodeIds.length)
     answers.push(
@@ -130,6 +134,7 @@ const undoDeletion = async (userId: string, nodeIds: string[]) => {
           .map(async (nodeId) => (await undo(userId, nodeId)).result)
       ))
     );
+  clearTimeout(waiting);
   const reasons = answers.flatMap((answer) =>
     answer.status === 'rejected' ? [readReason(answer.reason)] : []
   );
@@ -139,17 +144,17 @@ const undoDeletion = async (userId: string, nodeIds: string[]) => {
   });
   let movedTo: DeletedNodeResult['movedTo'] = null;
   if (deleted.length > 0) {
-    const notice = toast.loading('Restoring…');
+    const id = wait();
     const results = await restoreAllTrashed(userId, deleted, (done) => {
       if (done < deleted.length)
-        toast.loading(`Restoring… ${done}/${deleted.length}`, { id: notice });
+        toast.loading(`Restoring… ${done}/${deleted.length}`, { id });
     });
-    toast.dismiss(notice);
     for (const result of results) {
       movedTo = result.movedTo ?? movedTo;
       if (result.status === 'failed') reasons.push(result.message!);
     }
   }
+  if (notice !== undefined) toast.dismiss(notice);
   if (reasons.length > 0) {
     toast.error(
       nodeIds.length > 1

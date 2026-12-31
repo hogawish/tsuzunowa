@@ -29,6 +29,7 @@ vi.mock('./account-socket', () => ({
     checkConnection() {}
     reconnect() {}
     close() {}
+    dispose() {}
   },
 }));
 

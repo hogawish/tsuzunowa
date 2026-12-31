@@ -177,13 +177,20 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
     );
     // Nobody can see it or try it again here any more.
     if (
-      output.type !== 'retry' &&
+      output.type === 'success' &&
       !(await this.fetchNode(workspace, upload.file_id))
     ) {
-      await this.deleteUpload(workspace, upload.file_id);
-      await workspace.files.forgetSentFile(upload.file_id);
+      await this.forgetFile(workspace, upload.file_id);
     }
     return output;
+  }
+
+  private async forgetFile(
+    workspace: WorkspaceService,
+    fileId: string
+  ): Promise<void> {
+    await this.deleteUpload(workspace, fileId);
+    await workspace.files.forgetSentFile(fileId);
   }
 
   private async performUpload(
@@ -217,10 +224,10 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
             ms('10 seconds'),
             ms('20 seconds'),
           ],
-          metadata: file && {
-            filename: file.name,
-            contentType: file.mimeType,
-          },
+          // The server has the name of one that was deleted.
+          metadata: file
+            ? { filename: file.name, contentType: file.mimeType }
+            : {},
           headers: {
             Authorization: `Bearer ${account.token}`,
             [ApiHeader.ClientType]: this.app.meta.type,
@@ -305,11 +312,16 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
       }
 
       // It was deleted forever, or it may not be sent any more.
-      if (!file && isRefusedForGood(error)) return { type: 'cancel' };
+      if (!file && isRefusedForGood(error)) {
+        await this.forgetFile(workspace, upload.file_id);
+        return { type: 'cancel' };
+      }
 
-      const newRetries = upload.retries + 1;
+      // Nobody would see that a deleted one failed, so it is not given up.
+      const isGone = !(await this.fetchNode(workspace, upload.file_id));
+      const newRetries = upload.retries + (isGone ? 0 : 1);
 
-      if (newRetries >= UPLOAD_RETRIES_LIMIT) {
+      if (!isGone && newRetries >= UPLOAD_RETRIES_LIMIT) {
         await this.updateUpload(workspace, upload.file_id, {
           status: UploadStatus.Failed,
           completed_at: new Date().toISOString(),

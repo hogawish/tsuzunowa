@@ -1,3 +1,5 @@
+import { HTTPError } from 'ky';
+
 import { WorkspaceMutationHandlerBase } from '@colanode/client/handlers/mutations/workspace-mutation-handler-base';
 import { parseApiError } from '@colanode/client/lib/ky';
 import { readExportWithBackoff } from '@colanode/client/lib/read-export';
@@ -88,7 +90,12 @@ export class NodeTrashMutationHandler
       const parsed = await parseApiError(error);
       if (input.action === 'read' && parsed.code === ApiErrorCode.Forbidden)
         return { action: input.action, result: null };
-      throw new MutationError(MutationErrorCode.ApiError, parsed.message);
+      throw new MutationError(
+        MutationErrorCode.ApiError,
+        input.action === 'restore' && !(error instanceof HTTPError)
+          ? 'The server could not be reached. Once you are connected, you can restore it from Trash.'
+          : parsed.message
+      );
     }
   }
 }
