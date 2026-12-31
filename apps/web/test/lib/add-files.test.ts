@@ -31,6 +31,19 @@ it('says which file was not added, and adds that one when tried again', async ()
   expect(toast.error).toHaveBeenCalledOnce();
 });
 
+it('gives every reason once when several files were not added', async () => {
+  const add = vi
+    .fn(async (_file: { name: string }) => {})
+    .mockRejectedValueOnce(new Error('Too large.'))
+    .mockRejectedValueOnce(new Error('No space left.'))
+    .mockRejectedValueOnce(new Error('Too large.'));
+  await addFiles([{ name: 'one' }, { name: 'two' }, { name: 'three' }], add);
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+    '3 files were not added.',
+    expect.objectContaining({ description: 'Too large. No space left.' })
+  );
+});
+
 it('leaves no file behind that is in no page', async () => {
   const editor = { isDestroyed: false };
   executeMutation.mockImplementationOnce(async () => {

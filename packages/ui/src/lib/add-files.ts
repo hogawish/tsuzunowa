@@ -79,13 +79,15 @@ export const addFiles = async <T extends { name: string }>(
   add: (file: T) => Promise<void>
 ): Promise<void> => {
   const failed: T[] = [];
-  let reason: unknown;
+  const reasons = new Set<string>();
+  let canRetry = false;
   for (const file of files) {
     try {
       await add(file);
     } catch (error) {
       failed.push(file);
-      reason = error;
+      reasons.add(reasonOf(error));
+      if (!(error instanceof PageClosedError)) canRetry = true;
     }
   }
   if (failed.length === 0) return;
@@ -94,10 +96,10 @@ export const addFiles = async <T extends { name: string }>(
       ? `“${failed[0]!.name}” was not added.`
       : `${failed.length} files were not added.`,
     {
-      description: reasonOf(reason),
+      description: [...reasons].join(' '),
       duration: Infinity,
       closeButton: true,
-      ...(!(reason instanceof PageClosedError) && {
+      ...(canRetry && {
         action: {
           label: 'Try again',
           onClick: () => void addFiles(failed, add),
