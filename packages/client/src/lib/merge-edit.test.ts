@@ -98,6 +98,10 @@ describe('one edit on top of what someone else changed meanwhile', () => {
     ['both take out', ['y', 'z'], ['x', 'y', 'z'], ['x', 'y'], ['y']],
     ['one empties, one adds', ['x', 'b'], ['x'], null, ['b']],
     ['one empties, one takes out', ['y'], ['x', 'y'], null, null],
+    ['one takes out, one empties', null, ['x', 'y'], ['y'], null],
+    ['each takes out the other one', ['x'], ['x', 'y'], ['y'], null],
+    ['the same, beside a new one', ['x', 'z'], ['x', 'y'], ['y'], ['z']],
+    ['one empties, one adds first', null, ['x'], ['x', 'a'], ['a']],
     ['nobody else', ['x', 'y'], ['x', 'y'], ['y', 'x'], ['y', 'x']],
   ])('merges a cell with a list: %s', (_name, now, from, to, result) => {
     const cell = (value: string[] | null) =>
@@ -109,6 +113,30 @@ describe('one edit on top of what someone else changed meanwhile', () => {
       fields: value ? { tags: cell(value) } : {},
     });
     expect(mergeEdit(row(now), row(from), row(to))).toEqual(row(result));
+  });
+
+  it.each([
+    ['each takes out the other half', 'a', 'ab', 'b', null],
+    ['one takes out a part, one empties', null, 'ab', 'b', null],
+    ['one empties, one takes out a part', 'a', 'ab', null, null],
+    ['one empties, one adds', 'a note', 'note', null, 'a '],
+    ['one empties, one adds after it', null, 'note', 'note b', ' b'],
+  ])('merges a cell with a text: %s', (_name, now, from, to, result) => {
+    const cell = (value: string | null) =>
+      value === null ? null : { type: 'text' as const, value };
+    expect(
+      mergeFieldValue(cell(now) ?? undefined, cell(from), cell(to))
+    ).toEqual(cell(result));
+    const row = (value: string | null) => ({
+      fields: value === null ? {} : { note: cell(value) },
+    });
+    expect(mergeEdit(row(now), row(from), row(to))).toEqual(row(result));
+  });
+
+  it('keeps an empty value in the form somebody stored', () => {
+    const cell = (value: string) => ({ type: 'text' as const, value });
+    expect(mergeFieldValue(cell('a'), cell('ab'), cell(''))).toEqual(cell(''));
+    expect(mergeFieldValue(cell(''), cell('ab'), cell('b'))).toEqual(cell(''));
   });
 
   it('writes any other list as a whole', () => {

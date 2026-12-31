@@ -75,6 +75,30 @@ describe('record bulk field editing', () => {
     expect(move(list('todo'))).toEqual(list('theirs', 'done'));
     expect(move()).toEqual(list('done'));
   });
+  it('leaves a cell alone that somebody else emptied first', () => {
+    const row: RecordAttributes = {
+      type: 'record',
+      parentId: 'db',
+      databaseId: 'db',
+      name: 'Row',
+      // From before the type of the column was changed.
+      fields: { earlier: { type: 'text', value: 'Human note' } },
+    };
+    const clear = (before: { type: 'number'; value: number } | null) =>
+      setRecordField(
+        row,
+        { databaseId: 'db', fieldId: 'count', before, value: null },
+        {
+          id: 'count',
+          type: 'number',
+          name: 'Count',
+          index: 'a0',
+          previous: [{ id: 'earlier', type: 'text' }],
+        }
+      ).fields;
+    expect(clear({ type: 'number', value: 1 })).toEqual(row.fields);
+    expect(clear(null)).toEqual({});
+  });
   it('rejects a moved record instead of changing another database', () => {
     expect(() =>
       setRecordField(

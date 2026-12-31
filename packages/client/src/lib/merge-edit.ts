@@ -24,8 +24,9 @@ const mergeList = (current: string[], before: string[], after: string[]) => [
 
 /**
  * The text or list of a cell that two people changed, with what both did. Null
- * when it is not one, or when somebody made it a value of another type. An
- * empty cell has no value at all.
+ * when it is not one, or when somebody made it a value of another type. A cell
+ * with nothing left in it has no value, also when neither of them emptied it
+ * alone. One that somebody stored as empty stays in the form they gave it.
  */
 const mergeCell = (current: unknown, before: unknown, after: unknown) => {
   const cells = [current, before, after].filter(
@@ -51,7 +52,9 @@ const mergeCell = (current: unknown, before: unknown, after: unknown) => {
           (from as string[]) ?? [],
           (to as string[]) ?? []
         );
-  return { value: value.length ? { type, value } : (after ?? undefined) };
+  if (value.length) return { value: { type, value } };
+  const empty = to?.length ? (now?.length ? undefined : current) : after;
+  return { value: empty ?? undefined };
 };
 
 const merge = (current: unknown, before: unknown, after: unknown): unknown => {

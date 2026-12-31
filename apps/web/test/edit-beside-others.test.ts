@@ -314,3 +314,21 @@ it('keeps what both typed into the same column', async () => {
   });
   await here.close();
 });
+
+it('empties a cell when each took out the half the other left', async () => {
+  const here = await browser();
+  const cells =
+    (note: string, ...tags: string[]): Edit =>
+    (row: { fields: Record<string, object> }) => {
+      row.fields.note = { type: 'text', value: note };
+      row.fields.tags = { type: 'string_array', value: tags };
+    };
+  await here.edit(recordId, cells('ab', 'x', 'y'));
+  await here.settled(recordId);
+  await here.other(recordId, cells('a', 'x')).deliver();
+  await here.edit(recordId, cells('b', 'y'));
+  expect(await here.settled(recordId)).toHaveProperty('fields', {
+    tel: { type: 'string', value: '0' },
+  });
+  await here.close();
+});
