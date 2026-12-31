@@ -4,9 +4,9 @@ import { MutationMap } from '@colanode/client/mutations';
 import { AppService } from '@colanode/client/services';
 
 import { AccountApprovalMutationHandler } from './accounts/account-approval';
-import { AccountSuspensionMutationHandler } from './accounts/account-suspension';
 import { AccountLogoutMutationHandler } from './accounts/account-logout';
 import { AccountPasswordChangeMutationHandler } from './accounts/account-password-change';
+import { AccountSuspensionMutationHandler } from './accounts/account-suspension';
 import { AccountUpdateMutationHandler } from './accounts/account-update';
 import { AccountVerificationMutationHandler } from './accounts/account-verification';
 import { AgentKeyMutationHandler } from './accounts/agent-key';
@@ -40,6 +40,7 @@ import { EmailRegisterMutationHandler } from './auth/email-register';
 import { EmailVerifyMutationHandler } from './auth/email-verify';
 import { GoogleLoginMutationHandler } from './auth/google-login';
 import { AvatarUploadMutationHandler } from './avatars/avatar-upload';
+import { KeptValueForgetMutationHandler } from './changes/kept-value-forget';
 import { UndoneChangesClearMutationHandler } from './changes/undone-changes-clear';
 import { ChatCreateMutationHandler } from './chats/chat-create';
 import { DocumentRestoreMutationHandler } from './documents/document-restore';
@@ -69,6 +70,7 @@ import { NodeInteractionSeenMutationHandler } from './nodes/node-interaction-see
 import { NodeMoveMutationHandler } from './nodes/node-move';
 import { NodeReactionCreateMutationHandler } from './nodes/node-reaction-create';
 import { NodeReactionDeleteMutationHandler } from './nodes/node-reaction-delete';
+import { NodeTrashMutationHandler } from './nodes/node-trash';
 import { NodeUpdateMutationHandler } from './nodes/node-update';
 import { PageShareMutationHandler } from './nodes/page-share';
 import { RecordFieldSetMutationHandler } from './nodes/record-field-set';
@@ -107,6 +109,7 @@ export const buildMutationHandlerMap = (
     'email.verify': new EmailVerifyMutationHandler(app),
     'google.login': new GoogleLoginMutationHandler(app),
     'node.delete': new NodeDeleteMutationHandler(app),
+    'kept.value.forget': new KeptValueForgetMutationHandler(app),
     'undone.changes.clear': new UndoneChangesClearMutationHandler(app),
     'node.create': new NodeCreateMutationHandler(app),
     'node.duplicate': new NodeDuplicateMutationHandler(app),
@@ -114,6 +117,7 @@ export const buildMutationHandlerMap = (
     'node.move': new NodeMoveMutationHandler(app),
     'field.change': new FieldChangeMutationHandler(app),
     'node.archive': new NodeArchiveMutationHandler(app),
+    'node.trash': new NodeTrashMutationHandler(app),
     'content.review': new ContentReviewMutationHandler(app),
     'notion.migration': new NotionMigrationHandler(app),
     'notion.page-transfer': new NotionPageTransferHandler(app),

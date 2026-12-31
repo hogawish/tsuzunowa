@@ -1,3 +1,4 @@
+export * from './lib/body-forms';
 export * from './lib/constants';
 export * from './lib/files';
 export * from './lib/id';
@@ -66,6 +67,7 @@ export * from './types/database-ahead';
 export * from './types/node-ahead';
 export * from './types/file-ahead';
 export * from './types/field-change';
+export * from './types/deleted-node';
 export * from './types/node-archive';
 export * from './lib/agent-input';
 export * from './lib/cell-text';

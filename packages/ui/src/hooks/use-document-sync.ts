@@ -58,8 +58,8 @@ export const useDocumentSync = (userId: string, documentId: string) => {
         );
       } else if (
         event.type === 'sync.blocked' &&
-        event.document?.userId === userId &&
-        event.document.documentId === documentId
+        event.userId === userId &&
+        event.documentId === documentId
       ) {
         setBlockedStream(event.streamId);
       } else if (event.type === 'sync.blocked.cleared') {

@@ -99,6 +99,18 @@ export const workspaceDownloadsRouteMask = createRouteMask({
   },
 });
 
+export const workspaceTrashRouteMask = createRouteMask({
+  routeTree: routeTree,
+  from: '/workspace/$userId/trash',
+  to: '/$workspaceId/trash',
+  params: (ctx) => {
+    const workspace = collections.workspaces.get(ctx.userId);
+    return {
+      workspaceId: workspace?.workspaceId ?? 'unknown',
+    };
+  },
+});
+
 export const accountSettingsRouteMask = createRouteMask({
   routeTree: routeTree,
   from: '/workspace/$userId/account',
@@ -203,6 +215,7 @@ export const routeMasks = [
   workspaceGroupsRouteMask,
   workspaceUploadsRouteMask,
   workspaceDownloadsRouteMask,
+  workspaceTrashRouteMask,
   accountSettingsRouteMask,
   serverAdministrationRouteMask,
   accountLogoutRouteMask,

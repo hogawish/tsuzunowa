@@ -344,12 +344,15 @@ export type Event =
   | {
       type: 'sync.blocked';
       streamId: string;
-      workspaceName: string;
-      document?: { userId: string; documentId: string };
+      userId: string;
+      /** The body it reads, when it reads only one. */
+      documentId?: string;
     }
   | { type: 'sync.blocked.cleared'; streamId: string }
   /** A change was taken back and kept for the person to decide on. */
   | { type: 'undone.changes.added'; userId: string }
+  /** A value that gave way to somebody else's was kept, or decided on. */
+  | { type: 'kept.values.changed'; userId: string }
   /** Edits were taken out of a body. An open editor still holds them. */
   | {
       type: 'document.updates.undone';

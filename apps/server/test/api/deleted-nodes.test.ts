@@ -10,6 +10,7 @@ import {
 import { database } from '@colanode/server/data/database';
 import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
 import { nodeCleanScanHandler } from '@colanode/server/jobs/node-clean-scan';
+import { config } from '@colanode/server/lib/config';
 import { createDocument, updateDocument } from '@colanode/server/lib/documents';
 import { fetchNode, persistNodeCreation } from '@colanode/server/lib/nodes';
 import * as uploadCleanup from '@colanode/server/lib/storage/upload-cleanup';
@@ -31,12 +32,17 @@ import {
 
 const app = buildTestApp();
 
+// What is kept in the trash has tests of its own.
+const { days } = config.trash;
+
 beforeAll(async () => {
+  config.trash.days = 0;
   await app.ready();
   vi.spyOn(jobService, 'addJob').mockResolvedValue(undefined);
 });
 
 afterAll(async () => {
+  config.trash.days = days;
   vi.restoreAllMocks();
   await app.close();
 });

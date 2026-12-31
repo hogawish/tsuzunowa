@@ -205,6 +205,11 @@ export const mountDatabase = async ({
             ? true
             : [];
     },
+    executeQueryAndSubscribe: async (_: string, input: { type: string }) => {
+      const answer = query?.(input);
+      if (answer === undefined) throw new Error('No answer');
+      return answer;
+    },
     executeMutation: mutate,
   });
   vi.stubGlobal('eventBus', {

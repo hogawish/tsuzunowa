@@ -325,7 +325,7 @@ const tryUpdateDocumentFromMutation = async (
     previous.rootId === node.root_id
       ? previous
       : undefined;
-  const ydoc = cached?.ydoc ?? new YDoc();
+  const ydoc = cached?.ydoc ?? new YDoc(null, mutation.documentId);
   let updateBytes = cached?.updateBytes ?? 0;
   if (!cached) {
     const documentUpdates = await database
@@ -340,7 +340,12 @@ const tryUpdateDocumentFromMutation = async (
   }
 
   const delta = decodeState(mutation.data);
-  ydoc.applyUpdate(delta);
+  const applied = ydoc.applyEdit(delta, mutation.form);
+  // The device keeps it, and a newer app there makes it anew.
+  if (applied === 'wait')
+    return { type: 'success', output: MutationStatus.INTERNAL_SERVER_ERROR };
+  if (applied === 'refused')
+    return { type: 'success', output: MutationStatus.BAD_REQUEST };
   updateBytes += delta.byteLength;
   const content = ydoc.getObject<DocumentContent>();
 
@@ -499,7 +504,7 @@ const tryUpdateDocument = async (
     .selectAll()
     .execute();
 
-  const ydoc = new YDoc();
+  const ydoc = new YDoc(null, input.documentId);
   for (const update of documentUpdates) {
     ydoc.applyUpdate(update.data);
   }

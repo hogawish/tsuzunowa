@@ -2,6 +2,7 @@ import { getIdType, IdType, type NodeAttributes } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { JobHandler } from '@colanode/server/jobs';
+import { anyOf, collectDeletion } from '@colanode/server/lib/deleted-nodes';
 import { updateDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { createLogger } from '@colanode/server/lib/logger';
@@ -45,18 +46,72 @@ export const nodeCleanHandler: JobHandler<NodeCleanInput> = async (input) => {
     return;
   }
 
+  const kept = await database
+    .selectFrom('deleted_nodes')
+    .innerJoin(
+      'node_deletions',
+      'node_deletions.node_id',
+      'deleted_nodes.deletion_id'
+    )
+    .select(['node_deletions.node_id', 'node_deletions.purging_at'])
+    .where('deleted_nodes.id', '=', input.nodeId)
+    .executeTakeFirst();
+  if (kept) {
+    await collectDeletion(kept.node_id);
+    if (kept.purging_at) await purgeDeletion(kept.node_id);
+    return;
+  }
+
   const isOutOfBody = await cleanNodeFromDocument(input);
 
   let isComplete = true;
   let nodeIds = await deleteDescendants(input);
   while (nodeIds) {
-    if (nodeIds.length > 0 && !(await cleanNodes(nodeIds))) isComplete = false;
+    if (nodeIds.length > 0 && (await cleanNodes(nodeIds)).size > 0)
+      isComplete = false;
     nodeIds = await deleteDescendants(input);
   }
 
-  if (!(await cleanNodes([input.nodeId], isOutOfBody))) isComplete = false;
+  if ((await cleanNodes([input.nodeId], isOutOfBody)).size > 0)
+    isComplete = false;
   if (!isComplete)
     throw new Error(`The cleanup of node ${input.nodeId} is not finished.`);
+};
+
+/**
+ * Deletes what was in the trash forever. The rows there go last, so that it
+ * can stop at any point and be run again.
+ */
+const purgeDeletion = async (deletionId: string) => {
+  let isComplete = true;
+  for (let after = ''; ; ) {
+    const nodes = await database
+      .selectFrom('deleted_nodes')
+      .select('id')
+      .where('deletion_id', '=', deletionId)
+      .where('id', '>', after)
+      .orderBy('id')
+      .limit(BATCH_SIZE)
+      .execute();
+    if (nodes.length === 0) break;
+    after = nodes.at(-1)!.id;
+    const left = await cleanNodes(nodes.map(({ id }) => id));
+    if (left.size > 0) isComplete = false;
+    await database
+      .deleteFrom('deleted_nodes')
+      .where(
+        'id',
+        '=',
+        anyOf(nodes.map(({ id }) => id).filter((id) => !left.has(id)))
+      )
+      .execute();
+  }
+  if (!isComplete)
+    throw new Error(`The cleanup of node ${deletionId} is not finished.`);
+  await database
+    .deleteFrom('node_deletions')
+    .where('node_id', '=', deletionId)
+    .execute();
 };
 
 /**
@@ -158,11 +213,11 @@ const deleteDescendants = async (
   return nodes.map(({ id }) => id);
 };
 
-/** Returns whether nothing is left of the nodes. */
+/** Returns the nodes of which something is left. */
 const cleanNodes = async (
   nodeIds: string[],
   isOutOfBody = true
-): Promise<boolean> => {
+): Promise<Set<string>> => {
   const withFiles = await cleanNodeFiles(nodeIds);
   await cleanNodeRelations(nodeIds);
 
@@ -174,7 +229,7 @@ const cleanNodes = async (
       .deleteFrom('node_updates')
       .where('node_id', 'in', finished)
       .execute();
-  return finished.length === nodeIds.length;
+  return new Set(nodeIds.filter((id) => !finished.includes(id)));
 };
 
 const cleanNodeRelations = async (nodeIds: string[]) => {

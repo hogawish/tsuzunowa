@@ -166,7 +166,7 @@ export const mapMutation = (row: SelectMutation): Mutation => {
     type: row.type,
     data: JSON.parse(row.data),
     createdAt: row.created_at,
-  };
+  } as Mutation;
 };
 
 export const mapNodeReaction = (row: SelectNodeReaction): NodeReaction => {

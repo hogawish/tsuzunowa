@@ -21,6 +21,9 @@ const state = vi.hoisted(() => ({
   manualSort: false,
   order: [] as string[],
 }));
+vi.mock('@colanode/ui/hooks/use-kept-values', () => ({
+  useKeptValues: () => [],
+}));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ userId: 'human' }),
 }));
