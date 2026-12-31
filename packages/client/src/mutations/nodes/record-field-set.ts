@@ -7,6 +7,11 @@ export type RecordFieldSetMutationInput = {
   recordId: string;
   databaseId: string;
   fieldId: string;
+  /**
+   * What the person saw when they chose the value. Null is an empty cell. A tab
+   * with an older app leaves it out, and its value is written as a whole.
+   */
+  before?: FieldValue | null;
   value: FieldValue | null;
 };
 

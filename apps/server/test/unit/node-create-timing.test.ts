@@ -11,6 +11,7 @@ import {
 import { YDoc } from '@colanode/crdt';
 import { createNodesTable } from '@colanode/server/data/migrations/00005-create-nodes-table';
 import { createNodeUpdatesTable } from '@colanode/server/data/migrations/00006-create-node-updates-table';
+import { createNodeTombstonesTable } from '@colanode/server/data/migrations/00009-create-node-tombstones-table';
 import { createNodePathsTable } from '@colanode/server/data/migrations/00010-create-node-paths-table';
 import { coordinateNodePathWrites } from '@colanode/server/data/migrations/00046-coordinate-node-path-writes';
 import { createNodesMetadataIndex } from '@colanode/server/data/migrations/00052-create-nodes-metadata-index';
@@ -62,6 +63,7 @@ beforeAll(async () => {
   await createNodesTable.up!(db);
   await createNodeUpdatesTable.up!(db);
   await createNodePathsTable.up!(db);
+  await createNodeTombstonesTable.up!(db);
   await coordinateNodePathWrites.up!(db);
   await createNodesMetadataIndex.up!(db);
   await db

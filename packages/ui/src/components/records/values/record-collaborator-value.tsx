@@ -1,11 +1,8 @@
 import { inArray, useLiveQuery } from '@tanstack/react-db';
 import { X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 
-import {
-  CollaboratorFieldAttributes,
-  StringArrayFieldValue,
-} from '@colanode/core';
+import { CollaboratorFieldAttributes } from '@colanode/core';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { Badge } from '@colanode/ui/components/ui/badge';
 import {
@@ -17,7 +14,7 @@ import { Separator } from '@colanode/ui/components/ui/separator';
 import { UserSearch } from '@colanode/ui/components/users/user-search';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { useRecordField } from '@colanode/ui/hooks/use-record-field';
+import { useRecordList } from '@colanode/ui/hooks/use-record-list';
 
 interface CollaboratorBadgeProps {
   id: string;
@@ -45,15 +42,10 @@ export const RecordCollaboratorValue = ({
 }: RecordCollaboratorValueProps) => {
   const workspace = useWorkspace();
   const record = useRecord();
-  const { value, setValue, clearValue } = useRecordField<StringArrayFieldValue>(
-    {
-      field,
-    }
-  );
+  const { ids: collaboratorIds, setListed } = useRecordList(field);
 
   const [open, setOpen] = useState(false);
 
-  const collaboratorIds = useMemo(() => value?.value ?? [], [value]);
   const collaboratorsQuery = useLiveQuery(
     (q) =>
       q
@@ -119,18 +111,7 @@ export const RecordCollaboratorValue = ({
                     onClick={() => {
                       if (!record.canEdit || readOnly) return;
 
-                      const newCollaborators = collaboratorIds.filter(
-                        (id) => id !== collaborator.id
-                      );
-
-                      if (newCollaborators.length === 0) {
-                        clearValue();
-                      } else {
-                        setValue({
-                          type: 'string_array',
-                          value: newCollaborators,
-                        });
-                      }
+                      setListed(collaborator.id, false);
                     }}
                   />
                 )}
@@ -145,18 +126,7 @@ export const RecordCollaboratorValue = ({
             onSelect={(user) => {
               if (!record.canEdit || readOnly) return;
 
-              const newCollaborators = collaboratorIds.includes(user.id)
-                ? collaboratorIds.filter((id) => id !== user.id)
-                : [...collaboratorIds, user.id];
-
-              if (newCollaborators.length === 0) {
-                clearValue();
-              } else {
-                setValue({
-                  type: 'string_array',
-                  value: newCollaborators,
-                });
-              }
+              setListed(user.id, !collaboratorIds.includes(user.id));
 
               setOpen(false);
             }}

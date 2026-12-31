@@ -1,4 +1,4 @@
-import { debounceStrategy, usePacedMutations } from '@tanstack/react-db';
+import { usePacedMutations } from '@tanstack/react-db';
 import { ArrowDownAz, ArrowDownZa, Filter, Type } from 'lucide-react';
 import { Resizable } from 're-resizable';
 import { useRef, useState } from 'react';
@@ -17,6 +17,7 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
+import { saveWhileTyping } from '@colanode/ui/lib/typing-saves';
 import { cn } from '@colanode/ui/lib/utils';
 
 export const TableViewNameHeader = () => {
@@ -43,7 +44,7 @@ export const TableViewNameHeader = () => {
     mutationFn: async ({ transaction }) => {
       await applyNodeTransaction(workspace.userId, transaction);
     },
-    strategy: debounceStrategy({ wait: 500 }),
+    strategy: saveWhileTyping(),
   });
 
   const [dropMonitor, dropRef] = useDrop({

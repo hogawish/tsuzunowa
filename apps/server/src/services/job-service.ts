@@ -41,6 +41,13 @@ class JobService {
     });
 
     await this.initRecurringJobs();
+    // Redis can come back without what it held. Nothing else would start the
+    // recurring jobs again.
+    (await this.jobQueue.client).on('ready', () => {
+      this.initRecurringJobs().catch((error) =>
+        logger.warn(error, 'Could not set up the recurring jobs again')
+      );
+    });
   }
 
   public async initWorker() {
@@ -54,6 +61,10 @@ class JobService {
         url: config.redis.url,
         db: config.redis.db,
       },
+    });
+
+    this.jobWorker.on('error', (error) => {
+      logger.error(error, `Job worker error`);
     });
   }
 
@@ -113,6 +124,15 @@ class JobService {
       {
         name: 'notion.sync.scan',
         data: { type: 'notion.sync.scan' } satisfies JobInput,
+        opts: { removeOnFail: 20 },
+      }
+    );
+    await this.jobQueue?.upsertJobScheduler(
+      'node.clean.scan',
+      { every: 600000 },
+      {
+        name: 'node.clean.scan',
+        data: { type: 'node.clean.scan' } satisfies JobInput,
         opts: { removeOnFail: 20 },
       }
     );
@@ -184,7 +204,7 @@ class JobService {
 
     const id = 'node.updates.merge';
     if (config.jobs.nodeUpdatesMerge.enabled) {
-      this.jobQueue.upsertJobScheduler(
+      await this.jobQueue.upsertJobScheduler(
         id,
         { pattern: config.jobs.nodeUpdatesMerge.cron },
         {
@@ -194,7 +214,7 @@ class JobService {
       );
       return;
     } else {
-      this.jobQueue.removeJobScheduler(id);
+      await this.jobQueue.removeJobScheduler(id);
     }
   }
 
@@ -205,7 +225,7 @@ class JobService {
 
     const id = 'document.updates.merge';
     if (config.jobs.documentUpdatesMerge.enabled) {
-      this.jobQueue.upsertJobScheduler(
+      await this.jobQueue.upsertJobScheduler(
         'document.updates.merge',
         { pattern: config.jobs.documentUpdatesMerge.cron },
         {
@@ -214,7 +234,7 @@ class JobService {
         }
       );
     } else {
-      this.jobQueue.removeJobScheduler(id);
+      await this.jobQueue.removeJobScheduler(id);
     }
   }
 
@@ -225,7 +245,7 @@ class JobService {
 
     const id = 'cleanup';
     if (config.jobs.cleanup.enabled) {
-      this.jobQueue.upsertJobScheduler(
+      await this.jobQueue.upsertJobScheduler(
         id,
         { pattern: config.jobs.cleanup.cron },
         {
@@ -234,7 +254,7 @@ class JobService {
         }
       );
     } else {
-      this.jobQueue.removeJobScheduler(id);
+      await this.jobQueue.removeJobScheduler(id);
     }
   }
 }

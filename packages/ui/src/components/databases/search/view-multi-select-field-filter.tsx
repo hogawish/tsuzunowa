@@ -25,6 +25,7 @@ import { useViewFilter } from '@colanode/ui/hooks/use-view-filter';
 import {
   selectFieldFilterOperators,
   withNotConverted,
+  getOrderedSelectOptions,
 } from '@colanode/ui/lib/databases';
 
 interface ViewMultiSelectFieldFilterProps {
@@ -49,7 +50,7 @@ export const ViewMultiSelectFieldFilter = ({
     viewId: view.id,
     filterId: filter.id,
   });
-  const selectOptions = Object.values(field.options ?? {});
+  const selectOptions = getOrderedSelectOptions(field);
   const operators = withNotConverted(selectFieldFilterOperators, field);
   const operator =
     operators.find((operator) => operator.value === filter.operator) ??
