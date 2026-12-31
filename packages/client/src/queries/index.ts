@@ -4,6 +4,7 @@ export * from './accounts/account-list';
 export * from './accounts/account-unsent-changes';
 export * from './accounts/access-monitor';
 export * from './accounts/account-approvals';
+export * from './accounts/workspace-requests';
 export * from './accounts/account-suspensions';
 export * from './users/user-previous-access';
 export * from './accounts/account-verification';

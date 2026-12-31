@@ -22,6 +22,7 @@ import type {
   IpRestrictionState,
   SpaceDownloads,
   StoredResults,
+  WorkspaceRequestState,
 } from '@colanode/core';
 import {
   NodeAttributes,
@@ -470,6 +471,34 @@ interface WorkspaceCreationAuditTable {
   allowed: ColumnType<boolean, boolean, never>;
   changed_by: ColumnType<string, string, never>;
   changed_at: ColumnType<Date, never, never>;
+}
+
+/** One row for each request. It is kept as the record of what was decided. */
+interface WorkspaceRequestTable {
+  sequence: GeneratedAlways<string>;
+  id: ColumnType<string, string, never>;
+  account_id: ColumnType<string, string, never>;
+  name: ColumnType<string, string, never>;
+  purpose: ColumnType<string, string, never>;
+  /** The workspace on a device. Null for a new, empty one. */
+  source_id: ColumnType<string | null, string | null, never>;
+  item_count: ColumnType<string, number, never>;
+  file_count: ColumnType<string, number, never>;
+  file_bytes: ColumnType<string, number, never>;
+  allowed_items: ColumnType<string | null, never, number>;
+  allowed_bytes: ColumnType<string | null, never, number>;
+  /** An approval that was not used in time is told by `expires_at`. */
+  state: Exclude<WorkspaceRequestState, 'expired'>;
+  reason: ColumnType<string | null, never, string>;
+  created_at: ColumnType<Date, Date, never>;
+  /** Who approved or returned it. */
+  decided_by: ColumnType<string | null, never, string>;
+  decided_at: ColumnType<Date | null, never, Date>;
+  /** Who withdrew it or took the approval back. */
+  ended_by: ColumnType<string | null, never, string>;
+  ended_at: ColumnType<Date | null, never, Date>;
+  expires_at: ColumnType<Date | null, never, Date>;
+  workspace_id: ColumnType<string | null, never, string>;
 }
 
 interface ServerOperatorTable {
@@ -957,6 +986,7 @@ export interface DatabaseSchema {
   server_operator_visits: ServerOperatorVisitTable;
   server_setup: ServerSetupTable;
   workspace_creation_audit: WorkspaceCreationAuditTable;
+  workspace_requests: WorkspaceRequestTable;
   workspace_space_creators: WorkspaceSpaceCreatorTable;
   space_download_limits: SpaceDownloadLimitTable;
   accounts: AccountTable;

@@ -56,10 +56,23 @@ export const SidebarSettings = () => {
       gcTime: 0,
     }
   );
+  const workspaceRequests = useQuery(
+    {
+      type: 'workspace.requests',
+      accountId: workspace.accountId,
+      list: 'waiting',
+    },
+    {
+      enabled: isServerOperator,
+      retry: false,
+      refetchInterval: 30_000,
+      gcTime: 0,
+    }
+  );
   const approvalCount =
-    pendingApproval.data?.operation === 'pending'
+    (pendingApproval.data?.operation === 'pending'
       ? pendingApproval.data.page.count
-      : 0;
+      : 0) + (workspaceRequests.data?.waiting ?? 0);
 
   const pendingUploadsQuery = useLiveQuery(
     (q) =>

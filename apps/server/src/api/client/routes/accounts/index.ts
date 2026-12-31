@@ -6,6 +6,7 @@ import {
   canManageWorkspaceCreation,
   readPersonalWorkspaceAllowance,
 } from '@colanode/server/lib/creation-policy';
+import { canRequestWorkspace } from '@colanode/server/lib/workspace-requests';
 
 import { accessMonitorRoutes } from './access-monitor';
 import { accountApprovalRoutes } from './account-approvals';
@@ -26,6 +27,10 @@ import { serverOperatorRoutes } from './server-operators';
 import { serverStorageRoutes } from './server-storage';
 import { serverUsageRoutes } from './server-usage';
 import { workspaceCreationGrantRoutes } from './workspace-creation-grants';
+import {
+  ownWorkspaceRequestRoutes,
+  workspaceRequestRoutes,
+} from './workspace-requests';
 
 export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
   instance.register((subInstance) => {
@@ -34,20 +39,32 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     subInstance.get('/creation-capabilities', async (request, reply) => {
       reply.header('Cache-Control', 'private, no-store');
       const accountId = request.account.id;
-      const [createWorkspace, manageWorkspaceCreation, personalWorkspace] =
-        await Promise.all([
-          canCreateWorkspace(accountId),
-          canManageWorkspaceCreation(accountId),
-          readPersonalWorkspaceAllowance(accountId),
-        ]);
+      const [
+        createWorkspace,
+        manageWorkspaceCreation,
+        personalWorkspace,
+        requestWorkspace,
+      ] = await Promise.all([
+        canCreateWorkspace(accountId),
+        canManageWorkspaceCreation(accountId),
+        readPersonalWorkspaceAllowance(accountId),
+        canRequestWorkspace(accountId),
+      ]);
       return {
         createWorkspace,
         ...(personalWorkspace && { personalWorkspace }),
         ...(manageWorkspaceCreation && { manageWorkspaceCreation }),
+        ...(requestWorkspace && { requestWorkspace }),
       };
     });
     subInstance.register(workspaceCreationGrantRoutes, {
       prefix: '/workspace-creation-grants',
+    });
+    subInstance.register(ownWorkspaceRequestRoutes, {
+      prefix: '/workspace-requests',
+    });
+    subInstance.register(workspaceRequestRoutes, {
+      prefix: '/server-administration/workspace-requests',
     });
     subInstance.register(adminManagementRoutes, {
       prefix: '/server-administration/management-keys',

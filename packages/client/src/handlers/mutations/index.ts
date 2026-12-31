@@ -27,6 +27,10 @@ import {
 } from './accounts/server-operators';
 import { ServerStorageMutationHandler } from './accounts/server-storage';
 import { WorkspaceCreationGrantMutationHandler } from './accounts/workspace-creation-grant';
+import {
+  WorkspaceRequestDecisionMutationHandler,
+  WorkspaceRequestMutationHandler,
+} from './accounts/workspace-requests';
 import { BrowserStorageClearMutationHandler } from './apps/browser-storage-clear';
 import { MetadataDeleteMutationHandler } from './apps/metadata-delete';
 import { MetadataUpdateMutationHandler } from './apps/metadata-update';
@@ -158,6 +162,10 @@ export const buildMutationHandlerMap = (
     'account.update': new AccountUpdateMutationHandler(app),
     'account.password.change': new AccountPasswordChangeMutationHandler(app),
     'account.approval': new AccountApprovalMutationHandler(app),
+    'workspace.request': new WorkspaceRequestMutationHandler(app),
+    'workspace.request.decide': new WorkspaceRequestDecisionMutationHandler(
+      app
+    ),
     'account.suspension': new AccountSuspensionMutationHandler(app),
     'account.verification-settings.change':
       new AccountVerificationMutationHandler(app),

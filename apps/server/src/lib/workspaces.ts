@@ -31,10 +31,13 @@ export const createWorkspace = async (
   input: WorkspaceCreateInput,
   {
     onSignIn = false,
+    isApproved = false,
     authorize,
     onCreated,
   }: {
     onSignIn?: boolean;
+    /** An administrator decided on this one, in `authorize`. */
+    isApproved?: boolean;
     authorize?: (tx: Transaction<DatabaseSchema>) => Promise<boolean>;
     onCreated?: (
       tx: Transaction<DatabaseSchema>,
@@ -97,7 +100,7 @@ export const createWorkspace = async (
         : undefined;
     if (personal) {
       if (personal.used >= personal.limit) return 'personal-limit' as const;
-    } else if (!(await canCreateWorkspace(account.id, tx))) {
+    } else if (!isApproved && !(await canCreateWorkspace(account.id, tx))) {
       return null;
     }
 

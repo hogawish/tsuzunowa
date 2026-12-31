@@ -284,6 +284,7 @@ describe('personal Workspace policy', () => {
     });
     expect(caps.json()).toEqual({
       createWorkspace: false,
+      requestWorkspace: true,
       personalWorkspace: { used: 1, limit: 1 },
     });
 
@@ -575,6 +576,7 @@ describe('server-managed Workspace creation grants', () => {
     ).toBe(200);
     expect((await getCapabilities(session.token)).json()).toEqual({
       createWorkspace: false,
+      requestWorkspace: true,
     });
     expect((await postWorkspace(session.token)).statusCode).toBe(403);
     expect((await login(recipient.email)).workspaces).toHaveLength(1);
