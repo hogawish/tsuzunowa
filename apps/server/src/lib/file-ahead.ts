@@ -10,17 +10,15 @@ import { database } from '@colanode/server/data/database';
 import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
 import { readNodesAhead } from '@colanode/server/lib/database-ahead';
 import { canSyncRoot } from '@colanode/server/lib/groups';
+import { readSyncPosition } from '@colanode/server/lib/sync-position';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 const filesPerAnswer = 100;
 const filesPerRead = 25;
 
-export const readFilePosition = async (): Promise<string> => {
-  const { rows } = await sql<{ revision: string }>`
-    select last_value::text as revision from node_updates_revision_sequence
-  `.execute(database);
-  return rows[0]!.revision;
-};
+/** Files that are being added now are left to the stream. */
+export const readFilePosition = async (): Promise<string> =>
+  (await readSyncPosition('node_updates', null)).revision;
 
 /**
  * The files a device left out of its first sync, once something that shows

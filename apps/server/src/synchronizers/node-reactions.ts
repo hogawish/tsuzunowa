@@ -47,12 +47,14 @@ export class NodeReactionSynchronizer extends BaseSynchronizer<SyncNodeReactions
     this.status = 'fetching';
 
     try {
+      const position = await this.readPosition('node_reactions', this.input.rootId);
       const nodeReactions = await database
         .selectFrom('node_reactions')
         .selectAll()
         .where('root_id', '=', this.input.rootId)
         .where('workspace_id', '=', this.user.workspaceId)
         .where('revision', '>', this.cursor)
+        .where('revision', '<=', position)
         .where(
           chatPolicyAllowsNode(
             sql.ref('node_reactions.node_id'),

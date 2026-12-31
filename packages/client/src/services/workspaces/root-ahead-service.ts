@@ -1,3 +1,4 @@
+import { UnsavedNodesError } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import { createDebugger, nodeCatchUpPageSize } from '@colanode/core';
 
@@ -103,8 +104,12 @@ export class RootAheadService {
       for (const id of rootIds) this.attempts.delete(id);
     } catch (error) {
       debug(`Could not read spaces ahead: ${error}`);
-      for (const id of rootIds)
-        if (canContinue(id) && isWorthRetrying(error)) this.retryLater(id);
+      const failed =
+        error instanceof UnsavedNodesError ? new Set(error.nodeIds) : undefined;
+      for (const id of rootIds) {
+        if (failed && !failed.has(id)) this.attempts.delete(id);
+        else if (canContinue(id) && isWorthRetrying(error)) this.retryLater(id);
+      }
     } finally {
       for (const id of rootIds) this.requests.delete(id);
     }

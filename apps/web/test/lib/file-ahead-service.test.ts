@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import type { SQLInputValue } from 'node:sqlite';
 
-import { Kysely, Migrator, SqliteDialect } from 'kysely';
+import { Kysely, Migrator, sql, SqliteDialect } from 'kysely';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspace/migrations';
@@ -219,6 +219,38 @@ it('asks once for what a page holds, and never again', async () => {
   f.server.down = true;
   expect(await f.service.fetch('parent', pageId)).toBe('ready');
   expect(f.post).toHaveBeenCalledTimes(1);
+});
+
+it('asks again for a file that could not be stored, and only for its page', async () => {
+  const otherPage = generateId(IdType.Page);
+  const always = () => true;
+  await f.workspace.nodes.createNodesAhead(
+    [whole(otherPage, { type: 'page', parentId: rootId, name: 'Other' })],
+    always,
+    always
+  );
+  const [refused, stored] = [buildFile(), buildFile()];
+  f.server.files = [refused, stored];
+  await sql
+    .raw(
+      `CREATE TEMP TRIGGER refuse_file BEFORE INSERT ON nodes
+       WHEN NEW.id = '${refused.id}'
+       BEGIN SELECT RAISE(ABORT, 'refused'); END`
+    )
+    .execute(f.database);
+  expect(
+    await Promise.all([
+      f.service.fetch('parent', pageId),
+      f.service.fetch('parent', otherPage),
+    ])
+  ).toEqual(['failed', 'ready']);
+  expect(await f.service.fetch('id', refused.id)).toBe('failed');
+  // The others are here all the same.
+  expect(await f.heldFiles()).toEqual([stored.id]);
+
+  await sql`DROP TRIGGER refuse_file`.execute(f.database);
+  expect(await f.service.fetch('parent', pageId)).toBe('ready');
+  expect(await f.heldFiles()).toHaveLength(2);
 });
 
 it('puts the files of one page in one request', async () => {

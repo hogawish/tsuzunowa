@@ -46,12 +46,14 @@ export class CollaborationSynchronizer extends BaseSynchronizer<SyncCollaboratio
 
     this.status = 'fetching';
     try {
+      const position = await this.readPosition('collaborations', this.user.workspaceId);
       const collaborations = await database
         .selectFrom('collaborations')
         .selectAll()
         .where('collaborator_id', '=', this.user.userId)
         .where('workspace_id', '=', this.user.workspaceId)
         .where('revision', '>', this.cursor)
+        .where('revision', '<=', position)
         .where(
           chatPolicyAllowsNode(
             sql.ref('collaborations.node_id'),

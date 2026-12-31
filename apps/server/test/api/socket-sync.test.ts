@@ -3,7 +3,13 @@ import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 
-import type { Message, SynchronizerInputMessage } from '@colanode/core';
+import {
+  generateId,
+  IdType,
+  type Message,
+  type SynchronizerInputMessage,
+} from '@colanode/core';
+import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { redis } from '@colanode/server/data/redis';
 import { createDocument } from '@colanode/server/lib/documents';
@@ -136,6 +142,76 @@ it('sends an empty node completion only to a client that requested it', async ()
     emitter.emit('close');
   }
 });
+
+it.each(['commit', 'rollback'] as const)(
+  'sends what waited for a transaction after its %s, without another event',
+  async (end) => {
+    const account = await createAccount();
+    const { device } = await createDevice({ accountId: account.id });
+    const workspace = await createWorkspace({ createdBy: account.id });
+    const user = await createUser({
+      workspaceId: workspace.id,
+      account,
+      role: 'owner',
+    });
+    const scope = { workspaceId: workspace.id, userId: user.id };
+    const rootId = await createSpaceNode(scope);
+    const { revision: cursor } = await database
+      .selectFrom('node_updates')
+      .select('revision')
+      .where('root_id', '=', rootId)
+      .executeTakeFirstOrThrow();
+    const emitter = new TestSocket();
+    new SocketConnection(
+      { id: 'held-test', accountId: account.id, deviceId: device.id, client },
+      emitter as unknown as WebSocket,
+      () => {}
+    );
+    const trx = await database.startTransaction().execute();
+    try {
+      const slowId = generateId(IdType.Page);
+      await trx
+        .insertInto('node_updates')
+        .values({
+          id: generateId(IdType.Update),
+          node_id: slowId,
+          root_id: rootId,
+          workspace_id: workspace.id,
+          data: new YDoc().getState(),
+          created_at: new Date(),
+          created_by: user.id,
+        })
+        .execute();
+      const quickId = await createPageNode({
+        ...scope,
+        parentId: rootId,
+        rootId,
+      });
+      const input: SynchronizerInputMessage = {
+        type: 'synchronizer.input',
+        id: 'held',
+        userId: user.id,
+        cursor,
+        input: { type: 'node.updates', rootId },
+      };
+      emitter.emit('message', Buffer.from(JSON.stringify(input)));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(emitter.messages).toEqual([]);
+
+      await trx[end]().execute();
+      await vi.waitFor(() => expect(emitter.messages).toHaveLength(1), 3_000);
+      expect(emitter.messages[0]).toMatchObject({
+        id: 'held',
+        items: [...(end === 'commit' ? [slowId] : []), quickId].map(
+          (nodeId) => ({ data: { nodeId } })
+        ),
+      });
+    } finally {
+      if (!trx.isCommitted && !trx.isRolledBack) await trx.rollback().execute();
+      emitter.emit('close');
+    }
+  }
+);
 
 it('refuses a socket ticket issued before its device was deleted', async () => {
   const account = await createAccount();

@@ -230,6 +230,15 @@ sequenceDiagram
 - **Receiving works by position.** Every stored change gets a `revision` number.
   The client remembers the last one it read in its `cursors` table and asks for
   what comes after it.
+- **The server never reads past a change that is still being saved.** Revisions
+  are handed out before a change is committed, so a lower one can appear after a
+  higher one. Whoever writes says from which revision on
+  (`hold_sync_position` in the database), and the streams stop there. Code that
+  takes a revision itself has to call it first: see
+  [`sync-position.ts`](../apps/server/src/lib/sync-position.ts).
+- **A device compares once what it has with the server.** This brings back what
+  it missed before the server did that. See
+  [`sync-repair-service.ts`](../packages/client/src/services/workspaces/sync-repair-service.ts).
 - **In the browser, a page's body is synchronized while the page is open.** Its
   title and properties are synchronized for the whole Space. Desktop and mobile
   synchronize every body, and so does the browser if the server setting
