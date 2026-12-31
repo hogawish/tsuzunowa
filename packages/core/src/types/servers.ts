@@ -1,5 +1,7 @@
 import { z } from 'zod/v4';
 
+import { serverSignInProviderSchema } from '@colanode/core/types/sign-in-provider';
+
 // These URLs are public connection information, never credential containers.
 export const bridgeBaseUrlSchema = z
   .string()
@@ -37,6 +39,8 @@ export const serverGoogleConfigSchema = z.discriminatedUnion('enabled', [
 
 export const serverAccountConfigSchema = z.object({
   google: serverGoogleConfigSchema,
+  /** Left out on a server without a sign-in provider. */
+  provider: serverSignInProviderSchema.optional(),
 });
 
 export const serverAppearanceSchema = z.object({

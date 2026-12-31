@@ -23,6 +23,7 @@ import { setTransactionActor } from '@colanode/server/lib/change-actor';
 import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import { mapNode } from '@colanode/server/lib/nodes';
 import { currentKeyUse } from '@colanode/server/lib/request-address';
+import { areKeysPaused } from '@colanode/server/lib/sign-in-provider/settings';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 export const agentId = z.string().regex(/^[a-z0-9]{28}$/);
@@ -365,6 +366,7 @@ export async function lockAgentKey(
     )
   )
     return null;
+  if (await areKeysPaused(tx, key.account_id)) return null;
   await setTransactionActor(tx, {
     type: 'agent_key',
     accountId: key.account_id,

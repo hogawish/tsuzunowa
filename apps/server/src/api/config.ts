@@ -9,6 +9,8 @@ import {
 import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
 import { isAwaitingSetup } from '@colanode/server/lib/server-setup-state';
+import { webOrigin } from '@colanode/server/lib/sign-in-provider/address';
+import { readActiveProvider } from '@colanode/server/lib/sign-in-provider/settings';
 
 export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
   instance.route({
@@ -20,6 +22,7 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
       },
     },
     handler: async (request) => {
+      const provider = await readActiveProvider();
       const browserStorage = await database
         .selectFrom('server_browser_storage')
         .select(['policy', 'version'])
@@ -72,6 +75,13 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
             : {
                 enabled: false,
               },
+          provider: provider
+            ? {
+                name: provider.settings.name,
+                webOrigin: webOrigin(),
+                otherWays: provider.settings.required !== 'everyone',
+              }
+            : undefined,
         },
       };
 
