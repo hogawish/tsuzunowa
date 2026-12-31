@@ -114,6 +114,18 @@ export const createExportReader = (
           throw new Error('The server did not return export content.');
         return response.output.snapshot;
       }, signal),
+    /** Many at once, without what is in them. */
+    readAttributes: (ids: string[], signal?: AbortSignal) =>
+      outlastLimit(async () => {
+        const answer = await window.colanode.executeQuery({
+          type: 'node.states.get',
+          userId,
+          ids,
+        });
+        return answer.nodes
+          ? new Map(answer.nodes.map((node) => [node.id, node.attributes]))
+          : new Limited(answer.retryAfter);
+      }, signal),
     findNodes: async (ids: string[]): Promise<TransferOutside[]> =>
       (await findLocalNodes(userId, ids)).map((node) => ({
         id: node.id,

@@ -277,6 +277,12 @@ export class TransferWorkspace {
               );
           if (input.type === 'document.get')
             return this.bodies.get(input.documentId) ?? null;
+          if (input.type === 'node.states.get')
+            return {
+              nodes: input.ids
+                .filter((id: string) => this.nodes.has(id))
+                .map((id: string) => ({ id, attributes: this.nodes.get(id) })),
+            };
           if (input.type === 'document.presence')
             return this.nodes.has(input.documentId)
               ? { revision: this.bodies.has(input.documentId) ? '1' : null }

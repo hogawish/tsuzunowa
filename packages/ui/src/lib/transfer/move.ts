@@ -7,6 +7,7 @@ import {
   getIdType,
   getNodeModel,
   IdType,
+  nodeStatesPageSize,
   richTextContentSchema,
   type Block,
   type NodeAttributes,
@@ -625,7 +626,19 @@ const checkItems = async (
   }
 
   const missing = new Set<string>();
-  // Thousands take an hour, so it goes on where it was cut off.
+  // The rows that are nothing but their values are read many at a time: the
+  // server takes 100 requests a minute from a device.
+  const plainRows = plan.items.filter(
+    (item) =>
+      item.attributes.type === 'record' &&
+      !item.buildBody &&
+      item.files.length === 0 &&
+      !children.has(item.id)
+  );
+  const plainAt = new Map(plainRows.map((item, at) => [item.id, at]));
+  let read = new Map<string, NodeAttributes>();
+  let readUntil = 0;
+  // It can take a while, so it goes on where it was cut off.
   const checkedBefore = progress.checked ?? 0;
   for (const [position, item] of plan.items.entries()) {
     if (position < checkedBefore) continue;
@@ -648,6 +661,22 @@ const checkItems = async (
     }
     const content = finalContent(item, plan, progress.icons);
     try {
+      const at = plainAt.get(item.id);
+      if (at !== undefined) {
+        if (at >= readUntil) {
+          const next = plainRows.slice(at, at + nodeStatesPageSize);
+          read = await reader.readAttributes(
+            next.map((row) => row.id),
+            signal
+          );
+          readUntil = at + next.length;
+        }
+        const found = read.get(item.id);
+        if (!found) problems.push(`${title} is not on the server.`);
+        else if (!same(storedAttributes(content.attributes), found))
+          problems.push(`${title} is different there: values.`);
+        continue;
+      }
       const snapshot = await reader.read(item.id, 0, signal);
       const listed = new Set(snapshot.children.map((child) => child.id));
       for (let offset = snapshot.nextOffset; offset !== null; ) {

@@ -61,6 +61,7 @@ export * from './emojis/emoji-svg-get';
 export * from './apps/tabs-list';
 export * from './servers/server-list';
 export * from './nodes/node-list';
+export * from './nodes/node-states-get';
 export * from './nodes/page-search';
 export * from './nodes/shared-pages-list';
 export * from './groups';
