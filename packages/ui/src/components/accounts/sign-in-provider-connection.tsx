@@ -153,6 +153,13 @@ export const SignInProviderConnection = ({
           First confirm that it is you. Then sign in with {ready.name} once.
           Nothing changes for anybody until that works.
         </p>
+        {ready.emailTrust === 'administrator-managed' && (
+          <p role="alert" className="font-medium">
+            Go on only if nobody can change their own email address at{' '}
+            {ready.name}. Otherwise they could receive an invitation meant for
+            somebody else.
+          </p>
+        )}
         {proof ? (
           <ProviderButton
             provider={overview}

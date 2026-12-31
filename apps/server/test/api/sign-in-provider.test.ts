@@ -343,6 +343,36 @@ describe('connecting', () => {
     ).toContain('unavailable');
   });
 
+  it('is refused when other settings were entered meanwhile', async () => {
+    const enter = async (clientId: string, challenge: string) =>
+      post(
+        `${ADMIN}/draft`,
+        {
+          settings: settings({ clientId }),
+          clientSecret: provider.clientSecret,
+          expectedVersion: await version(),
+          challenge,
+          currentPassword: 'password123',
+        },
+        operatorToken
+      );
+    const { verifier, challenge } = createPair();
+    expect((await enter(provider.clientId, challenge)).statusCode).toBe(204);
+    const end = await goThrough(person('operator'), {
+      purpose: 'activate',
+      challenge,
+    });
+    const other = await enter('another-client', createPair().challenge);
+    expect(other.statusCode).toBe(204);
+    const response = await post(
+      `${ADMIN}/activate`,
+      { ticket: end.get('ticket'), verifier },
+      operatorToken
+    );
+    expect(response.statusCode).toBeGreaterThanOrEqual(400);
+    expect((await read(operatorToken, ADMIN)).json().active).toBeNull();
+  });
+
   it('sends the client secret in the way the provider accepts', async () => {
     provider.behavior = { secretInBody: true };
     expect((await activate(settings())).statusCode).toBe(204);

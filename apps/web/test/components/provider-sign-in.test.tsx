@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { Server } from '@colanode/client/types';
 import type { SignInProviderOverview } from '@colanode/core';
+import { SignInProviderRequests } from '@colanode/ui/components/accounts/sign-in-provider-requests';
 import { SignInProviderSettings } from '@colanode/ui/components/accounts/sign-in-provider-settings';
 import { Login } from '@colanode/ui/components/auth/login';
 import { AppContext } from '@colanode/ui/contexts/app';
@@ -333,4 +334,64 @@ it('shows whom a requirement concerns before it is saved', async () => {
     signInAgainAfterDays: 30,
     currentPassword: 'example-password',
   });
+});
+
+it('lets people ask the administrator instead of confirming', async () => {
+  executeMutation.mockResolvedValueOnce({
+    success: true,
+    output: { type: 'link', link: 'l'.repeat(43), email: 'me@example.invalid' },
+  });
+  renderLogin(provider);
+  fireEvent.click(button());
+  const challenge = (await sentTo()).searchParams.get('challenge')!;
+  answer({ ticket: TICKET, for: challenge });
+  fireEvent.click(
+    await screen.findByRole('button', { name: /Ask the administrator/ })
+  );
+  expect(
+    await screen.findByText(/connected your account, sign in again/)
+  ).toBeInTheDocument();
+  expect(executeMutation).toHaveBeenLastCalledWith({
+    type: 'provider.link.ask',
+    server: 'server.example',
+    link: 'l'.repeat(43),
+  });
+});
+
+it('says what connecting an account changes before it does so', async () => {
+  window.colanode = { executeMutation } as never;
+  const account = {
+    id: 'account',
+    name: 'Someone',
+    email: 'someone@example.invalid',
+    isLinked: false,
+    isConfirmed: false,
+  };
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SignInProviderRequests
+        accountId="operator"
+        overview={
+          {
+            verification: 'password',
+            active: { name: 'Example ID' },
+            requests: [
+              {
+                id: 'request',
+                name: 'Someone',
+                email: account.email,
+                isTrusted: false,
+                requestedAt: new Date().toISOString(),
+                accounts: [account],
+              },
+            ],
+          } as unknown as SignInProviderOverview
+        }
+      />
+    </QueryClientProvider>
+  );
+  expect(screen.getByText(/did not confirm this address/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Connect to Someone/ }));
+  expect(screen.getByText(/A password set for it/)).toBeInTheDocument();
+  expect(executeMutation).not.toHaveBeenCalled();
 });
