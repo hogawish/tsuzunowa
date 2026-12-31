@@ -86,7 +86,10 @@ import {
   saveStorageSettings,
 } from '@colanode/server/lib/storage/external/settings';
 import { S3Storage } from '@colanode/server/lib/storage/s3';
-import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
+import {
+  grantFileAccess,
+  readStoredFile,
+} from '@colanode/server/lib/storage/stored-files';
 import { cleanUpload } from '@colanode/server/lib/storage/upload-cleanup';
 import { jobService } from '@colanode/server/services/job-service';
 
@@ -175,7 +178,10 @@ const addFile = async (content = 'some content', mimeType = 'video/mp4') => {
     fileId,
     upload,
     read: async () => {
-      const { stream } = await readStoredFile((await upload())!);
+      const { stream } = await readStoredFile(
+        (await upload())!,
+        grantFileAccess('any')
+      );
       return Buffer.concat(await stream.toArray()).toString();
     },
     transfer: () =>
@@ -622,7 +628,10 @@ it('lets a server on a copy of the database read, but not write or delete', asyn
   expect(rows).toEqual([{ stop_reason: 'NUMBER_IS_BEHIND' }]);
   // Nor does it let go of the last copy on a server's own disk.
   expect(await kept.onServer()).toBe(true);
-  const { stream } = await second.readStoredFile((await kept.upload())!);
+  const { stream } = await second.readStoredFile(
+    (await kept.upload())!,
+    second.grantFileAccess('any')
+  );
   expect(Buffer.concat(await stream.toArray()).toString()).toBe('some content');
   await second.database.destroy();
 

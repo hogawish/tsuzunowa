@@ -22,7 +22,10 @@ import {
   ZipOutputError,
 } from '@colanode/server/lib/static-site/write-site';
 import { ZipWriter } from '@colanode/server/lib/static-site/zip-writer';
-import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
+import {
+  grantFileAccess,
+  readStoredFile,
+} from '@colanode/server/lib/storage/stored-files';
 
 const logger = createLogger('server:static-site');
 
@@ -250,7 +253,8 @@ export const startRun = (request: SiteRequest, gone?: AbortSignal) => {
       });
       return writeSite(site, zip, {
         previous,
-        openFile: readStoredFile,
+        // `canTakeFile` has decided about each file that has a place to read.
+        openFile: (file) => readStoredFile(file, grantFileAccess('any')),
         openIcon: async (id) => {
           const { data, type } = await readAvatar(id);
           return { stream: Readable.from([data]), type };

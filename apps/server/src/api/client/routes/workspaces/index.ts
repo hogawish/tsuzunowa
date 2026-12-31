@@ -7,9 +7,9 @@ import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 
 import { bodyRoutes } from './bodies';
 import { cachedNodeAccessRoute } from './cached-node-access';
+import { changeHistoryRoutes } from './change-history';
 import { contentReviewsRoutes } from './content-reviews';
 import { databaseAheadRoute } from './database-ahead';
-import { documentHistoryRoutes } from './document-history';
 import { fieldChangeRoutes } from './field-changes';
 import { fileAheadRoutes } from './file-ahead';
 import { fileRoutes } from './files';
@@ -32,6 +32,7 @@ import { workspaceRootHeadersRoute } from './root-headers';
 import { spaceAdminRoutes } from './space-admins';
 import { spaceCreationRoutes } from './space-creation';
 import { spaceCreationPolicyRoutes } from './space-creation-policy';
+import { spaceDownloadsRoutes } from './space-downloads';
 import {
   spaceInvitationAcceptRoute,
   spaceInvitationRoutes,
@@ -76,8 +77,8 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(workspaceUpdateRoute);
 
       subInstance.register(bodyRoutes, { prefix: '/bodies' });
-      subInstance.register(documentHistoryRoutes, {
-        prefix: '/document-history',
+      subInstance.register(changeHistoryRoutes, {
+        prefix: '/change-history',
       });
       subInstance.register(cachedNodeAccessRoute);
       subInstance.register(groupRoutes, { prefix: '/groups' });
@@ -90,6 +91,9 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
         prefix: '/space-invitations',
       });
       subInstance.register(spaceAdminRoutes, { prefix: '/space-admins' });
+      subInstance.register(spaceDownloadsRoutes, {
+        prefix: '/space-downloads',
+      });
       subInstance.register(inviteeSearchRoute);
       subInstance.register(recordRoutes, { prefix: '/records' });
       subInstance.register(notionEnrichmentRoutes, {

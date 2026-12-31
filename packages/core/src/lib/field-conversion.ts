@@ -469,6 +469,55 @@ export const carryLateValues = (
   return changes;
 };
 
+/**
+ * What a cell held, as the column is now. A value from before a change of type
+ * is read as the change reads it, and stays under its earlier ID when this
+ * type cannot hold it.
+ */
+export const readCellAsNow = (
+  values: FieldValues,
+  field: FieldAttributes
+): Record<string, FieldValue> => {
+  const own = values[field.id];
+  if (own) return { [field.id]: own };
+  if (!isConvertibleField(field)) return {};
+  const chain = chainOf(field);
+  const at = chain.findLastIndex(({ id }) => values[id]);
+  if (at < 0) return {};
+  let shown = { field: chain[at]!, value: values[chain[at]!.id]! };
+  for (let index = at + 1; index < chain.length; index += 1) {
+    const version = chain[index]!;
+    const result = convertValue(
+      shown.field,
+      shown.value,
+      version,
+      readOptions(version),
+      chain[index - 1]!.zone
+    );
+    if (result.status === 'empty') return {};
+    if (result.status === 'converted')
+      shown = { field: version, value: result.value };
+  }
+  return { [shown.field.id]: shown.value };
+};
+
+/** Puts back what `readCellAsNow` read. */
+export const writeCell = (
+  values: Record<string, FieldValue>,
+  field: FieldAttributes,
+  cell: Readonly<Record<string, FieldValue>>
+) => {
+  // An earlier value would show again under an empty cell, and a later one
+  // would hide an original.
+  for (const id of [field.id, ...previousFieldIds(field).reverse()]) {
+    if (cell[id]) {
+      values[id] = cell[id];
+      return;
+    }
+    delete values[id];
+  }
+};
+
 /** What a column was before, each as a column of its own. */
 export const previousFields = (field: FieldAttributes): FieldAttributes[] =>
   previousOf(field).map(

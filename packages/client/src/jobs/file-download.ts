@@ -9,6 +9,7 @@ import {
 import {
   eventBus,
   isFileUnavailable,
+  isDownloadRefused,
   mapDownload,
   mapNode,
 } from '@colanode/client/lib';
@@ -109,7 +110,7 @@ export class FileDownloadJobHandler implements JobHandler<FileDownloadInput> {
       });
 
       const response = await workspace.account.client.get(
-        `v1/workspaces/${workspace.workspaceId}/files/${file.id}`,
+        `v1/workspaces/${workspace.workspaceId}/files/${file.id}?purpose=save`,
         {
           onDownloadProgress: async (progress, _chunk) => {
             const percentage = Math.round((progress.percent || 0) * 100);
@@ -144,6 +145,21 @@ export class FileDownloadJobHandler implements JobHandler<FileDownloadInput> {
         });
 
         return { type: 'retry', delay: ms('1 minute') };
+      }
+
+      // Asking again would not change the answer.
+      if (await isDownloadRefused(error)) {
+        await this.updateDownload(workspace, download.id, {
+          status: DownloadStatus.Failed,
+          completed_at: new Date().toISOString(),
+          progress: 0,
+          error_code: ApiErrorCode.FileDownloadNotAllowed,
+          error_message: 'You may not download files in this space.',
+        });
+
+        return {
+          type: 'cancel',
+        };
       }
 
       const newRetries = download.retries + 1;
