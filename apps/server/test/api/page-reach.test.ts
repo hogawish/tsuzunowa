@@ -287,6 +287,44 @@ const allDone = (results: object) => ({
 });
 
 describe('a page share that reaches everything below', () => {
+  it('keeps Space sync closed to page-only recipients by default', async () => {
+    const f = await setup();
+    expect((await f.share(f.given, f.outside.id)).statusCode).toBe(200);
+    const base = `/client/v1/workspaces/${f.workspaceId}`;
+    const states = async (headers: typeof f.outside.headers) => {
+      const response = await app.inject({
+        method: 'POST',
+        url: `${base}/node-states`,
+        headers,
+        payload: { ids: [f.given, f.folder, f.record, f.besideTable] },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response
+        .json<{ states: { id: string }[] }>()
+        .states.map(({ id }) => id)
+        .sort();
+    };
+
+    expect(await states(f.outside.headers)).toEqual([]);
+    // A retained flag can exist after the recipient loses Space access.
+    await database
+      .updateTable('page_shares')
+      .set({ include_everything: true })
+      .where('page_id', '=', f.given)
+      .where('viewer_id', '=', f.outside.id)
+      .execute();
+
+    expect(await states(f.outside.headers)).toEqual([]);
+    expect(await states(f.reader.headers)).toEqual(
+      [f.given, f.folder, f.record, f.besideTable].sort()
+    );
+    const legacy = await app.inject({
+      url: `${base}/page-shares/${f.given}`,
+      headers: f.outside.headers,
+    });
+    expect(legacy.statusCode, legacy.body).toBe(200);
+  });
+
   it('lets a person who sees the space edit below the page and nowhere else', async () => {
     const f = await setup();
     const everything = { includeEverything: true };

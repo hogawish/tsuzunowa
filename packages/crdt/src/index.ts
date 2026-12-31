@@ -54,6 +54,24 @@ export class YDoc {
   /** Whether what is being written is a body, whose blocks hold texts. */
   private isBody = false;
 
+  /** Re-encode complete state with GC enabled, preserving the original CRDT IDs. */
+  public static createSyncCheckpoint(
+    updates: Uint8Array[]
+  ): Uint8Array | null {
+    const checkpoint = new YDoc();
+    try {
+      for (const update of updates) checkpoint.applyUpdate(update);
+      // Yjs would also serialize pending data, which has not undergone GC.
+      if (checkpoint.doc.store.pendingStructs || checkpoint.doc.store.pendingDs) {
+        return null;
+      }
+      return checkpoint.getState();
+    } finally {
+      checkpoint.undoManager.destroy();
+      checkpoint.doc.destroy();
+    }
+  }
+
   /** Give `bodyId` for a body: the id of the page or row whose body it is. */
   constructor(
     state?: Uint8Array | string | Uint8Array[] | string[] | null,
