@@ -77,11 +77,13 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
   const policy =
     typeof capability.data === 'object' ? capability.data : undefined;
   const canCreateTeam = policy?.createWorkspace ?? capability.data === true;
+  const canAsk = policy?.requestWorkspace === true;
   const personal = policy?.personalWorkspace;
   const canCreatePersonal =
     personal !== undefined && personal.used < personal.limit;
   const kind =
-    canCreateTeam && (selectedKind !== 'personal' || !canCreatePersonal)
+    (canCreateTeam && (selectedKind !== 'personal' || !canCreatePersonal)) ||
+    (canAsk && selectedKind === 'team')
       ? 'team'
       : 'personal';
 
@@ -98,7 +100,7 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
       place={place}
       onChange={setSelectedPlace}
       server={server?.domain ?? ''}
-      needsApproval={!canCreate && policy?.requestWorkspace === true}
+      needsApproval={!canCreate && canAsk}
     />
   );
   const deviceCreate = (
@@ -147,7 +149,9 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
             <p>
               Ask your administrator to invite this account, then open the
               invitation link to join.
+              {canAsk && ' Or ask here for a new workspace.'}
             </p>
+            {canAsk && <WorkspaceRequest accountId={accountId} />}
             <Button
               variant="outline"
               disabled={isPending}
@@ -208,7 +212,7 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
                   <option value="personal" disabled={!canCreatePersonal}>
                     Personal
                   </option>
-                  <option value="team" disabled={!canCreateTeam}>
+                  <option value="team" disabled={!canCreateTeam && !canAsk}>
                     Team
                   </option>
                 </select>
@@ -220,6 +224,10 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
           )}
           {place === 'device' ? (
             deviceCreate
+          ) : kind === 'team' && !canCreateTeam ? (
+            <div className="mx-auto max-w-xl px-6">
+              <WorkspaceRequest accountId={accountId} onCancel={handleCancel} />
+            </div>
           ) : (
             <WorkspaceForm
               onSubmit={(values) => {

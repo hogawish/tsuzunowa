@@ -44,6 +44,9 @@ vi.mock(
   '@colanode/ui/components/accounts/workspace-creation-management',
   () => ({ WorkspaceCreationManagement: () => null })
 );
+vi.mock('@colanode/ui/components/workspaces/workspace-request', () => ({
+  WorkspaceRequest: () => <section aria-label="Workspace request" />,
+}));
 vi.mock('@colanode/ui/components/workspaces/workspace-form', () => ({
   WorkspaceForm: () => <input aria-label="Name" />,
 }));
@@ -61,6 +64,8 @@ const show = async (createWorkspace: boolean, more = {}) => {
 };
 const device = () => screen.queryByRole('radio', { name: deviceWorkspace.one });
 const server = () => screen.queryByRole('radio', { name: 'Server workspace' });
+const request = () =>
+  screen.queryByRole('region', { name: 'Workspace request' });
 const open = () => screen.queryByRole('link', { name: 'Open the app' });
 
 beforeEach(() => {
@@ -94,7 +99,7 @@ it('starts with the device for those who cannot', async () => {
   );
   expect(screen.queryByText(/has to approve/)).toBeNull();
   fireEvent.click(server()!);
-  expect(screen.getByText(/Contact your server/)).toBeInTheDocument();
+  expect(request()).toBeInTheDocument();
   expect(open()).toBeNull();
 });
 
@@ -114,7 +119,7 @@ it('leaves a way on where nobody hands out the app', async () => {
   state.url = undefined;
   await show(false);
   expect(open()).toBeNull();
-  expect(screen.getByText(/Contact your server/)).toBeInTheDocument();
+  expect(request()).toBeInTheDocument();
 });
 
 it('needs no address for the app inside the app', async () => {
@@ -137,4 +142,33 @@ it('shows the way to the app to those who wait for an invitation', async () => {
   await show(false);
   expect(screen.getByText(/Waiting for a workspace/)).toBeInTheDocument();
   expect(open()).toBeInTheDocument();
+});
+
+it('lets those who wait for an invitation ask, where the server takes it', async () => {
+  state.workspaces = [];
+  state.url = undefined;
+  await show(false, { requestWorkspace: true });
+  expect(screen.getByText(/Waiting for a workspace/)).toBeInTheDocument();
+  expect(request()).toBeInTheDocument();
+});
+
+it('leaves out the request for them where the server takes none', async () => {
+  state.workspaces = [];
+  await show(false);
+  expect(request()).toBeNull();
+});
+
+it('takes a request for a team workspace beside a personal one', async () => {
+  const personalWorkspace = { used: 0, limit: 1 };
+  await show(false, { requestWorkspace: true, personalWorkspace });
+  expect(screen.getByLabelText('Name')).toBeInTheDocument();
+  expect(request()).toBeNull();
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'team' } });
+  expect(request()).toBeInTheDocument();
+  expect(screen.queryByLabelText('Name')).toBeNull();
+});
+
+it('has no team to pick where the server takes no request', async () => {
+  await show(false, { personalWorkspace: { used: 0, limit: 1 } });
+  expect(screen.getByRole('option', { name: 'Team' })).toBeDisabled();
 });
