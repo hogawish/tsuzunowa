@@ -20,6 +20,7 @@ import {
 } from '@colanode/client/services/libraries/library-database';
 import { LibraryFileService } from '@colanode/client/services/libraries/library-file-service';
 import { moveInLibrary } from '@colanode/client/services/libraries/library-move';
+import { readLibraryExport } from '@colanode/client/services/libraries/library-read-export';
 import { searchLibrary } from '@colanode/client/services/libraries/library-search';
 import { LibraryTrash } from '@colanode/client/services/libraries/library-trash';
 import { LibraryManifest } from '@colanode/client/services/libraries/library-types';
@@ -28,7 +29,7 @@ import {
   WorkspacePaths,
   WorkspaceService,
 } from '@colanode/client/services/workspaces/workspace-service';
-import { WorkspaceStatus } from '@colanode/core';
+import { type PageExportSnapshot, WorkspaceStatus } from '@colanode/core';
 
 class LibraryNodeService extends NodeService {
   public override moveHere(
@@ -102,6 +103,10 @@ export class LibraryWorkspace extends WorkspaceService {
     input: BodySearchQueryInput
   ): Promise<BodySearchPage> {
     return searchLibrary(this, input);
+  }
+
+  public override readExportHere(nodeId: string): Promise<PageExportSnapshot> {
+    return readLibraryExport(this, nodeId);
   }
 
   public override get fetchesNodeStates(): boolean {

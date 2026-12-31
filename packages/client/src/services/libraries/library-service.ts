@@ -13,6 +13,11 @@ import {
   readLibraryVersion,
   snapshotLibraryDatabase,
 } from '@colanode/client/services/libraries/library-database';
+import {
+  type LibraryHandoff,
+  type LibraryHandoffs,
+  LibraryHandoffService,
+} from '@colanode/client/services/libraries/library-handoff';
 import { LibraryStorage } from '@colanode/client/services/libraries/library-storage';
 import {
   LibraryCopies,
@@ -45,6 +50,7 @@ export type LibraryBackup = { name: string; createdAt: string };
 export class LibraryService {
   private readonly app: AppService;
   private readonly storage: LibraryStorage;
+  private readonly handoffs: LibraryHandoffService;
   private readonly opened = new Map<string, LibraryWorkspace>();
   // Two callers opening one library would otherwise fight over its lock.
   private queue: Promise<unknown> = Promise.resolve();
@@ -53,6 +59,7 @@ export class LibraryService {
   constructor(app: AppService, storage: LibraryStorage) {
     this.app = app;
     this.storage = storage;
+    this.handoffs = new LibraryHandoffService(app, storage);
   }
 
   public list(): Promise<LibraryManifest[]> {
@@ -308,6 +315,36 @@ export class LibraryService {
     return (await library.getRevision()) !== manifest.exportedRevision;
   }
 
+  /** Starts to move a page to a shared workspace. It is read-only from here. */
+  public beginHandoff(id: string, nodeId: string): Promise<LibraryHandoff> {
+    return this.withOpen(id, (library) => this.handoffs.begin(library, nodeId));
+  }
+
+  /** Hands over the file with the page, for the other app to take. */
+  public offerHandoff(
+    id: string,
+    handoff: LibraryHandoff,
+    file: { blob: Blob; nodeIds: readonly string[] }
+  ): Promise<void> {
+    return this.withOpen(id, (library) =>
+      this.handoffs.offer(library, handoff, file)
+    );
+  }
+
+  public abandonHandoff(id: string, handoffId: string): Promise<void> {
+    return this.withOpen(id, (library) =>
+      this.handoffs.abandon(library, handoffId)
+    );
+  }
+
+  public cancelHandoff(handoffId: string): Promise<void> {
+    return this.handoffs.cancel(handoffId);
+  }
+
+  public checkHandoffs(id: string): Promise<LibraryHandoffs> {
+    return this.withOpen(id, (library) => this.handoffs.check(library));
+  }
+
   public async getCopies(id: string): Promise<LibraryCopies> {
     const stored = await this.app.metadata.get('library', `copies.${id}`);
     if (stored) return libraryCopiesSchema.parse(JSON.parse(stored.value));
@@ -456,6 +493,18 @@ export class LibraryService {
 
   private async writeCopies(id: string, copies: LibraryCopies): Promise<void> {
     await this.app.metadata.set('library', `copies.${id}`, copies);
+  }
+
+  private withOpen<T>(
+    id: string,
+    work: (library: LibraryWorkspace) => Promise<T>
+  ): Promise<T> {
+    return this.inTurn(async () => {
+      const library = this.opened.get(id);
+      if (!library)
+        throw new LibraryError('not_found', 'This library is not open.');
+      return work(library);
+    });
   }
 
   private inTurn<T>(work: () => Promise<T>): Promise<T> {

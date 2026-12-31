@@ -76,6 +76,8 @@ export class PageShareMutationHandler
               }>(),
           };
         case 'read-export': {
+          const here = await workspace.readExportHere(input.pageId);
+          if (here) return { action: 'read-export', snapshot: here };
           const read = () =>
             client
               .get(`${path}/export`, {

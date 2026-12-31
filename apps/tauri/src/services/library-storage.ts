@@ -18,6 +18,27 @@ export class TauriLibraryStorage implements LibraryStorage {
     private readonly path: TauriPathService
   ) {}
 
+  public get handoffs(): string {
+    return this.path.handoffs;
+  }
+
+  public replaceFile(path: string, data: Uint8Array): Promise<void> {
+    return this.fs.write(path, data, 'replace');
+  }
+
+  public async writeOnce(path: string, data: Uint8Array): Promise<void> {
+    try {
+      await this.fs.write(path, data, 'once');
+    } catch (error) {
+      if (!(error instanceof HostError) || error.code !== 'already_exists')
+        throw error;
+    }
+  }
+
+  public hash(path: string): Promise<string> {
+    return this.invoke('file_hash', { path });
+  }
+
   public join = (...parts: string[]) => this.path.join(...parts);
 
   public paths(id: string): LibraryPaths {

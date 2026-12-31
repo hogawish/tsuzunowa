@@ -65,6 +65,14 @@ export const createLibraryControls = (
       const { missing } = await libraries.export(id(), target);
       return { missing: missing.length };
     },
+    canHandOver: () => invoke<boolean>('server_app_exists'),
+    beginHandoff: (nodeId) => libraries.beginHandoff(id(), nodeId),
+    offerHandoff: (handoff, file) =>
+      libraries.offerHandoff(id(), handoff, file),
+    abandonHandoff: (handoff) => libraries.abandonHandoff(id(), handoff),
+    cancelHandoff: (handoff) => libraries.cancelHandoff(handoff),
+    checkHandoffs: () => libraries.checkHandoffs(id()),
+    openServerApp: (handoff) => invoke('server_app_open', { id: handoff }),
     listBackups: () => libraries.listBackups(id()),
     restoreBackup: async (name) => {
       const library = id();

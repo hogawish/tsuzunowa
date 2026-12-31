@@ -13,6 +13,8 @@ export type LibraryPaths = {
  * as a whole or not at all.
  */
 export interface LibraryStorage {
+  /** Where pages wait for the app that opens a server. */
+  handoffs: string;
   /** The folders lie outside what signing out or a reset removes. */
   paths(id: string): LibraryPaths;
   join(...parts: string[]): string;
@@ -25,6 +27,12 @@ export interface LibraryStorage {
   /** Replaces the manifest in one step, so a crash leaves the old or the new. */
   writeManifest(manifest: LibraryManifest): Promise<void>;
   rename(from: string, to: string): Promise<void>;
+  /** Replaces a file in one step. */
+  replaceFile(path: string, data: Uint8Array): Promise<void>;
+  /** Writes a file in one step, unless there is one. Then that one stays. */
+  writeOnce(path: string, data: Uint8Array): Promise<void>;
+  /** The SHA-256 of a file, once all of it is on the disk. */
+  hash(path: string): Promise<string>;
   /**
    * Writes a whole library to one file outside its folder, reads it back, and
    * returns the names of the attachments it holds. A file that was there

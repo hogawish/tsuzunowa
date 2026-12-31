@@ -1,0 +1,94 @@
+import { useSyncExternalStore } from 'react';
+
+import type { LibraryHandoff } from '@colanode/client/services';
+import { createExportReader } from '@colanode/ui/lib/transfer/client';
+import {
+  collectTransfer,
+  type TransferDraft,
+  writeTransfer,
+} from '@colanode/ui/lib/transfer/collect';
+
+type Waiting = ReadonlyMap<string, LibraryHandoff>;
+
+let waiting: Waiting = new Map();
+const listeners = new Set<() => void>();
+
+const publish = (handoffs: readonly LibraryHandoff[]) => {
+  const same =
+    handoffs.length === waiting.size &&
+    handoffs.every(({ nodeId, id }) => waiting.get(nodeId)?.id === id);
+  if (same) return;
+  waiting = new Map(handoffs.map((handoff) => [handoff.nodeId, handoff]));
+  listeners.forEach((listener) => listener());
+};
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+};
+
+/** The pages of a library that are on their way to a server, by their id. */
+export const useHandoffs = (): Waiting =>
+  useSyncExternalStore(subscribe, () => waiting);
+
+/** Finishes those that were answered, and says how they ended. */
+export const checkHandoffs = async () => {
+  const { waiting, ended } = await window.colanode.library!.checkHandoffs();
+  publish(waiting);
+  return ended;
+};
+
+type Options = {
+  userId: string;
+  accountId: string;
+  workspaceId: string;
+  signal: AbortSignal;
+  onProgress: (message: string) => void;
+};
+
+export const readForHandoff = (
+  nodeId: string,
+  { userId, accountId, workspaceId, signal, onProgress }: Options
+): Promise<TransferDraft> =>
+  collectTransfer(nodeId, {
+    ...createExportReader(userId, accountId),
+    source: { origin: window.location.origin, workspaceId },
+    signal,
+    onProgress: (count) =>
+      onProgress(`Reading… ${count.toLocaleString('en')} pages and rows`),
+  });
+
+/**
+ * Hands a page over to the app that opens a server. It is read once more, now
+ * that nothing can change it.
+ */
+export const handOver = async (
+  nodeId: string,
+  options: Options
+): Promise<void> => {
+  const library = window.colanode.library!;
+  const { signal, onProgress } = options;
+  const handoff = await library.beginHandoff(nodeId);
+  try {
+    publish([...waiting.values(), handoff]);
+    const draft = await readForHandoff(nodeId, options);
+    const { blob } = await writeTransfer(draft, {
+      ...createExportReader(options.userId, options.accountId),
+      includeEmails: false,
+      signal,
+      onProgress: (done, total) =>
+        onProgress(`Reading attachments… ${done} / ${total}`),
+    });
+    signal.throwIfAborted();
+    onProgress('Writing the file…');
+    await library.offerHandoff(handoff, {
+      blob,
+      nodeIds: draft.manifest.nodes.map(({ id }) => id),
+    });
+  } catch (error) {
+    await library.abandonHandoff(handoff.id);
+    publish([...waiting.values()].filter(({ id }) => id !== handoff.id));
+    throw error;
+  }
+  await library.openServerApp(handoff.id);
+};

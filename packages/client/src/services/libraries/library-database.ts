@@ -48,7 +48,22 @@ interface LibraryTrashDocumentTable {
   state_revision: string | null;
 }
 
+interface LibraryHandoffTable {
+  id: string;
+  /** The page that is on its way to a shared workspace. */
+  node_id: string;
+  name: string;
+}
+
+interface LibraryHandoffNodeTable {
+  /** That page, or anything below it. */
+  node_id: string;
+  handoff_id: string;
+}
+
 export interface LibraryDatabaseSchema extends WorkspaceDatabaseSchema {
+  library_handoffs: LibraryHandoffTable;
+  library_handoff_nodes: LibraryHandoffNodeTable;
   library_trash: LibraryTrashTable;
   library_trash_nodes: LibraryTrashNodeTable;
   library_trash_documents: LibraryTrashDocumentTable;
@@ -106,8 +121,52 @@ const createTrash: Migration = {
   },
 };
 
+const createHandoffs: Migration = {
+  up: async (db) => {
+    await sql`
+      create table library_handoffs (
+        id text primary key not null,
+        node_id text not null,
+        name text not null
+      )
+    `.execute(db);
+    await sql`
+      create table library_handoff_nodes (
+        node_id text primary key not null,
+        handoff_id text not null references library_handoffs (id)
+      )
+    `.execute(db);
+  },
+};
+
 export const libraryDatabaseMigrations: Record<string, Migration> = {
   '00001-create-trash': createTrash,
+  '00002-create-handoffs': createHandoffs,
+};
+
+/**
+ * Whatever is being handed over must stay as it was read. Many services write
+ * to a page, so the database itself refuses it. These are looked for at every
+ * start, and not made by a migration: a table that is made anew loses them.
+ */
+const guards = [
+  { table: 'node_updates', event: 'insert', node: 'new.node_id' },
+  { table: 'document_updates', event: 'insert', node: 'new.document_id' },
+  { table: 'nodes', event: 'insert', node: 'new.parent_id' },
+  { table: 'nodes', event: 'update of attributes', node: 'new.parent_id' },
+  { table: 'library_trash_nodes', event: 'insert', node: 'new.id' },
+];
+
+const guardHandoffs = async (db: AnyDatabase): Promise<void> => {
+  for (const [index, { table, event, node }] of guards.entries())
+    await sql`
+      create trigger if not exists ${sql.raw(`library_handoff_guard_${index}`)}
+        after ${sql.raw(event)} on ${sql.table(table)}
+        when ${sql.raw(node)} in (select node_id from library_handoff_nodes)
+        begin
+          select raise(abort, 'This page is being moved to a shared workspace.');
+        end
+    `.execute(db);
 };
 
 type AnyDatabase = Kysely<LibraryDatabaseSchema>;
@@ -167,6 +226,7 @@ export const migrateLibrary = async (
     }).migrateToLatest();
     if (error) throw error;
   }
+  if (library === libraryDatabaseMigrations) await guardHandoffs(db);
 };
 
 /** Throws unless SQLite finds the whole file sound. */

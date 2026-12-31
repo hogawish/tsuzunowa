@@ -10,6 +10,7 @@ import {
   type SpaceMoveShares,
 } from '@colanode/core';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
+import { LibraryHandoffDialog } from '@colanode/ui/components/libraries/library-handoff-dialog';
 import { NodeMoveReview } from '@colanode/ui/components/nodes/node-move-review';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -29,12 +30,27 @@ import {
   type NodeMoveRequest,
 } from '@colanode/ui/lib/move-node';
 
-export const NodeMoveDialog = ({
+/** Moves within this workspace, or from a library to a shared one. */
+export const NodeMoveDialog = (props: {
+  node: NodeMoveRequest['node'];
+  onClose: () => void;
+}) => {
+  const [isLeaving, setIsLeaving] = useState(false);
+  return isLeaving ? (
+    <LibraryHandoffDialog {...props} />
+  ) : (
+    <MoveDialog {...props} onLeave={() => setIsLeaving(true)} />
+  );
+};
+
+const MoveDialog = ({
   node,
   onClose,
+  onLeave,
 }: {
   node: NodeMoveRequest['node'];
   onClose: () => void;
+  onLeave: () => void;
 }) => {
   const { userId, groupRoles, collections } = useWorkspace();
   const hasServer = useHasServer();
@@ -77,6 +93,11 @@ export const NodeMoveDialog = ({
           )
           .sort((a, b) => a.name.localeCompare(b.name))
       : [];
+  const canLeave = useQuery({
+    queryKey: ['library', 'can-hand-over'],
+    enabled: !hasServer,
+    queryFn: () => window.colanode.library?.canHandOver() ?? false,
+  });
   const cursor = cursors[cursors.length - 1];
   const list = useQuery({
     queryKey: ['node-move-children', userId, node.id, destination.id, cursor],
@@ -310,6 +331,16 @@ export const NodeMoveDialog = ({
           />
         )}
         <div className="flex flex-wrap justify-end gap-2">
+          {canLeave.data && !review && (
+            <Button
+              variant="ghost"
+              className="mr-auto"
+              disabled={busy}
+              onClick={onLeave}
+            >
+              Shared workspace…
+            </Button>
+          )}
           <Button variant="outline" disabled={busy} onClick={onClose}>
             Cancel
           </Button>

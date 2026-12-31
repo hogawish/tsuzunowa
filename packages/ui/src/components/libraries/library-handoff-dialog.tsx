@@ -1,0 +1,151 @@
+import { useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
+
+import { TsuzunowaNotes } from '@colanode/ui/components/pages/tsuzunowa-notes';
+import { Button } from '@colanode/ui/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@colanode/ui/components/ui/dialog';
+import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { handOver, readForHandoff } from '@colanode/ui/lib/library-handoffs';
+import type { TransferDraft } from '@colanode/ui/lib/transfer/collect';
+import { formatMegabytes } from '@colanode/ui/lib/transfer/format';
+import {
+  countTransfer,
+  describeCounts,
+  summarizeNotes,
+} from '@colanode/ui/lib/transfer/messages';
+
+/** Shows what would be moved to a shared workspace, and hands it over. */
+export const LibraryHandoffDialog = ({
+  node,
+  onClose,
+}: {
+  node: { id: string; name?: string | null };
+  onClose: () => void;
+}) => {
+  const { userId, accountId, workspaceId } = useWorkspace();
+  const [draft, setDraft] = useState<TransferDraft>();
+  const [status, setStatus] = useState<string | null>('Reading…');
+  const [error, setError] = useState<string>();
+  const [moving, setMoving] = useState(false);
+  const running = useRef<AbortController | null>(null);
+
+  const run = async (
+    work: (options: Parameters<typeof handOver>[1]) => Promise<void>
+  ) => {
+    const controller = new AbortController();
+    running.current = controller;
+    const { signal } = controller;
+    setError(undefined);
+    setStatus('Reading…');
+    try {
+      await work({
+        userId,
+        accountId,
+        workspaceId,
+        signal,
+        onProgress: (message) => {
+          if (!signal.aborted) setStatus(message);
+        },
+      });
+    } catch (cause) {
+      if (!signal.aborted)
+        setError(
+          cause instanceof Error ? cause.message : 'This could not be moved.'
+        );
+    } finally {
+      if (!signal.aborted) {
+        setStatus(null);
+        setMoving(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    void run(async (options) => {
+      const read = await readForHandoff(node.id, options);
+      if (!options.signal.aborted) setDraft(read);
+    });
+    return () => running.current?.abort();
+    // Only the page decides what is read.
+  }, [node.id]);
+
+  const move = () => {
+    setMoving(true);
+    void run(async (options) => {
+      await handOver(node.id, options);
+      toast.info('Pick where to put it in the window of the server.');
+      onClose();
+    });
+  };
+
+  const names = new Map(
+    draft?.manifest.nodes.map(({ id, name }) => [id, name])
+  );
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent
+        className="max-h-[90dvh] overflow-auto"
+        onPointerDownOutside={(event) => {
+          if (moving) event.preventDefault();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>Move to a shared workspace</DialogTitle>
+          <DialogDescription>
+            {node.name || 'This item'} moves with everything inside it. You pick
+            the place in the next step, and are shown there who will be able to
+            read it.
+          </DialogDescription>
+        </DialogHeader>
+        {draft && (
+          <div className="space-y-2 text-sm">
+            <p>
+              {describeCounts(countTransfer(draft.manifest))}
+              {draft.fileBytes > 0 && ` (${formatMegabytes(draft.fileBytes)})`}
+            </p>
+            <TsuzunowaNotes
+              title="Not moved"
+              notes={summarizeNotes(
+                draft.manifest.notes.map(({ nodeId, ...note }) => ({
+                  ...note,
+                  item: nodeId && names.get(nodeId),
+                }))
+              )}
+            />
+            <p className="text-muted-foreground">
+              Until all of it has arrived it stays here, and cannot be changed.
+              Then it goes to the trash of this library, where it is kept for 30
+              days.
+            </p>
+          </div>
+        )}
+        {status && <p role="status">{status}</p>}
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={!draft || !!status} onClick={move}>
+            Continue
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+};

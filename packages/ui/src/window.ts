@@ -4,6 +4,8 @@ import { QueryInput, QueryMap } from '@colanode/client/queries';
 import type {
   LibraryBackup,
   LibraryCopies,
+  LibraryHandoff,
+  LibraryHandoffs,
   LibraryTrashItem,
   RestoreTrashResult,
 } from '@colanode/client/services';
@@ -42,6 +44,19 @@ export interface LibraryControls {
   setCopies: (isOn: boolean) => Promise<LibraryCopies>;
   /** Asks where to, and turns them on. Null when nothing was chosen. */
   chooseCopyFolder: () => Promise<LibraryCopies | null>;
+  /** Whether there is an app here that can take pages to a server. */
+  canHandOver: () => Promise<boolean>;
+  /** Makes a page read-only, to be offered or abandoned next. */
+  beginHandoff: (nodeId: string) => Promise<LibraryHandoff>;
+  offerHandoff: (
+    handoff: LibraryHandoff,
+    file: { blob: Blob; nodeIds: readonly string[] }
+  ) => Promise<void>;
+  abandonHandoff: (id: string) => Promise<void>;
+  /** Has no effect on one that has arrived. The next check tells. */
+  cancelHandoff: (id: string) => Promise<void>;
+  checkHandoffs: () => Promise<LibraryHandoffs>;
+  openServerApp: (handoffId: string) => Promise<void>;
   listBackups: () => Promise<LibraryBackup[]>;
   /** The page is loaded anew afterwards. */
   restoreBackup: (name: string) => Promise<void>;

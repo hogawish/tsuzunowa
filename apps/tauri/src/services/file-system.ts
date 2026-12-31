@@ -1,7 +1,7 @@
 import { FileReadStream, FileSystem } from '@colanode/client/services';
 import { encodeBytes, fileUrl, Invoke } from '@colanode/tauri/services/host';
 
-export type WriteMode = 'new' | 'append' | 'replace';
+export type WriteMode = 'new' | 'append' | 'replace' | 'once';
 
 export class TauriFileSystem implements FileSystem {
   constructor(private readonly invoke: Invoke) {}

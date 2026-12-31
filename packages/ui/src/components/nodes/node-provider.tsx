@@ -16,6 +16,7 @@ import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
 import { useNodeAhead } from '@colanode/ui/hooks/use-node-ahead';
 import { useRootsSyncing } from '@colanode/ui/hooks/use-roots-syncing';
+import { useHandoffs } from '@colanode/ui/lib/library-handoffs';
 
 // Only this provider can attest to the workspace and chat policy under
 // which the live ancestor was resolved. Shared pages replace the workspace
@@ -28,15 +29,18 @@ type ResolvedNode = NodeContextValue & {
   };
 };
 
-/** Nobody writes to what is archived, whatever they may do otherwise. */
+/**
+ * Nobody writes to what is archived or on its way to another workspace,
+ * whatever they may do otherwise.
+ */
 const resolveRole = (
   root: LocalNode,
   userId: string,
   groupRoles: Record<string, NodeRole> | undefined,
-  isArchived: boolean
+  isReadOnly: boolean
 ) => {
   const role = extractNodeRole(root, userId, groupRoles);
-  return role && isArchived ? 'viewer' : role;
+  return role && isReadOnly ? 'viewer' : role;
 };
 
 const buildContextValue = (
@@ -44,7 +48,8 @@ const buildContextValue = (
   parentContext: NodeContextValue | null,
   userId: string,
   groupRoles: Record<string, NodeRole> | undefined,
-  archives: ReadonlyMap<string, Archive>
+  archives: ReadonlyMap<string, Archive>,
+  handoffs: ReturnType<typeof useHandoffs>
 ): NodeContextValue | null => {
   const breadcrumb = parentContext
     ? [...parentContext.breadcrumb, node]
@@ -59,7 +64,8 @@ const buildContextValue = (
       at: entry.at,
       by: entry.by,
     });
-  const role = resolveRole(root, userId, groupRoles, !!archived);
+  const handoff = parentContext?.handoff ?? handoffs.get(node.id);
+  const role = resolveRole(root, userId, groupRoles, !!archived || !!handoff);
 
   if (!role) return null;
 
@@ -69,6 +75,7 @@ const buildContextValue = (
     root,
     role,
     ...(archived && { archived }),
+    ...(handoff && { handoff }),
   };
 };
 
@@ -167,7 +174,7 @@ export const NodeProvider = (props: NodeProviderProps) => {
       ancestor.root,
       workspace.userId,
       workspace.groupRoles,
-      !!ancestor.archived
+      !!ancestor.archived || !!ancestor.handoff
     ) === ancestor.role
   ) {
     return (
@@ -191,6 +198,7 @@ const NodeLookup = ({
   const workspace = useWorkspace();
   const chatEnabled = useChatEnabled();
   const archives = useArchives();
+  const handoffs = useHandoffs();
 
   const nodeQuery = useLiveQuery(
     (q) =>
@@ -252,7 +260,8 @@ const NodeLookup = ({
       parentContext,
       workspace.userId,
       workspace.groupRoles,
-      archives
+      archives,
+      handoffs
     );
     if (!value) {
       if (fallback !== undefined) return fallback;

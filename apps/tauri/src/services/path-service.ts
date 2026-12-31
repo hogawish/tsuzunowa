@@ -15,6 +15,11 @@ export class TauriPathService implements PathService {
     return this.join(this.root, 'libraries');
   }
 
+  /** What two apps share: this one, and the one that opens a server. */
+  public get handoffs() {
+    return this.join(this.root, 'moves');
+  }
+
   public get app() {
     return this.join(this.root, 'app');
   }

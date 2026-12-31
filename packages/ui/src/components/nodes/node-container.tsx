@@ -8,6 +8,7 @@ import { DatabaseContainer } from '@colanode/ui/components/databases/database-co
 import { FileContainer } from '@colanode/ui/components/files/file-container';
 import { FolderContainer } from '@colanode/ui/components/folders/folder-container';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
+import { LibraryHandoffNotice } from '@colanode/ui/components/libraries/library-handoffs';
 import { MessageContainer } from '@colanode/ui/components/messages/message-container';
 import { ArchivedNotice } from '@colanode/ui/components/nodes/archived-notice';
 import { HistoryDialog } from '@colanode/ui/components/nodes/history-dialog';
@@ -91,6 +92,7 @@ const NodeContent = ({ type, onFullscreen }: NodeContentProps) => {
         </p>
       )}
       {data.archived && <ArchivedNotice data={data} archived={data.archived} />}
+      {data.handoff && <LibraryHandoffNotice handoff={data.handoff} />}
       {data.node.type === 'space' && (
         <SpaceContainer space={data.node} role={data.role} />
       )}

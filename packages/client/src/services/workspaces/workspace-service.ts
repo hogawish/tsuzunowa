@@ -34,7 +34,12 @@ import { RootAheadService } from '@colanode/client/services/workspaces/root-ahea
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import { UserService } from '@colanode/client/services/workspaces/user-service';
 import { Workspace } from '@colanode/client/types/workspaces';
-import { createDebugger, WorkspaceRole, WorkspaceStatus } from '@colanode/core';
+import {
+  createDebugger,
+  type PageExportSnapshot,
+  WorkspaceRole,
+  WorkspaceStatus,
+} from '@colanode/core';
 
 const debug = createDebugger('desktop:service:workspace');
 
@@ -156,6 +161,11 @@ export class WorkspaceService {
   public searchHere(
     _input: BodySearchQueryInput
   ): Promise<BodySearchPage> | null {
+    return null;
+  }
+
+  /** Reads a page for an export where no server does it. Null: ask the server. */
+  public readExportHere(_nodeId: string): Promise<PageExportSnapshot> | null {
     return null;
   }
 

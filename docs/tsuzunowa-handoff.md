@@ -1,0 +1,74 @@
+# Moving pages from a library to a shared workspace
+
+A library is on one device and its app has no way to reach a server. Another
+app opens the workspace of a server. To move a page, the first writes a file
+into a folder both can read, and the second brings it to the server and
+answers. The page stays in the library until that answer says that all of it
+arrived. Then it goes to the trash of the library.
+
+Everything for one move is in `<data folder>/moves/<id>/`. The id is new for
+each move and has only the letters `a-z` and digits.
+
+| File            | Written by | Holds                                                  |
+| --------------- | ---------- | ------------------------------------------------------ |
+| `pages.zip`     | library    | a [Tsuzunowa file](tsuzunowa-transfer.md), as it is    |
+| `move.json`     | library    | what is moved, and the size and SHA-256 of `pages.zip` |
+| `target.json`   | server app | the origin of the server that a person picked          |
+| `progress.json` | server app | what it needs to go on after it was closed             |
+| `result.json`   | either app | how it ended                                           |
+
+`move.json` is written last, and a folder without it does not count.
+`result.json` is moved into place only when there is none, so that a page
+cannot both arrive and be taken back. The one that comes second reads what is
+there and follows it.
+
+```json
+{
+  "format": "tsuzunowa-move",
+  "version": 1,
+  "id": "…",
+  "libraryId": "…",
+  "userId": "…",
+  "nodeId": "…",
+  "name": "Plan",
+  "createdAt": "2027-01-05T01:23:45.678Z",
+  "file": { "size": 12345, "sha256": "…" }
+}
+```
+
+`userId` is the owner of the library. Where a value names that person, it is
+the person who moves the page.
+
+```json
+{
+  "format": "tsuzunowa-move-result",
+  "version": 1,
+  "id": "…",
+  "result": "received",
+  "at": "2027-01-05T01:25:00.000Z",
+  "sha256": "…",
+  "origin": "https://…",
+  "workspaceId": "…",
+  "nodes": { "<id in the library>": "<id on the server>" }
+}
+```
+
+`nodes` names every page, folder, database and row. A cancelled move has only
+`format`, `version`, `id`, `result` (`"cancelled"`) and `at`.
+
+## What the library does
+
+- While a page is on its way it can be read and not changed, and neither can
+  anything inside it. The database refuses it, whichever way a change comes.
+- It looks for an answer every few seconds, and when it is opened.
+- Received: the page goes to the trash, and links to it from pages that stay
+  lead to the server. Relations to a moved row are not rewritten. When the
+  answer is about another file, or does not name everything, the page is kept
+  and a person is told.
+- Cancelled: the page can be changed again. The folder is removed, unless there
+  is a `progress.json`. Then the other app still has to remove from the server
+  what it wrote, and removes the folder after that.
+- When the folder is gone, the page can be changed again. This is what happens
+  when a copy of the library is restored on another device.
+- When an earlier copy of the library is restored that knows nothing of a move,
+  the move is cancelled.

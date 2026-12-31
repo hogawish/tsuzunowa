@@ -63,9 +63,23 @@ export class LibraryTrash {
     this.database = database;
   }
 
-  /** Moves a node and everything below it to the trash. */
-  public async add(nodeId: string): Promise<boolean> {
+  /**
+   * Moves a node and everything below it to the trash. One that was handed
+   * over is let go of in the same step, and the block that shows it stays, to
+   * become a link.
+   */
+  public async add(nodeId: string, handoffId?: string): Promise<boolean> {
     const removed = await this.database.transaction().execute(async (trx) => {
+      if (handoffId) {
+        await trx
+          .deleteFrom('library_handoff_nodes')
+          .where('handoff_id', '=', handoffId)
+          .execute();
+        await trx
+          .deleteFrom('library_handoffs')
+          .where('id', '=', handoffId)
+          .execute();
+      }
       const { rows: tree } = await sql<{ id: string; depth: number }>`
         with recursive tree (id, depth) as (
           select id, 0 from nodes where id = ${nodeId}
@@ -155,8 +169,8 @@ export class LibraryTrash {
         node: mapNode(node),
       });
     }
-    if (removed.block) {
-      await this.changeParent(removed.root.parent_id!, ({ blocks }) => {
+    if (removed.block && !handoffId) {
+      await this.changeBody(removed.root.parent_id!, ({ blocks }) => {
         delete blocks[nodeId];
       });
     }
@@ -264,7 +278,7 @@ export class LibraryTrash {
     const { parent_id, parent_block } = restored.item;
     if (parent_id && parent_block) {
       const block = JSON.parse(parent_block) as Block;
-      await this.changeParent(parent_id, ({ blocks }) => {
+      await this.changeBody(parent_id, ({ blocks }) => {
         // What the block was inside may have been removed since.
         const inside = block.parentId === parent_id || blocks[block.parentId];
         blocks[block.id] = inside ? block : { ...block, parentId: parent_id };
@@ -397,21 +411,21 @@ export class LibraryTrash {
     return content.blocks?.[node.id] ?? null;
   }
 
-  /** Edits the body around a node, the way a person would. */
-  private async changeParent(
-    parentId: string,
+  /** Edits a body, the way a person would. */
+  public async changeBody(
+    pageId: string,
     change: (content: RichTextContent) => void
   ): Promise<void> {
     try {
       const state = await this.database
         .selectFrom('document_states')
         .select('state')
-        .where('id', '=', parentId)
+        .where('id', '=', pageId)
         .executeTakeFirst();
       const updates = await this.database
         .selectFrom('document_updates')
         .select('data')
-        .where('document_id', '=', parentId)
+        .where('document_id', '=', pageId)
         .orderBy('id', 'asc')
         .execute();
       const ydoc = new YDoc([
@@ -422,12 +436,11 @@ export class LibraryTrash {
       if (!content.blocks) return;
       change(content);
       const update = ydoc.update(richTextContentSchema, content);
-      if (update)
-        await this.workspace.documents.updateDocument(parentId, update);
+      if (update) await this.workspace.documents.updateDocument(pageId, update);
     } catch (error) {
-      // The node itself is where it belongs. Only the line that shows it in
-      // the body of the page could not be changed.
-      debug(`Could not change the body of ${parentId}: ${error}`);
+      // The nodes themselves are where they belong. Only the lines that show
+      // them in the body of this page could not be changed.
+      debug(`Could not change the body of ${pageId}: ${error}`);
     }
   }
 

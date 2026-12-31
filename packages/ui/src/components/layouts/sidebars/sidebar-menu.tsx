@@ -6,6 +6,7 @@ import { SidebarMenuFooter } from '@colanode/ui/components/layouts/sidebars/side
 import { SidebarMenuHeader } from '@colanode/ui/components/layouts/sidebars/sidebar-menu-header';
 import { SidebarMenuIcon } from '@colanode/ui/components/layouts/sidebars/sidebar-menu-icon';
 import { LibraryExportReminder } from '@colanode/ui/components/libraries/library-export';
+import { LibraryHandoffs } from '@colanode/ui/components/libraries/library-handoffs';
 import { useRadar } from '@colanode/ui/contexts/radar';
 import { useChatEnabled, useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -96,7 +97,14 @@ export const SidebarMenu = ({ value, onChange }: SidebarMenuProps) => {
           }}
         />
       </div>
-      {hasServer ? <SidebarMenuFooter /> : <LibraryExportReminder />}
+      {hasServer ? (
+        <SidebarMenuFooter />
+      ) : (
+        <>
+          <LibraryExportReminder />
+          <LibraryHandoffs />
+        </>
+      )}
     </div>
   );
 };

@@ -128,6 +128,7 @@ it.each([
   const handler = new PageShareMutationHandler({} as never);
   vi.spyOn(handler as never, 'getWorkspace').mockReturnValue({
     workspaceId: 'here',
+    readExportHere: () => null,
     account: {
       client: ky.create({
         prefixUrl: 'https://server.test',

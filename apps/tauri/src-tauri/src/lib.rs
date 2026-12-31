@@ -3,6 +3,7 @@ mod database;
 mod dialog;
 mod failure;
 mod files;
+mod handoff;
 mod places;
 mod shell;
 
@@ -111,8 +112,25 @@ fn file_write(places: State<Places>, request: Request) -> Outcome<()> {
     match header("x-mode")? {
         "append" => files::write(&path, bytes, true),
         "replace" => files::replace(&path, bytes),
+        "once" => handoff::write_once(&path, bytes),
         _ => files::write(&path, bytes, false),
     }
+}
+
+#[tauri::command(async)]
+fn file_hash(places: State<Places>, path: String) -> Outcome<String> {
+    handoff::hash(&places.inside(&path)?)
+}
+
+/// Whether the app that opens a server is installed.
+#[tauri::command]
+fn server_app_exists() -> bool {
+    handoff::server_app().is_some()
+}
+
+#[tauri::command]
+fn server_app_open(id: String) -> Outcome<()> {
+    handoff::open_server_app(&id)
 }
 
 /// Paths are not always ASCII, which is all that a header can carry.
@@ -340,6 +358,9 @@ pub fn run() {
             file_rename,
             file_read,
             file_write,
+            file_hash,
+            server_app_exists,
+            server_app_open,
             choose_save,
             choose_library,
             choose_folder,

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -71,7 +72,12 @@ const files: FileSystem = {
   delete: async (file) => fs.rmSync(file, { recursive: true, force: true }),
   copy: async (from, to) => fs.copyFileSync(from, to),
   readStream: async (file) => fs.readFileSync(file),
-  writeStream: () => Promise.reject(new Error('Not needed here.')),
+  writeStream: async (file) => {
+    fs.writeFileSync(file, '');
+    return new WritableStream({
+      write: (chunk) => fs.appendFileSync(file, chunk),
+    });
+  },
   listFiles: async (dir) => fs.readdirSync(dir),
   readFile: async (file) => fs.readFileSync(file),
   writeFile: async (file, data) => fs.writeFileSync(file, data),
@@ -118,6 +124,16 @@ const makeStorage = (root: string): LibraryStorage => {
     }
   };
   return {
+    handoffs: path.join(root, 'moves'),
+    replaceFile: async (file, data) => {
+      fs.writeFileSync(`${file}.new`, data);
+      fs.renameSync(`${file}.new`, file);
+    },
+    writeOnce: async (file, data) => {
+      if (!fs.existsSync(file)) fs.writeFileSync(file, data);
+    },
+    hash: async (file) =>
+      createHash('sha256').update(fs.readFileSync(file)).digest('hex'),
     paths: (id) => ({
       directory: path.join(home, id),
       database: path.join(home, id, 'library.db'),
