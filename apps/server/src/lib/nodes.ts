@@ -40,6 +40,7 @@ import {
   SelectNode,
   SelectNodeUpdate,
 } from '@colanode/server/data/schema';
+import { AskTogether } from '@colanode/server/lib/ask-together';
 import {
   canReadChatNode,
   chatPolicyAllowsNode,
@@ -60,7 +61,7 @@ import {
   keepDeletedNode,
 } from '@colanode/server/lib/deleted-nodes';
 import { eventBus } from '@colanode/server/lib/event-bus';
-import { canSyncRoot } from '@colanode/server/lib/groups';
+import { canSyncRoot, findSyncReaders } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
   nodeTiming,
@@ -1332,67 +1333,65 @@ export const readNodeStates = async (
   workspace: WorkspaceContext,
   ids: string[]
 ): Promise<NodeState[]> => {
-  const uniqueIds = [...new Set(ids)];
+  const uniqueIds = [...new Set(ids)].sort();
   if (uniqueIds.length === 0) {
     return [];
   }
 
-  const nodes = await database
-    .selectFrom('nodes')
-    .select(['id', 'root_id'])
-    .where('id', 'in', uniqueIds)
-    .where('workspace_id', '=', workspace.id)
-    .execute();
+  // Everybody who was sent the same changes asks for the same nodes now.
+  const { states, readers } = await sameStates.ask(
+    JSON.stringify([workspace.id, uniqueIds]),
+    workspace.user.id
+  );
+  return states.flatMap(({ rootId, state }) =>
+    readers.get(rootId)?.has(workspace.user.id) ? state : []
+  );
+};
 
-  if (nodes.length === 0) {
-    return [];
-  }
+const sameStates = new AskTogether(async (key, userIds: string[]) => {
+  const [workspaceId, ids] = JSON.parse(key) as [string, string[]];
+  // The revision a state is handed out with has to describe that state, so
+  // both are read from one snapshot. Read apart, a write landing between them
+  // would give the caller a revision it has not been told everything about,
+  // and the next update would be skipped on its own revision check.
+  const states = await database
+    .transaction()
+    .setIsolationLevel('repeatable read')
+    .setAccessMode('read only')
+    .execute(async (trx) => readStatesInSnapshot(trx, workspaceId, ids));
 
   // The gate the sync stream itself puts on a root, rather than a reading of
   // the collaborations table of this route's own: an active user of an active
   // workspace whose role has not been taken away, reaching the space in their
   // own right or through a group, and a root the chat policy allows. It is
   // asked of the live database on purpose, so a revoked access is gone from
-  // here the moment it is gone from the stream.
-  const rootIds = [...new Set(nodes.map((node) => node.root_id))];
-  const allowedRootIds = new Set<string>();
-  for (const rootId of rootIds) {
-    if (await canSyncRoot(workspace.id, workspace.user.id, rootId)) {
-      allowedRootIds.add(rootId);
-    }
-  }
-
-  const allowedNodes = nodes.filter((node) => allowedRootIds.has(node.root_id));
-  if (allowedNodes.length === 0) {
-    return [];
-  }
-
-  // The revision a state is handed out with has to describe that state, so
-  // both are read from one snapshot. Read apart, a write landing between them
-  // would give the caller a revision it has not been told everything about,
-  // and the next update would be skipped on its own revision check.
-  return database
-    .transaction()
-    .setIsolationLevel('repeatable read')
-    .setAccessMode('read only')
-    .execute(async (trx) => readStatesInSnapshot(trx, workspace, allowedNodes));
-};
+  // here the moment it is gone from the stream. That is also why it is asked
+  // after the states were read, and for each person who asked for them.
+  const readers = new Map<
+    string,
+    Awaited<ReturnType<typeof findSyncReaders>>
+  >();
+  for (const { rootId } of states)
+    if (!readers.has(rootId))
+      readers.set(
+        rootId,
+        await findSyncReaders(workspaceId, rootId, rootId, userIds)
+      );
+  return { states, readers };
+});
 
 const readStatesInSnapshot = async (
   trx: Transaction<DatabaseSchema>,
-  workspace: WorkspaceContext,
-  allowedNodes: { id: string; root_id: string }[]
-): Promise<NodeState[]> => {
+  workspaceId: string,
+  ids: string[]
+): Promise<{ rootId: string; state: NodeState }[]> => {
   const revisions = await trx
     .selectFrom('nodes')
-    .select(['id', 'revision'])
-    .where(
-      'id',
-      'in',
-      allowedNodes.map((node) => node.id)
-    )
-    .where('workspace_id', '=', workspace.id)
+    .select(['id', 'root_id', 'revision'])
+    .where('id', 'in', ids)
+    .where('workspace_id', '=', workspaceId)
     .execute();
+  if (revisions.length === 0) return [];
 
   const updates = await trx
     .selectFrom('node_updates')
@@ -1400,7 +1399,7 @@ const readStatesInSnapshot = async (
     .where(
       'node_id',
       'in',
-      allowedNodes.map((node) => node.id)
+      revisions.map((node) => node.id)
     )
     // The same check the node update stream applies, so a state cannot be
     // read through this route that the stream would not have sent.
@@ -1410,7 +1409,7 @@ const readStatesInSnapshot = async (
         sql.ref('node_updates.workspace_id')
       )
     )
-    .where('workspace_id', '=', workspace.id)
+    .where('workspace_id', '=', workspaceId)
     .orderBy('revision', 'asc')
     .execute();
 
@@ -1424,7 +1423,7 @@ const readStatesInSnapshot = async (
     }
   }
 
-  const states: NodeState[] = [];
+  const states: { rootId: string; state: NodeState }[] = [];
   for (const node of revisions) {
     const nodeUpdates = updatesByNode.get(node.id);
     if (!nodeUpdates || nodeUpdates.length === 0) {
@@ -1432,9 +1431,12 @@ const readStatesInSnapshot = async (
     }
 
     states.push({
-      id: node.id,
-      revision: node.revision,
-      state: encodeState(mergeUpdates(nodeUpdates)),
+      rootId: node.root_id,
+      state: {
+        id: node.id,
+        revision: node.revision,
+        state: encodeState(mergeUpdates(nodeUpdates)),
+      },
     });
   }
 

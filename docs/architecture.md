@@ -277,6 +277,11 @@ sequenceDiagram
 - **A device compares once what it has with the server.** This brings back what
   it missed before the server did that. See
   [`sync-repair-service.ts`](../packages/client/src/services/workspaces/sync-repair-service.ts).
+- **Changed rows go out in rounds.** The first change in a Space goes out at
+  once, and those that follow shortly after go out together. Devices that have
+  come equally far share one read, but access is checked for each person after
+  it. See
+  [`node-update-feeds.ts`](../apps/server/src/services/node-update-feeds.ts).
 - **In the browser, a page's body is synchronized while the page is open.** Its
   title and properties are synchronized for the whole Space. Desktop and mobile
   synchronize every body, and so does the browser if the server setting

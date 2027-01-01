@@ -393,10 +393,38 @@ const findDocumentSyncReaders = (
     .where('workspace.status', '=', WorkspaceStatus.Active)
     .execute();
 
+const SYNC_READERS_AT_ONCE = 128;
+
 type DocumentSyncCheck = {
   userId: string;
   resolve: (access: boolean | string) => void;
   reject: (error: unknown) => void;
+};
+
+/**
+ * Who of these users may read a document, or a root when `nodeId` is one. The
+ * value is what `getRootSyncAccess` says. The others are left out.
+ */
+export const findSyncReaders = async (
+  workspaceId: string,
+  rootId: string,
+  nodeId: string,
+  userIds: string[]
+): Promise<Map<string, true | string>> => {
+  const unique = [...new Set(userIds)];
+  const allowed = new Map<string, true | string>();
+  for (let start = 0; start < unique.length; start += SYNC_READERS_AT_ONCE)
+    for (const reader of await findDocumentSyncReaders(
+      workspaceId,
+      rootId,
+      nodeId,
+      unique.slice(start, start + SYNC_READERS_AT_ONCE)
+    ))
+      allowed.set(
+        reader.id,
+        reader.root_type === 'space' ? reader.root_id : true
+      );
+  return allowed;
 };
 
 const documentSyncChecks = new Map<string, DocumentSyncCheck[]>();

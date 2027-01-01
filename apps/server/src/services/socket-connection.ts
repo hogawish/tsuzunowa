@@ -3,12 +3,15 @@ import { isDeepStrictEqual } from 'node:util';
 import { WebSocket } from 'ws';
 
 import {
+  getIdType,
+  IdType,
   isChatScopedSync,
   isOpenDocumentInput,
   Message,
   SynchronizerInput,
   SynchronizerInputMessage,
   SynchronizerOutputMessage,
+  SyncNodeUpdatesInput,
   UserStatus,
   WorkspaceStatus,
 } from '@colanode/core';
@@ -31,6 +34,11 @@ import {
 } from '@colanode/server/lib/usage/collector';
 import { websocketBytes } from '@colanode/server/lib/usage/traffic';
 import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
+import {
+  findEnd,
+  NodeUpdateFeeds,
+  type NodeUpdateFeed,
+} from '@colanode/server/services/node-update-feeds';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
 import { CollaborationSynchronizer } from '@colanode/server/synchronizers/collaborations';
 import {
@@ -62,6 +70,8 @@ type SocketUser = {
   user: ConnectedUser;
   rootIds: Set<string>;
   synchronizers: Map<string, PendingSynchronization>;
+  /** By root, where its rows end that this connection was last sent. */
+  ends: Map<string, string | undefined>;
 };
 
 type PendingSynchronization = {
@@ -74,6 +84,10 @@ type PendingSynchronization = {
   rereadTimer?: NodeJS.Timeout;
   rereadDelay?: number;
   unsubscribe?: () => void;
+  feed?: NodeUpdateFeed;
+  // It has only asked, and nothing was looked up for it yet.
+  isNew?: boolean;
+  notifyCaughtUp?: boolean;
 };
 
 type BuiltSynchronizer =
@@ -114,7 +128,8 @@ export class SocketConnection {
     context: SocketContext,
     socket: WebSocket,
     onClose: () => void,
-    private readonly documentUpdates = new DocumentUpdateRouter()
+    private readonly documentUpdates = new DocumentUpdateRouter(),
+    private readonly nodeUpdates = new NodeUpdateFeeds()
   ) {
     // The connection itself is reported by SyncLog at info. The debug line
     // that stood here carried the whole context, the client IP included.
@@ -297,6 +312,10 @@ export class SocketConnection {
       await this.documentUpdates.publish(event);
       return;
     }
+    if (event.type === 'node.created' || event.type === 'node.updated') {
+      await this.nodeUpdates.publish(event);
+      return;
+    }
     if (event.type === 'account.updated') {
       this.handleAccountUpdatedEvent(event);
     } else if (event.type === 'workspace.updated') {
@@ -390,6 +409,10 @@ export class SocketConnection {
       pending.rereadDelay = undefined;
       return;
     }
+    if (pending.feed) {
+      pending.feed.wakeWhenReleased();
+      return;
+    }
     const delay = pending.rereadDelay ?? firstRereadDelay;
     pending.rereadDelay = Math.min(delay * 2, longestRereadDelay);
     pending.rereadTimer = setTimeout(() => {
@@ -405,11 +428,107 @@ export class SocketConnection {
     const { synchronizer } = pending;
     this.removePending(user, synchronizer.id);
     user.synchronizers.set(synchronizer.id, pending);
+    pending.feed = this.nodeUpdates.find(synchronizer);
+    if (pending.feed) {
+      this.joinFeed(user, pending, pending.feed);
+      return;
+    }
     pending.unsubscribe = this.documentUpdates.subscribe(
       user.user.workspaceId,
       synchronizer.input,
       (event, windows) => this.wakeRouted(user, pending, event, windows)
     );
+  }
+
+  /** Lets a round of the feed read and send for this stream. */
+  private joinFeed(
+    user: SocketUser,
+    pending: PendingSynchronization,
+    feed: NodeUpdateFeed
+  ) {
+    const synchronizer = pending.synchronizer as NodeUpdatesSynchronizer;
+    const reader = {
+      synchronizer,
+      begin: () => {
+        if (!pending.waitingForEvent || pending.fetching) {
+          pending.deferredEvent = null;
+          return false;
+        }
+        pending.fetching = true;
+        return true;
+      },
+      wantsAnswer: () => pending.notifyCaughtUp === true,
+      isNew: () => pending.isNew === true,
+      end: (
+        output: SynchronizerOutputMessage<SynchronizerInput> | null,
+        access?: boolean | string
+      ) => {
+        pending.fetching = false;
+        // Another request took its place, or the connection is closed.
+        if (user.synchronizers.get(synchronizer.id) !== pending) return;
+        try {
+          this.endRound(user, pending, output, access);
+        } catch (error) {
+          this.logEventFailure(error);
+        }
+      },
+    };
+    feed.add(reader);
+    pending.unsubscribe = () => feed.remove(reader);
+  }
+
+  /** Tells whether the stream has everything once it applied this. */
+  private noteEnd(
+    user: SocketUser,
+    input: SynchronizerInput,
+    output: SynchronizerOutputMessage<SynchronizerInput>
+  ) {
+    if (input.type !== 'node.updates') return false;
+    const end = findEnd(
+      output as SynchronizerOutputMessage<SyncNodeUpdatesInput>
+    );
+    user.ends.set(input.rootId, end);
+    return end !== undefined;
+  }
+
+  private endRound(
+    user: SocketUser,
+    pending: PendingSynchronization,
+    output: SynchronizerOutputMessage<SynchronizerInput> | null,
+    access?: boolean | string
+  ) {
+    const { synchronizer } = pending;
+    const { type } = synchronizer.input;
+    if (access !== undefined) {
+      const answer =
+        output ?? (pending.notifyCaughtUp && synchronizer.caughtUp());
+      if (!access && pending.isNew)
+        this.syncLog.dropped('no-access', {
+          userId: user.user.userId,
+          workspaceId: user.user.workspaceId,
+          inputType: type,
+          rootId:
+            'rootId' in synchronizer.input
+              ? synchronizer.input.rootId
+              : undefined,
+        });
+      if (output || !access) this.removePending(user, synchronizer.id);
+      if (output && access) this.noteEnd(user, synchronizer.input, output);
+      pending.isNew = false;
+      pending.notifyCaughtUp = false;
+      if (answer && access)
+        this.sendSyncOutput(
+          answer,
+          type,
+          user.user.workspaceId,
+          syncSpace(access)
+        );
+      if (output || !access) return;
+    }
+    if (pending.deferredEvent !== undefined)
+      this.wakePending(user, pending, pending.deferredEvent).catch((error) =>
+        this.logEventFailure(error)
+      );
   }
 
   private async wakeRouted(
@@ -561,6 +680,20 @@ export class SocketConnection {
       return;
     }
     this.setPending(user, pending);
+    // One that is still behind reads at once, or it would only fall back more.
+    if (
+      input.type === 'node.updates' &&
+      pending.feed?.isBusy &&
+      user.ends.get(input.rootId) === synchronizer.cursor
+    ) {
+      pending.waitingForEvent = true;
+      pending.isNew = true;
+      pending.notifyCaughtUp = message.notifyCaughtUp === true;
+      if (traffic && getIdType(input.rootId) === IdType.Space)
+        traffic.spaceId = input.rootId;
+      await pending.feed.wake();
+      return;
+    }
     try {
       const access = await this.getSynchronizerAccess(user, synchronizer);
       if (traffic) traffic.spaceId = syncSpace(access);
@@ -603,6 +736,7 @@ export class SocketConnection {
 
       const sendAccess = await this.getSynchronizerAccess(user, synchronizer);
       if (sendAccess && user.synchronizers.get(synchronizer.id) === pending) {
+        if (this.noteEnd(user, input, output)) pending.feed?.readAlone();
         this.sendSyncOutput(
           output,
           inputType,
@@ -739,8 +873,9 @@ export class SocketConnection {
 
     if (
       message.input.type === 'node.updates' &&
-      message.input.filesAfter !== undefined &&
-      !isRevision(message.input.filesAfter)
+      (!isRevision(cursor) ||
+        (message.input.filesAfter !== undefined &&
+          !isRevision(message.input.filesAfter)))
     )
       return { reason: 'invalid-input' };
 
@@ -928,6 +1063,7 @@ export class SocketConnection {
       user: connectedUser,
       rootIds,
       synchronizers: new Map(),
+      ends: new Map(),
     };
 
     this.users.set(userId, socketUser);
