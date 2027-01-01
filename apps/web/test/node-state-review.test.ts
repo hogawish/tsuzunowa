@@ -325,6 +325,7 @@ it('does not undo a change it has not seen when it edits a node whose state it f
     name: 'Renamed',
   }));
   expect(result).toEqual('success');
+  expect(await nodes.settleNodeEdits()).toBe(true);
   expect(post).toHaveBeenCalled();
 
   const mutations = await database
@@ -414,27 +415,28 @@ it('waits rather than guesses when the route is rolled back under a device that 
     nodes.syncServerNodeUpdate(update(droppedId, rootId, '3', change))
   ).rejects.toThrow(MissingNodeStateError);
 
-  // A local edit of such a node fails rather than writing over it.
+  // A local edit of such a node waits rather than writing over its state.
   expect(
     await nodes.updateNode(droppedId, (attributes) => ({
       ...attributes,
       name: 'Edited offline too',
     }))
-  ).toEqual('failed');
+  ).toEqual('success');
 
   // Nothing was asked of a server that cannot answer, and the change already
   // queued is still waiting to be sent.
   expect(post).not.toHaveBeenCalled();
-  expect(await database.selectFrom('mutations').selectAll().execute()).toEqual(
-    queued
-  );
+  expect(await database.selectFrom('mutations').selectAll().execute()).toEqual([
+    ...queued,
+    expect.objectContaining({ type: 'node.edit' }),
+  ]);
   const node = await database
     .selectFrom('nodes')
     .selectAll()
     .where('id', '=', droppedId)
     .executeTakeFirstOrThrow();
   expect(JSON.parse(node.attributes)).toMatchObject({
-    name: 'Changed elsewhere',
+    name: 'Edited offline too',
   });
 });
 
@@ -582,7 +584,8 @@ it('requires fresh server capability before pruning even when the cached flag is
     expect(fetchConfig).toHaveBeenCalledOnce();
     expect(fetchConfig).toHaveBeenCalledWith(
       server.configUrl,
-      expect.objectContaining({ cache: 'no-store' })
+      expect.objectContaining({ cache: 'no-store' }),
+      expect.objectContaining({ onWait: expect.any(Function) })
     );
     expect(server.server.attributes.nodeStates).toBeUndefined();
   } finally {

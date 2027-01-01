@@ -4,6 +4,7 @@ import { mapNodeAttributes } from '@colanode/client/lib';
 import type { MutationInput } from '@colanode/client/mutations';
 import type { LocalNode, StoredUndoneChange } from '@colanode/client/types';
 import {
+  BODY_FORM,
   type DocumentContent,
   extractBlockTexts,
   extractDocumentText,
@@ -64,8 +65,8 @@ export const addRefusedChanges = (
 ): boolean => {
   const undeleted: string[] = [];
   const files: string[] = [];
+  const gone: string[] = [];
   const settled: string[] = [];
-  let hasReaction = false;
   let isAdded = false;
 
   for (const { id, change } of stored) {
@@ -73,12 +74,17 @@ export const addRefusedChanges = (
     reported.add(id);
 
     if (change.type === 'node.reaction') {
-      hasReaction = true;
+      // It is no longer shown, which says enough.
       settled.push(id);
       continue;
     }
     if (change.type === 'node.delete') {
       undeleted.push(describeNode(change.node));
+      settled.push(id);
+      continue;
+    }
+    if (change.type === 'node.undelete') {
+      gone.push(describeNode(change.node));
       settled.push(id);
       continue;
     }
@@ -139,6 +145,13 @@ export const addRefusedChanges = (
         ? `Could not delete ${undeleted[0]}.`
         : 'Some items could not be deleted and are back.'
     );
+  if (gone.length > 0)
+    toast.error(
+      gone.length === 1
+        ? `Could not undo deleting ${gone[0]}. The server had already deleted it. You can restore it from Trash.`
+        : 'Could not undo deleting some items. The server had already deleted them. You can restore them from Trash.',
+      { duration: Infinity, closeButton: true }
+    );
   if (files.length > 0)
     toast.error(
       files.length === 1
@@ -146,7 +159,6 @@ export const addRefusedChanges = (
         : 'Some files could not be added. Add them again from the originals.',
       { duration: Infinity, closeButton: true }
     );
-  if (hasReaction) toast.error('Could not save your reaction.');
   if (settled.length > 0) clear(userId, settled);
   return isAdded;
 };
@@ -217,7 +229,7 @@ const readBody = async (userId: string, documentId: string) => {
       documentId,
     }),
   ]);
-  const ydoc = new YDoc(state?.state);
+  const ydoc = new YDoc(state?.state, documentId);
   for (const update of updates) ydoc.applyUpdate(update.data);
   return ydoc;
 };
@@ -291,6 +303,7 @@ export const tryRefusedAgain = async (
           userId,
           documentId: node.id,
           update: encodeState(update),
+          form: BODY_FORM,
         });
     }
   } catch {

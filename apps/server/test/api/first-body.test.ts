@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import {
+  BODY_FORM,
   generateId,
   IdType,
   MutationStatus,
@@ -83,6 +84,7 @@ it('keeps what two devices write in a page that was never saved', async () => {
               updateId: generateId(IdType.Update),
               createdAt,
               data: encodeState(update),
+              form: BODY_FORM,
             },
           },
         ],
@@ -102,7 +104,7 @@ it('keeps what two devices write in a page that was never saved', async () => {
         accountId: account.id,
         deviceId: generateId(IdType.Device),
       },
-      { type: 'document.scoped.updates', rootId, documentId },
+      { type: 'document.scoped.updates.text', rootId, documentId },
       '0'
     ).fetchData();
     for (const { data } of output!.items) device.applyUpdate(data.data);

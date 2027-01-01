@@ -5,7 +5,10 @@ import { Fragment, useState } from 'react';
 import { LocalRecordNode } from '@colanode/client/types';
 import { NodeRole, hasNodeRole } from '@colanode/core';
 import { NodeCollaboratorAudit } from '@colanode/ui/components/collaborators/node-collaborator-audit';
-import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  NodeDeleteDialog,
+  useNodeDelete,
+} from '@colanode/ui/components/nodes/node-delete-dialog';
 import { PageExportMenuItem } from '@colanode/ui/components/pages/page-export';
 import {
   DropdownMenu,
@@ -26,6 +29,7 @@ interface RecordSettingsProps {
 export const RecordSettings = ({ record, role }: RecordSettingsProps) => {
   const workspace = useWorkspace();
   const [showDeleteDialog, setShowDeleteModal] = useState(false);
+  const deleteNode = useNodeDelete();
   const canDelete =
     !record.publicationId &&
     (record.createdBy === workspace.userId || hasNodeRole(role, 'editor'));
@@ -60,7 +64,7 @@ export const RecordSettings = ({ record, role }: RecordSettingsProps) => {
                 return;
               }
 
-              setShowDeleteModal(true);
+              deleteNode(record.id, () => setShowDeleteModal(true));
             }}
             disabled={!canDelete}
           >
@@ -92,7 +96,7 @@ export const RecordSettings = ({ record, role }: RecordSettingsProps) => {
       <NodeDeleteDialog
         id={record.id}
         title="Are you sure you want delete this record?"
-        description="This action cannot be undone. This record will no longer be accessible by you or others you've shared it with."
+        description="This record will no longer be accessible by you or others you've shared it with."
         open={showDeleteDialog}
         onOpenChange={setShowDeleteModal}
       />

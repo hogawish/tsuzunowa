@@ -11,6 +11,7 @@ import { configGetRoute } from '@colanode/server/api/config';
 import { createServerAppearance } from '@colanode/server/data/migrations/00055-create-server-appearance';
 import { createServerNotice } from '@colanode/server/data/migrations/00084-create-server-notice';
 import { createServerBrowserStorage } from '@colanode/server/data/migrations/00086-create-server-browser-storage';
+import { createServerInstance } from '@colanode/server/data/migrations/00103-create-server-instance';
 
 import { db, pg } from '../helpers/notion-database';
 
@@ -29,9 +30,13 @@ vi.mock('@colanode/server/lib/config', () => ({
     chat: { enabled: true },
     account: { google: { enabled: false } },
     scopedDocumentSync: false,
+    trash: { days: 0 },
   },
 }));
 vi.mock('@colanode/server/lib/agent-keys', () => ({}));
+vi.mock('@colanode/server/lib/sign-in-provider/settings', () => ({
+  readActiveProvider: async () => null,
+}));
 
 const app = Fastify();
 afterAll(async () => {
@@ -46,6 +51,7 @@ it('persists the operator default, rejects other accounts and stale writes, and 
   await createServerAppearance.up(db);
   await createServerBrowserStorage.up(db);
   await createServerNotice.up(db);
+  await createServerInstance.up(db);
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   app.addHook('onRequest', async (request) => {

@@ -21,6 +21,7 @@ export const defaultIcons = {
   home: '01jhzfk2zt07xss9tqfvca1g6eic',
   uploads: '01jhzfk4srtdjmd5zk0hd3fjs4ic',
   downloads: '01jhzfk4n5app62xvg1m2s3nv7ic',
+  trash: '01jhzfk4n2yzfmmaqvc6j1y8a4ic',
   storage: '01jhzfk3d19d8enym86tat3ybeic',
   error: '01jhzfk4naap5xt27cbkj3mbm6ic',
   file: '01jhzfk3gkaz5dnfn1ew16b2pcic',

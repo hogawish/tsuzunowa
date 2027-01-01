@@ -8,6 +8,9 @@ import {
   SharedDatabasesContext,
 } from '@colanode/ui/components/pages/shared-database';
 
+vi.mock('@colanode/ui/hooks/use-kept-values', () => ({
+  useKeptValues: () => [],
+}));
 vi.mock(import('@tanstack/react-router'), async (original) => ({
   ...(await original()),
   useNavigate: () => vi.fn(),

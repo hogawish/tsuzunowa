@@ -18,6 +18,7 @@ export type PageGrant = {
   page_id: string;
   role: PageShareRole;
   include_folder_descendants: boolean;
+  include_everything: boolean;
   /** The group that was given the page, and its name. */
   groupId?: string;
   name?: string;
@@ -31,7 +32,12 @@ export const getSharedPageGrants = async (
   if (!pageIds.length) return [];
   const individual = await database
     .selectFrom('page_shares')
-    .select(['page_id', 'role', 'include_folder_descendants'])
+    .select([
+      'page_id',
+      'role',
+      'include_folder_descendants',
+      'include_everything',
+    ])
     .where('viewer_id', '=', viewerId)
     .where('page_id', 'in', pageIds)
     .execute();

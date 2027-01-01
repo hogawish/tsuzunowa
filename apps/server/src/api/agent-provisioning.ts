@@ -26,6 +26,7 @@ import {
   withAgentKey,
   refuseLockedPage,
 } from '@colanode/server/lib/agent-keys';
+import { guardAgentRequests } from '@colanode/server/lib/agent-requests';
 import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 import { persistDocumentUpdate } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
@@ -37,7 +38,6 @@ import {
   publishNodeCreation,
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
-import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
 import { currentKeyUse } from '@colanode/server/lib/request-address';
 import { createWorkspace } from '@colanode/server/lib/workspaces';
 
@@ -52,11 +52,7 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
   _,
   done
 ) => {
-  instance.addHook('onRequest', async (request, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    if (await isDeviceApiRateLimited('agent-ip:' + request.ip))
-      return reply.code(429).send({ message: 'Too many Agent API requests.' });
-  });
+  guardAgentRequests(instance);
 
   instance.get('/workspaces', async (request, reply) => {
     const credential = readAgentCredential(request.headers.authorization);
@@ -561,7 +557,10 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
             .where('document_id', '=', leaf.id)
             .orderBy('revision')
             .execute();
-          const ydoc = new YDoc(updates.map((row) => row.data));
+          const ydoc = new YDoc(
+            updates.map((row) => row.data),
+            leaf.id
+          );
           const parsed = richTextContentSchema.safeParse(ydoc.getObject());
           if (!parsed.success) return null;
           const content = parsed.data;

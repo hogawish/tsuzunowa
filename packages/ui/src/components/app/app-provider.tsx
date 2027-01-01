@@ -22,6 +22,7 @@ import {
   SyncStatusBar,
 } from '@colanode/ui/components/ui/sync-status';
 import { AppContext } from '@colanode/ui/contexts/app';
+import { makeUpLeftChanges } from '@colanode/ui/lib/left-changes';
 
 interface AppProviderProps {
   type: AppType;
@@ -42,6 +43,7 @@ export const AppProvider = ({ type }: AppProviderProps) => {
 
     window.colanode.markRenderStage?.('provider-mounted');
     let active = true;
+    let stopMakingUp = () => {};
     const timer = setTimeout(() => {
       if (active) {
         window.colanode.markRenderStage?.('provider-timeout');
@@ -52,6 +54,7 @@ export const AppProvider = ({ type }: AppProviderProps) => {
       try {
         const output = await window.colanode.init();
         if (output === 'success') {
+          if (active) stopMakingUp = makeUpLeftChanges();
           window.colanode.markRenderStage?.('preload-start');
           await collections.preload();
           window.colanode.markRenderStage?.('preload-end');
@@ -68,6 +71,7 @@ export const AppProvider = ({ type }: AppProviderProps) => {
     void initialize();
     return () => {
       active = false;
+      stopMakingUp();
       clearTimeout(timer);
     };
   }, []);

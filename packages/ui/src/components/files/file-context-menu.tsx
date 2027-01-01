@@ -2,7 +2,10 @@ import { useNavigate } from '@tanstack/react-router';
 import { Folder, Trash2 } from 'lucide-react';
 import { Fragment, useState } from 'react';
 
-import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  NodeDeleteDialog,
+  useNodeDelete,
+} from '@colanode/ui/components/nodes/node-delete-dialog';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -19,6 +22,7 @@ interface FileContextMenuProps {
 export const FileContextMenu = ({ id, children }: FileContextMenuProps) => {
   const navigate = useNavigate();
   const [openDelete, setOpenDelete] = useState(false);
+  const deleteNode = useNodeDelete();
 
   return (
     <Fragment>
@@ -41,7 +45,7 @@ export const FileContextMenu = ({ id, children }: FileContextMenuProps) => {
             Open
           </ContextMenuItem>
           <ContextMenuItem
-            onClick={() => setOpenDelete(true)}
+            onClick={() => deleteNode(id, () => setOpenDelete(true))}
             className="flex items-center gap-x-2 pl-2 text-red-500 cursor-pointer"
           >
             <ContextMenuShortcut className="ml-0">
@@ -54,7 +58,7 @@ export const FileContextMenu = ({ id, children }: FileContextMenuProps) => {
       <NodeDeleteDialog
         id={id}
         title="Are you sure you want delete this file?"
-        description="This action cannot be undone. This file will no longer be accessible and all data in the file will be lost."
+        description="This file will no longer be accessible."
         open={openDelete}
         onOpenChange={setOpenDelete}
       />

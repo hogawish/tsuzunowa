@@ -1169,7 +1169,7 @@ describe('a page that was stored against the rules of the editor', () => {
     expect(content).toEqual([
       {
         type: 'codeBlock',
-        content: [text('let a'), text('\n'), text('// spec')],
+        content: [text('let a\n// spec')],
       },
     ]);
     expect(notes.map(({ code, detail }) => [code, detail])).toEqual([
@@ -1190,15 +1190,14 @@ describe('a page that was stored against the rules of the editor', () => {
     ]);
     expect(content).toEqual([
       p(
-        text('plain code', code),
-        text('bold code', code),
+        text('plain codebold code', code),
         text('linked code', bold, link),
         text('two colours', color('blue')),
         text('fine', bold, color('red'))
       ),
     ]);
     expect(notes).toEqual([
-      expect.objectContaining({ code: 'formatting-left-out', count: 3 }),
+      expect.objectContaining({ code: 'formatting-left-out', count: 2 }),
     ]);
   });
 

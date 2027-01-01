@@ -3,6 +3,7 @@ import { strFromU8, unzipSync } from 'fflate';
 
 import { mapContentsToBlocks } from '@colanode/client/lib';
 import {
+  BODY_FORM,
   generateFractionalIndex,
   generateId,
   IdType,
@@ -1053,6 +1054,7 @@ export const importNotionPlan = async (
           userId,
           documentId: nodeId,
           update: encodeState(update),
+          form: BODY_FORM,
         });
         if (!result.success) throw new Error(result.error.message);
       }

@@ -8,6 +8,7 @@ import {
   IdType,
   type NodeRole,
 } from '@colanode/core';
+import { DeletedNotice } from '@colanode/ui/components/trash/deleted-notice';
 import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
 import { type Archive, useArchives } from '@colanode/ui/contexts/archives';
 import { NodeContext, NodeContextValue } from '@colanode/ui/contexts/node';
@@ -30,12 +31,12 @@ type ResolvedNode = NodeContextValue & {
 
 /** Nobody writes to what is archived, whatever they may do otherwise. */
 const resolveRole = (
-  root: LocalNode,
+  breadcrumb: LocalNode[],
   userId: string,
   groupRoles: Record<string, NodeRole> | undefined,
   isArchived: boolean
 ) => {
-  const role = extractNodeRole(root, userId, groupRoles);
+  const role = extractNodeRole(breadcrumb, userId, groupRoles);
   return role && isArchived ? 'viewer' : role;
 };
 
@@ -59,7 +60,7 @@ const buildContextValue = (
       at: entry.at,
       by: entry.by,
     });
-  const role = resolveRole(root, userId, groupRoles, !!archived);
+  const role = resolveRole(breadcrumb, userId, groupRoles, !!archived);
 
   if (!role) return null;
 
@@ -119,25 +120,27 @@ const MissingNodeStatus = ({
 }) => {
   const syncing = useRootsSyncing(userId);
   const missing = useMissingNode(userId, nodeId);
-  return (
-    <div className="p-6">
-      {missing !== 'gone' ? (
-        <SyncIndicator
-          kind="loading"
-          message={
-            syncing
-              ? 'This content is not on this device. Workspace sync is pending.'
-              : missing === 'offline'
-                ? 'This content is not on this device yet. It will open once you are connected.'
-                : 'Loading…'
-          }
-        />
-      ) : (
-        <p role="status" className="text-sm text-muted-foreground">
+  if (missing === 'gone')
+    return (
+      <DeletedNotice key={nodeId} nodeId={nodeId}>
+        <p role="status" className="p-6 text-sm text-muted-foreground">
           This content is unavailable. Your access may have changed or it may
           have been deleted.
         </p>
-      )}
+      </DeletedNotice>
+    );
+  return (
+    <div className="p-6">
+      <SyncIndicator
+        kind="loading"
+        message={
+          syncing
+            ? 'This content is not on this device. Workspace sync is pending.'
+            : missing === 'offline'
+              ? 'This content is not on this device yet. It will open once you are connected.'
+              : 'Loading…'
+        }
+      />
     </div>
   );
 };
@@ -164,7 +167,7 @@ export const NodeProvider = (props: NodeProviderProps) => {
     ancestor &&
     ancestor.node.id === props.nodeId &&
     resolveRole(
-      ancestor.root,
+      ancestor.breadcrumb,
       workspace.userId,
       workspace.groupRoles,
       !!ancestor.archived

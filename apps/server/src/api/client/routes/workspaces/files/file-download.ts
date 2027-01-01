@@ -11,7 +11,10 @@ import {
   setHttpTrafficTarget,
 } from '@colanode/server/lib/usage/traffic';
 
-import { findVisibleFile } from './visible-file';
+import {
+  findVisibleFile,
+  stillVisibleThroughPartialSync,
+} from './visible-file';
 
 export const fileDownloadRoute: FastifyPluginCallbackZod = (
   instance,
@@ -35,7 +38,7 @@ export const fileDownloadRoute: FastifyPluginCallbackZod = (
       const { fileId } = request.params;
       const file = await findVisibleFile(request.workspace, fileId);
       if ('error' in file) return reply.code(file.status).send(file.error);
-      const { name, rows, tree, upload, allowedByPage } = file;
+      const { name, rows, tree, upload, allowedByPage, partial } = file;
 
       try {
         const access = await authorizeFileRead(
@@ -43,6 +46,15 @@ export const fileDownloadRoute: FastifyPluginCallbackZod = (
           request.query.purpose
         );
         const { stream, contentType } = await readStoredFile(upload, access);
+        if (
+          !(await stillVisibleThroughPartialSync(request.workspace, partial))
+        ) {
+          stream.destroy();
+          return reply.code(404).send({
+            code: ApiErrorCode.FileNotFound,
+            message: 'File not found.',
+          });
+        }
         if (request.usageTraffic) {
           setHttpTrafficTarget(request, getFileTrafficSpace(rows, fileId));
         }

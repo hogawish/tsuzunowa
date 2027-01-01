@@ -316,7 +316,11 @@ it('asks again for a change that freezing cut off, as the same one', async () =>
   const [input, request] = asked.mock.calls[0] as unknown[];
   // It names the file, so there cannot be two.
   expect(input).toMatchObject({ fileId: expect.any(String) });
-  expect(request).toEqual({ id: expect.any(String), repeated: false });
+  expect(request).toEqual({
+    id: expect.any(String),
+    repeated: false,
+    askedAt: expect.any(String),
+  });
   expect(askedAgain).toHaveBeenCalledExactlyOnceWith(input, {
     ...(request as object),
     repeated: true,
@@ -338,4 +342,47 @@ it('writes the same temporary file again after freezing', async () => {
   Object.assign(workers[1]!.api, { saveTempFile: again });
   await expect(saving).resolves.toEqual({ id: 'saved' });
   expect(again.mock.calls[0]).toEqual(save.mock.calls[0]);
+});
+
+const like: MutationInput = {
+  type: 'node.reaction.create',
+  userId: 'me',
+  nodeId: 'message',
+  reaction: 'like',
+};
+
+it('asks again when the worker stopped before it answered', async () => {
+  const { bridge, workers } = setup();
+  await bridge.connect();
+  const asked = workers[0]!.api.executeMutation;
+  const changing = bridge.change(like);
+  await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce());
+  workers[0]!.dispatchEvent(new Event('error'));
+  await vi.waitFor(() => expect(workers).toHaveLength(2));
+  const askedAgain = workers[1]!.api.executeMutation;
+  askedAgain.mockImplementation(async () => ({ success: true, output: null }));
+  await expect(changing).resolves.toEqual({ success: true, output: null });
+  const [input, request] = asked.mock.calls[0] as unknown[];
+  expect(askedAgain).toHaveBeenCalledExactlyOnceWith(input, {
+    ...(request as object),
+    repeated: true,
+  });
+});
+
+it('gives up on a change that is never answered', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('navigator', {
+    locks: { query: async () => ({ held: [{ name: 'colanode' }] }) },
+  });
+  const { bridge, workers } = setup();
+  await bridge.connect();
+  const asked = workers[0]!.api.executeMutation;
+  const failed = expect(bridge.change(like)).rejects.toThrow('unknown');
+  await vi.advanceTimersByTimeAsync(5 * 30_000);
+  await failed;
+  expect(asked).toHaveBeenCalledTimes(5);
+  const ids = asked.mock.calls.map(
+    (call) => (call as unknown as [unknown, { id: string }])[1].id
+  );
+  expect(new Set(ids).size).toBe(1);
 });

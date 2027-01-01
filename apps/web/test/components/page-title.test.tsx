@@ -5,6 +5,9 @@ import type { LocalPageNode } from '@colanode/client/types';
 import { PageContainer } from '@colanode/ui/components/pages/page-container';
 
 const nodes = vi.hoisted(() => ({ has: vi.fn(() => true), update: vi.fn() }));
+vi.mock('@colanode/ui/hooks/use-kept-values', () => ({
+  useKeptValues: () => [],
+}));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ collections: { nodes } }),
 }));
@@ -24,6 +27,7 @@ describe('page title', () => {
   it('updates the existing page on blur', () => {
     render(<PageContainer page={page} role="editor" />);
     const title = screen.getByRole('textbox', { name: 'Page title' });
+    title.focus();
     fireEvent.change(title, { target: { value: ' 資料 ' } });
     expect(nodes.update).not.toHaveBeenCalled();
     fireEvent.blur(title);
@@ -45,6 +49,7 @@ describe('page title', () => {
     render(<PageContainer page={page} role="editor" />);
     const title = screen.getByRole('textbox', { name: 'Page title' });
     const blur = vi.spyOn(title, 'blur');
+    title.focus();
     fireEvent.change(title, { target: { value: '編集中' } });
     fireEvent.keyDown(title, { key: 'Enter', isComposing: true });
     expect(blur).not.toHaveBeenCalled();

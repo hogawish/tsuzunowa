@@ -47,6 +47,7 @@ const place = await vi.hoisted(async () => {
     },
   ];
   config.storage.transfer = { identityDirectory: directory + '/identity' };
+  config.trash = { days: 0 };
   writeFileSync(directory + '/config.json', JSON.stringify(config));
   process.env.CONFIG = directory + '/config.json';
   process.env.POSTGRES_URL = main;

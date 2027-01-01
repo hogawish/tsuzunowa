@@ -15,6 +15,7 @@ import { NodeDuplicateService } from '@colanode/client/services/workspaces/node-
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
+  BODY_FORM,
   type Block,
   FileStatus,
   generateId,
@@ -69,9 +70,9 @@ const openDatabase = async () => {
   return database;
 };
 
-const httpError = (status: number) =>
+const httpError = (status: number, headers?: Record<string, string>) =>
   new HTTPError(
-    new Response(null, { status }),
+    new Response(null, { status, headers }),
     new Request('http://localhost/'),
     {} as never
   );
@@ -82,7 +83,7 @@ const setup = async (role: NodeRole = 'editor') => {
   const bodies = new Map<string, { revision: string; state: string }>();
   const remoteFiles = new Map<string, Uint8Array | Error>();
   const bytes = new Map<string, Uint8Array>();
-  const server = { isAvailable: true };
+  const server = { isAvailable: true, takesBodies: true };
   // Whether this device has received every node of the space.
   const synced = { all: true };
 
@@ -111,7 +112,20 @@ const setup = async (role: NodeRole = 'editor') => {
             },
     };
   });
-  const post = vi.fn(() => ({ json: async () => ({ updates: [] }) }));
+  const post = vi.fn(
+    (url: string, options?: { json?: unknown }): { json: () => unknown } => ({
+      json: async () =>
+        url.endsWith('/bodies/snapshots')
+          ? {
+              snapshots: (options!.json as { ids: string[] }).ids.map((id) => ({
+                id,
+                revision: bodies.get(id)?.revision ?? null,
+                state: bodies.get(id)?.state ?? null,
+              })),
+            }
+          : { updates: [] },
+    })
+  );
 
   const fs = {
     makeDirectory: async () => {},
@@ -146,6 +160,7 @@ const setup = async (role: NodeRole = 'editor') => {
     status: 1,
     maxFileSize: null as string | null,
     account: {
+      socket: { wake: () => undefined },
       token: 'token',
       server,
       client: { get, post },
@@ -457,7 +472,7 @@ it('keeps the two bodies apart when either is edited', async () => {
     richTextContentSchema,
     content({ ...line, content: text('Changed later') })
   )!;
-  await env.documents.updateDocument(page, edit);
+  await env.documents.updateDocument(page, edit, BODY_FORM);
   expect((await env.body(page))!.blocks[line.id]!.content![0]!.text).toBe(
     'Changed later'
   );
@@ -470,7 +485,8 @@ it('keeps the two bodies apart when either is edited', async () => {
   const copy = new YDoc(state!.data.data);
   await env.documents.updateDocument(
     nodeId,
-    copy.update(richTextContentSchema, { type: 'rich_text', blocks: {} })!
+    copy.update(richTextContentSchema, { type: 'rich_text', blocks: {} })!,
+    BODY_FORM
   );
   expect((await env.body(nodeId))!.blocks).toEqual({});
   expect(original.getObject<RichTextContent>().blocks[line.id]).toBeDefined();
@@ -521,6 +537,107 @@ it('copies every column of a record, its cover and its pictures', async () => {
   expect((await env.node(newCover)).attributes.parentId).toBe(nodeId);
   // There was no body to copy, so the copy has none either.
   expect(await env.body(nodeId)).toBeNull();
+});
+
+const addRecords = async (
+  env: Awaited<ReturnType<typeof setup>>,
+  total: number
+) => {
+  await env.insert(DATABASE, {
+    type: 'database',
+    name: 'Shots',
+    parentId: SPACE,
+    fields: {},
+  });
+  const ids: string[] = [];
+  for (let index = 0; index < total; index++) {
+    const id = generateId(IdType.Record);
+    await env.insert(id, {
+      type: 'record',
+      name: `Shot ${index}`,
+      parentId: DATABASE,
+      databaseId: DATABASE,
+      fields: {},
+    });
+    ids.push(id);
+  }
+  return ids;
+};
+const snapshotsRead = (env: Awaited<ReturnType<typeof setup>>) =>
+  env.get.mock.calls.filter(([url]) => url.endsWith('/snapshot'));
+
+it('reads ahead for many rows in a few requests', async () => {
+  const env = await setup();
+  const ids = await addRecords(env, 60);
+  const written = content(block(ids[0]!, 'a0', { content: text('Take 3') }));
+  env.saveBody(ids[0]!, written);
+
+  await expect(env.duplicates.prepare(ids)).resolves.toBe(0);
+  const asked = env.post.mock.calls.length;
+  // Two for each 50 rows: their bodies, and what changed in the rows.
+  expect(asked).toBe(4);
+
+  const copies = [];
+  for (const id of ids) copies.push(await env.duplicate(id, IdType.Record));
+  expect(snapshotsRead(env)).toHaveLength(0);
+  expect(env.post).toHaveBeenCalledTimes(asked);
+  expect(
+    ordered(await env.body(copies[0]!.nodeId)).map((item) => item.content)
+  ).toEqual([text('Take 3')]);
+  expect(await env.body(copies[1]!.nodeId)).toBeNull();
+});
+
+it('asks for each body by itself when they cannot be read together', async () => {
+  const env = await setup();
+  const [id] = await addRecords(env, 1);
+  env.saveBody(id!, content(block(id!, 'a0', { content: text('Take 3') })));
+  env.post.mockImplementation((url) => ({
+    json: async () => {
+      if (url.endsWith('/bodies/snapshots')) throw httpError(404);
+      return { updates: [] };
+    },
+  }));
+  await expect(env.duplicates.prepare([id!])).resolves.toBe(0);
+  const { nodeId } = await env.duplicate(id!, IdType.Record);
+  expect(snapshotsRead(env)).toHaveLength(1);
+  expect(await env.body(nodeId)).not.toBeNull();
+});
+
+it('waits as long as the server says when it takes no more requests', async () => {
+  const env = await setup();
+  const [id] = await addRecords(env, 1);
+  env.saveBody(id!, content(block(id!, 'a0', { content: text('Take 3') })));
+  const answerPost = env.post.getMockImplementation()!;
+  // The last request it takes is one for something else than the bodies.
+  for (const taken of [0, 1]) {
+    let asked = 0;
+    env.post.mockImplementation((url, options) =>
+      asked++ < taken
+        ? answerPost(url, options)
+        : {
+            json: async () => {
+              throw httpError(429, { 'retry-after': '7' });
+            },
+          }
+    );
+    await expect(env.duplicates.prepare([id!])).resolves.toBe(7000);
+  }
+  env.post.mockImplementation(answerPost);
+
+  const answer = env.get.getMockImplementation()!;
+  let refused = 0;
+  env.get.mockImplementation((url) => {
+    if (url.endsWith('/snapshot') && refused++ === 0)
+      return {
+        json: async () => {
+          throw httpError(429, { 'retry-after': '1' });
+        },
+      } as never;
+    return answer(url);
+  });
+  const { nodeId } = await env.duplicate(id!, IdType.Record);
+  expect(refused).toBe(2);
+  expect(await env.body(nodeId)).not.toBeNull();
 });
 
 it('gives an attachment bytes and an upload of its own', async () => {
@@ -1164,7 +1281,8 @@ it('adds edits that have not been sent yet to what the server holds', async () =
   const base = env.bodies.get(page)!.state;
   await env.documents.updateDocument(
     page,
-    edit(base, 'a2', 'Not sent yet').update
+    edit(base, 'a2', 'Not sent yet').update,
+    BODY_FORM
   );
   env.bodies.set(page, {
     revision: '4',

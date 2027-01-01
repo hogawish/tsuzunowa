@@ -3,6 +3,7 @@ import {
   ServerBrowserStorage,
   ServerIntegrationsConfig,
   ServerNotice,
+  ServerSignInProvider,
 } from '@colanode/core';
 
 export type ServerAccountAttributes = {
@@ -13,12 +14,15 @@ export type ServerAccountAttributes = {
 };
 
 export type ServerAttributes = {
+  /** Which server answers at this address. Older ones do not say. */
+  instanceId?: string;
   appearance?: ServerAppearance;
   browserStorage?: ServerBrowserStorage;
   notice?: ServerNotice;
   pathPrefix?: string | null;
   insecure?: boolean;
   account?: ServerAccountAttributes;
+  signInProvider?: ServerSignInProvider;
   sha?: string | null;
   integrations?: ServerIntegrationsConfig;
   /** Nobody can sign in until the first operator has registered. */
@@ -32,6 +36,9 @@ export type ServerAttributes = {
   /** A first sync can leave out files, and hand them over on request. */
   filesOnOpen?: boolean;
   archives?: boolean;
+  trashDays?: number;
+  /** Which form of bodies the server can work with. See `BODY_FORM`. */
+  bodyForm?: number;
   /** What a device holds can be compared with what the server has. */
   nodeCheck?: boolean;
 };

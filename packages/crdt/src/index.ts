@@ -9,12 +9,25 @@ import {
   blockLeafSchema,
   blockSchema,
   databaseViewSortAttributesSchema,
+  richTextContentSchema,
   ZOD_TEXT_DESCRIPTION,
 } from '@colanode/core';
 
+import { writeLeaves } from './block-text';
+import {
+  prepareBlockText,
+  readBody,
+  removeBlock,
+  writtenByOthers,
+} from './blocks';
 import { isContainer, makeContainer } from './containers';
+import { applyOlderEdit, type EditResult } from './older-edits';
+
+export { holdsBlockText } from './older-edits';
 
 export { mergeText, movePosition } from './merge-text';
+
+export * from './update-log';
 
 export const encodeState = (state: Uint8Array) => {
   return fromUint8Array(state);
@@ -40,10 +53,38 @@ const MADE_BY_ONE = new Set<unknown>([
 export class YDoc {
   private readonly doc: Y.Doc;
   private readonly undoManager: Y.UndoManager;
+  /** Whether what is being written is a body, whose blocks hold texts. */
+  private isBody = false;
 
-  constructor(state?: Uint8Array | string | Uint8Array[] | string[]) {
+  /** Re-encode complete state with GC enabled, preserving the original CRDT IDs. */
+  public static createSyncCheckpoint(updates: Uint8Array[]): Uint8Array | null {
+    if (!updates.length) return null;
+    const checkpoint = new YDoc();
+    try {
+      for (const update of updates) checkpoint.applyUpdate(update);
+      // Yjs would also serialize pending data, which has not undergone GC.
+      if (checkpoint.doc.store.pendingStructs || checkpoint.doc.store.pendingDs)
+        return null;
+      return checkpoint.getState();
+    } finally {
+      checkpoint.undoManager.destroy();
+      checkpoint.doc.destroy();
+    }
+  }
+
+  /** Give `bodyId` for a body: the id of the page or row whose body it is. */
+  constructor(
+    state?: Uint8Array | string | Uint8Array[] | string[] | null,
+    private readonly bodyId?: string
+  ) {
     this.doc = new Y.Doc();
+    // Yjs tidies up the marks in a text after it received a change, and expects
+    // that to be sent on. Here it is not, and this device would differ.
+    this.doc.on('afterTransaction', (transaction) => {
+      transaction._needFormattingCleanup = false;
+    });
     this.undoManager = new Y.UndoManager(this.doc.getMap('object'), {
+      deleteFilter: (item) => !writtenByOthers(item, this.doc.clientID),
       trackedOrigins: new Set([ORIGIN]),
     });
 
@@ -87,19 +128,26 @@ export class YDoc {
     this.doc.on('update', onUpdateCallback);
 
     const objectMap = this.doc.getMap('object');
+    this.isBody = objectSchema === richTextContentSchema;
     // Not part of what can be undone: others may have written in them since.
-    this.doc.transact(() =>
+    this.doc.transact(() => {
       this.makeContainers(
         objectSchema,
         object as Record<string, unknown>,
         objectMap
-      )
-    );
+      );
+      if (this.isBody)
+        prepareBlockText(
+          this.doc,
+          objectMap.get('blocks') as Y.Map<any>,
+          (object as any).blocks
+        );
+    });
     this.doc.transact(
       () => {
         this.applyObjectChanges(objectSchema, object, objectMap);
 
-        const parseResult = schema.safeParse(objectMap.toJSON());
+        const parseResult = schema.safeParse(this.getObject());
         if (!parseResult.success) {
           throw new Error('Invalid object', parseResult.error);
         }
@@ -179,8 +227,43 @@ export class YDoc {
 
   public getObject<T>(): T {
     const objectMap = this.doc.getMap('object');
-    const object = objectMap.toJSON() as T;
-    return object;
+    return (
+      objectMap.get('type') === 'rich_text'
+        ? readBody(objectMap, this.bodyId)
+        : objectMap.toJSON()
+    ) as T;
+  }
+
+  /**
+   * Remembers a place in the text of a block by the character before it, to find
+   * it again after others have written there. Null when the block has no text
+   * that several people can write in yet.
+   */
+  public trackPlace(blockId: string, offset: number): (() => number) | null {
+    const read = () => {
+      const blocks = this.doc.getMap<any>('object').get('blocks');
+      const block = blocks instanceof Y.Map ? blocks.get(blockId) : null;
+      return block instanceof Y.Map ? block.get('content') : null;
+    };
+    const text = read();
+    if (!(text instanceof Y.Text) || offset > text.length) return null;
+    const place = Y.createRelativePositionFromTypeIndex(text, offset, -1);
+    return () => {
+      const found = Y.createAbsolutePositionFromRelativePosition(
+        place,
+        this.doc
+      );
+      return found?.type === text ? found.index : offset;
+    };
+  }
+
+  /**
+   * Applies an edit of a body made by an app that knows what `form` says, unless
+   * it would change what that app cannot show. Then this document is not to be
+   * used any more. See `BODY_FORM`.
+   */
+  public applyEdit(update: Uint8Array, form = 0): EditResult {
+    return applyOlderEdit(this.doc, update, form);
   }
 
   public applyUpdate(update: Uint8Array | string) {
@@ -188,6 +271,18 @@ export class YDoc {
       this.doc,
       typeof update === 'string' ? toUint8Array(update) : update
     );
+  }
+
+  /** Whether all of this is there and shown. */
+  public holds(range: { client: number; clock: number; end: number }): boolean {
+    const { store } = this.doc;
+    if (Y.getState(store, range.client) < range.end) return false;
+    for (let at = range.clock; at < range.end; ) {
+      const item = Y.getItem(store, Y.createID(range.client, at));
+      if (item.deleted) return false;
+      at = item.id.clock + item.length;
+    }
+    return true;
   }
 
   public getState(): Uint8Array {
@@ -226,7 +321,8 @@ export class YDoc {
       } else if (
         // Any other list is one value, and the last one written is kept.
         valueSchema instanceof z.ZodArray &&
-        valueSchema.element === blockLeafSchema
+        valueSchema.element === blockLeafSchema &&
+        !this.isBody
       ) {
         if (!isContainer(yMap.get(key), 'array'))
           makeContainer(this.doc, yMap, key, 'array');
@@ -245,7 +341,13 @@ export class YDoc {
     attributes: any,
     yMap: Y.Map<any>
   ) {
+    const isBlock = this.isBody && schema === blockSchema;
     for (const [key, value] of Object.entries(attributes)) {
+      if (isBlock && key === 'content') {
+        this.writeBlockText(yMap, value as any);
+        continue;
+      }
+
       if (value === null || value === undefined) {
         if (yMap.has(key)) {
           yMap.delete(key);
@@ -320,6 +422,10 @@ export class YDoc {
     );
 
     for (const key of deletedKeys) {
+      if (isBlock && key === 'content') {
+        this.writeBlockText(yMap, null);
+        continue;
+      }
       yMap.delete(key);
     }
   }
@@ -490,7 +596,21 @@ export class YDoc {
     );
 
     for (const key of deletedKeys) {
-      yMap.delete(key);
+      if (this.isBody && schemaField.valueType === blockSchema)
+        removeBlock(yMap, key);
+      else yMap.delete(key);
+    }
+  }
+
+  /** What was a list is a text by now, unless nothing in it changes. */
+  private writeBlockText(block: Y.Map<any>, leaves: any[] | null | undefined) {
+    const stored = block.get('content');
+    if (stored instanceof Y.Text) {
+      writeLeaves(stored, leaves ?? []);
+    } else if (!stored && leaves?.length) {
+      const text = new Y.Text();
+      block.set('content', text);
+      writeLeaves(text, leaves);
     }
   }
 

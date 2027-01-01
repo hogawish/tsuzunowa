@@ -17,12 +17,14 @@ type Grant = {
   targetId: string;
   role: GroupRole;
   includesFolders: boolean;
+  includesEverything: boolean;
 };
 
 /**
  * What a moved item can hold, by who reads it. A share reaches the pages below
  * its page and the databases right in them. Past a folder it reaches pages
  * only, and only if it includes folders. The rest is for people of the Space.
+ * For them a share can also reach everything below its page.
  */
 const parts = ['pages', 'databases', 'folderPages', 'rest'] as const;
 type Part = (typeof parts)[number];
@@ -129,6 +131,7 @@ export const readMoveAudience = async (
       'page_id as targetId',
       'role',
       'include_folder_descendants as includesFolders',
+      'include_everything as includesEverything',
     ])
     .where('page_id', 'in', targets)
     .execute();
@@ -144,6 +147,7 @@ export const readMoveAudience = async (
       'grant.target_id as targetId',
       'grant.role',
       'grant.include_folder_descendants as includesFolders',
+      'grant.include_everything as includesEverything',
     ])
     .where('grant.workspace_id', '=', workspaceId)
     .where('grant.target_id', 'in', targets)
@@ -168,6 +172,7 @@ export const readMoveAudience = async (
   const readsThrough = (path: Node[]) => {
     const space = path[0]!;
     const above = reachingPages(path.slice(1));
+    const anywhereAbove = new Set(path.map(({ id }) => id));
     return (userId: string, own: Grant[], withItsOwn: boolean): Reads => {
       const groupRole = strongest(
         own.filter(({ targetId }) => targetId === space.id).map((g) => g.role)
@@ -186,8 +191,16 @@ export const readMoveAudience = async (
       const add = (part: Part, shared: NodeRole) => {
         reads[part] = strongestRole(reads[part], shared);
       };
-      for (const { targetId, role, includesFolders } of own) {
+      const seesSpace = role !== null;
+      for (const grant of own) {
+        const { targetId, role, includesFolders } = grant;
         const isOnItem = withItsOwn && targetId === node.id;
+        if (
+          seesSpace &&
+          grant.includesEverything &&
+          (isOnItem || anywhereAbove.has(targetId))
+        )
+          for (const part of parts) add(part, role);
         const page = above.get(targetId);
         if (!isOnItem && !page) continue;
         // Past a folder a share only lets people read.

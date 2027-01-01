@@ -137,3 +137,18 @@ it('reads only the current route page and keeps its status when another publishe
     screen.getByRole('button', { name: 'Sync details: Connected' })
   ).toBeVisible();
 });
+
+it('says that it is not up to date, also for a page that is there', () => {
+  const page = { pageId: 'page', body: 'ready', edits: 'clear' } as const;
+  const { rerender } = render(
+    <SyncStatus connection="disconnected" page={page} />
+  );
+  const badge = () => screen.getByRole('button').getAttribute('aria-label');
+  expect(badge()).toBe('Sync details: Checking connection…');
+  rerender(<SyncStatus connection="disconnected" page={page} isOutdated />);
+  expect(badge()).toBe('Sync details: Not up to date');
+  rerender(<SyncStatus connection="connected" page={page} isOutdated />);
+  expect(badge()).toBe('Sync details: Not up to date');
+  rerender(<SyncStatus connection="connected" page={page} />);
+  expect(badge()).toBe('Sync details: Connected');
+});

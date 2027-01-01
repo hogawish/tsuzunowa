@@ -80,7 +80,8 @@ export const StorageInUse = ({
 }: {
   storage: UsageOverview['storage'];
 }) => {
-  const { attachments, uploading, copyBytes, external, database } = storage;
+  const { attachments, uploading, copyBytes, external, database, trash } =
+    storage;
   const here: Row[] = [];
   const elsewhere: Row[] = [];
   if (storage.type === 'file') {
@@ -123,6 +124,12 @@ export const StorageInUse = ({
           : 'Belongs to the whole PostgreSQL, also when it has other databases',
     }
   );
+  const trashed = trash && trash.files > 0 && (
+    <p className="text-xs text-muted-foreground">
+      {size(trash.bytes)} of the attachments ({files(trash.files)}) is in the
+      trash until it expires.
+    </p>
+  );
   if (external)
     elsewhere.push({
       label: 'Attachments in external storage',
@@ -149,6 +156,7 @@ export const StorageInUse = ({
           <Rows rows={elsewhere} />
         </tbody>
       </table>
+      {trashed}
       <p className="text-xs text-muted-foreground">
         Measured when this page was opened or refreshed. The total adds up the
         lines above it.

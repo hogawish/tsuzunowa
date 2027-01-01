@@ -4,6 +4,7 @@ import {
   SynchronizerInput,
   SynchronizerMap,
 } from '@colanode/core/synchronizers';
+import type { NodeState } from '@colanode/core/types/node-states';
 
 export const socketInitOutputSchema = z.object({
   id: z.string(),
@@ -20,6 +21,8 @@ export type SynchronizerInputMessage = {
   cursor: string;
   /** Opt in to empty completion frames for node updates. */
   notifyCaughtUp?: true;
+  /** Also send the states of the nodes that the updates are for. */
+  withStates?: true;
   chatEnabled?: boolean;
 };
 
@@ -36,6 +39,8 @@ export type SynchronizerOutputMessage<TInput extends SynchronizerInput> = {
     cursor: string;
     data: SynchronizerMap[TInput['type']]['data'];
   }[];
+  /** Sent when asked for, as far as they fit. Not older than the updates. */
+  states?: NodeState[];
 };
 
 export type AccountUpdatedMessage = {

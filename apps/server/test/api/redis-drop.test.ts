@@ -88,7 +88,9 @@ const follow = async (
     collaborations: 'collaborations',
     'node.updates': 'node_updates',
     'document.updates': 'document_updates',
+    'document.updates.text': 'document_updates',
     'document.scoped.updates': 'document_updates',
+    'document.scoped.updates.text': 'document_updates',
   }[input.type as string] as 'node_updates';
   const { revision } = await database
     .selectFrom(table)
@@ -245,7 +247,7 @@ it('shows a space that was shared meanwhile, and what changed in the others', as
   await follow(socket, user.id, { type: 'collaborations' });
   await follow(socket, user.id, { type: 'node.updates', rootId: known });
   await follow(socket, user.id, {
-    type: 'document.scoped.updates',
+    type: 'document.scoped.updates.text',
     rootId: known,
     documentId: page,
   });
@@ -286,7 +288,7 @@ it('shows a space that was shared meanwhile, and what changed in the others', as
     expect(outputs(socket, 'node.updates')).toMatchObject([
       { items: [{ data: { nodeId: created } }] },
     ]);
-    expect(outputs(socket, 'document.scoped.updates')).toMatchObject([
+    expect(outputs(socket, 'document.scoped.updates.text')).toMatchObject([
       { items: [{ data: { documentId: page } }] },
     ]);
   });
@@ -302,7 +304,9 @@ it('shows a space that was shared meanwhile, and what changed in the others', as
 it.each([
   'node.updates',
   'document.updates',
+  'document.updates.text',
   'document.scoped.updates',
+  'document.scoped.updates.text',
 ] as const)(
   'does not forget to read %s again while the first answer is on its way',
   async (type) => {
@@ -329,7 +333,8 @@ it.each([
     const following = follow(
       socket,
       user.id,
-      type === 'document.scoped.updates'
+      type === 'document.scoped.updates' ||
+        type === 'document.scoped.updates.text'
         ? { type, rootId, documentId: page }
         : { type, rootId }
     ).catch(() => undefined);
@@ -381,7 +386,7 @@ it('does not answer a newer change of an open document with an older read', asyn
   await share(root, user.id, true);
   const page = await createPageNode({ ...scope, parentId: root, rootId: root });
   await follow(socket, user.id, {
-    type: 'document.scoped.updates',
+    type: 'document.scoped.updates.text',
     rootId: root,
     documentId: page,
   });
@@ -418,7 +423,7 @@ it('does not answer a newer change of an open document with an older read', asyn
   await connection.rereadContent(windows);
   answer.resolve();
   await vi.waitFor(() =>
-    expect(outputs(socket, 'document.scoped.updates')).toMatchObject([
+    expect(outputs(socket, 'document.scoped.updates.text')).toMatchObject([
       { items: [{ data: { documentId: page } }] },
     ])
   );

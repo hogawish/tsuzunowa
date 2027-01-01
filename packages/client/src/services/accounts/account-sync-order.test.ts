@@ -29,6 +29,7 @@ vi.mock('./account-socket', () => ({
     checkConnection() {}
     reconnect() {}
     close() {}
+    dispose() {}
   },
 }));
 
@@ -141,7 +142,10 @@ async function device(keepOpen: boolean) {
         }),
       }),
     },
-    jobs: { removeJobSchedule: async () => undefined },
+    jobs: {
+      triggerJobSchedule: vi.fn(),
+      removeJobSchedule: async () => undefined,
+    },
     path: { workspaceDatabase: databaseFile, workspace: files },
     kysely: { delete: remove },
     fs: { delete: remove },

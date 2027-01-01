@@ -38,7 +38,10 @@ services:
       # this service's log. Otherwise people register right away. Servers that
       # have accounts are not affected. See docs/first-operator.md.
       TSUZUNOWA_SETUP_LINK: ${TSUZUNOWA_SETUP_LINK:-false}
-      # Only to write that link with the right address.
+      # Keeps the key for a sign-in provider's secret out of the database. Does
+      # nothing until one is connected. See docs/sign-in-provider.md.
+      TSUZUNOWA_SIGN_IN_KEY_DIRECTORY: /app/identity
+      # Only to write links with the right address.
       TSUZUNOWA_SITE_ADDRESS: ${TSUZUNOWA_SITE_ADDRESS:-}
       TSUZUNOWA_HTTP_PORT: ${TSUZUNOWA_HTTP_PORT:-4000}
       TSUZUNOWA_HTTPS_PORT: ${TSUZUNOWA_HTTPS_PORT:-4443}
