@@ -98,8 +98,7 @@ const lockEditableTree = async (
         node.root_id !== rootId ||
         node.parent_id !== (path[index - 1]?.id ?? null) ||
         !editableTypes.has(node.type) ||
-        ('publicationId' in node.attributes && node.attributes.publicationId) ||
-        ('locked' in node.attributes && node.attributes.locked)
+        ('publicationId' in node.attributes && node.attributes.publicationId)
     )
   )
     return null;
@@ -130,11 +129,14 @@ export const savePartialPageBody = async (
   scope: Scope,
   expectedRevision: string | null,
   next: RichTextContent
-): Promise<string | 'denied' | 'conflict'> => {
+): Promise<{ revision: string; locked: boolean } | 'denied' | 'conflict'> => {
   const result = await commitShareEdit(async (trx) => {
     const access = await lockEditableTree(trx, scope);
-    if (!access || access.path.at(-1)?.type !== 'page')
-      return 'denied' as const;
+    const page = access?.path.at(-1)?.attributes;
+    if (!access || page?.type !== 'page') return 'denied' as const;
+    // Written before the lock was known of, so it is kept. The screen learns
+    // from the answer that it has to stop.
+    const locked = !!page.locked;
     const current = await trx
       .selectFrom('documents')
       .select('revision')
@@ -160,7 +162,7 @@ export const savePartialPageBody = async (
     const delta = doc.update(getNodeModel('page').documentSchema!, content);
     if (!delta)
       return current
-        ? { revision: current.revision, changed: false }
+        ? { revision: current.revision, locked, changed: false }
         : ('conflict' as const);
     const written = await persistDocumentUpdate(
       trx,
@@ -174,7 +176,11 @@ export const savePartialPageBody = async (
       delta,
       doc.getObject()
     );
-    return { revision: written.updatedDocument.revision, changed: true };
+    return {
+      revision: written.updatedDocument.revision,
+      locked,
+      changed: true,
+    };
   });
   if (typeof result === 'string') return result;
   if (result.changed) {
@@ -190,7 +196,7 @@ export const savePartialPageBody = async (
       rootId: scope.rootId,
     });
   }
-  return result.revision;
+  return { revision: result.revision, locked: result.locked };
 };
 
 export const savePartialRecord = async (
@@ -211,6 +217,7 @@ export const savePartialRecord = async (
       !access ||
       target?.attributes.type !== 'record' ||
       parent?.attributes.type !== 'database' ||
+      parent.attributes.locked ||
       parent.id !== input.databaseId ||
       target.attributes.databaseId !== parent.id
     )

@@ -67,11 +67,11 @@ import {
   mergeSharedPageBody,
   sharedPageBody,
 } from '@colanode/server/lib/page-shares';
-import { getPartialSyncScope } from '@colanode/server/lib/partial-sync';
 import {
   savePartialPageBody,
   savePartialRecord,
 } from '@colanode/server/lib/partial-share-edits';
+import { getPartialSyncScope } from '@colanode/server/lib/partial-sync';
 import { readResults } from '@colanode/server/lib/record-results';
 import { readAsPerson } from '@colanode/server/lib/static-site/access';
 import {
@@ -1465,7 +1465,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       const { id: workspaceId, user } = request.workspace;
       const { pageId } = request.params;
       if (request.body.rootId) {
-        const revision = await savePartialPageBody(
+        const saved = await savePartialPageBody(
           {
             workspaceId,
             account: request.account,
@@ -1475,17 +1475,20 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           request.body.revision,
           request.body.content
         );
-        if (revision === 'denied')
+        if (saved === 'denied')
           return reply.code(403).send({
             code: ApiErrorCode.Forbidden,
             message: 'You cannot edit this page.',
           });
-        if (revision === 'conflict')
+        if (saved === 'conflict')
           return reply.code(409).send({
             code: ApiErrorCode.BadRequest,
             message: 'The page changed. Copy your changes and reload.',
           });
-        return { revision };
+        return {
+          revision: saved.revision,
+          ...(saved.locked && { locked: true }),
+        };
       }
       const tree = await getPageTree(workspaceId, pageId);
       const role = extractNodeRole(tree, user.id, user.groupRoles);
@@ -1658,7 +1661,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       if (result === 'conflict')
         return reply.code(409).send({
           code: ApiErrorCode.BadRequest,
-          message: 'The record changed. Reload before editing it again.',
+          message:
+            'Someone else changed this row first. Your last change was not saved.',
         });
       if (result === 'invalid')
         return reply.code(400).send({

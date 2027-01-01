@@ -830,6 +830,61 @@ describe('a page share that reaches everything below', () => {
       expect((await body(folderPage, f.besideTable)).statusCode).toBe(403);
       expect((await row(revision)).statusCode).toBe(200);
       expect((await row(revision)).statusCode).toBe(409);
+      // The usual ways to change something stay closed.
+      const denied = MutationStatus.FORBIDDEN;
+      expect(await f.change(f.outside, f.record, { name: 'Taken' })).toBe(
+        denied
+      );
+      expect(await f.change(f.outside, f.table, { name: 'Taken' })).toBe(
+        denied
+      );
+      expect(await f.write(f.outside, folderPage)).toBe(denied);
+      expect(await f.makePage(f.outside, f.folder)).toBe(denied);
+      expect(await f.makeRow(f.outside, f.table)).toBe(denied);
+      expect(await f.remove(f.outside, f.record)).toBe(denied);
+
+      // A lock on a page is for that page, and keeps what was written before.
+      await f.change(f.manager, f.given, { locked: true });
+      const locked = async (pageId: string) => {
+        const saved = await app.inject({
+          method: 'PUT',
+          url: `${base}/${pageId}`,
+          headers: f.outside.headers,
+          payload: {
+            rootId: f.space,
+            revision: (
+              await app.inject({
+                url: `${base}/${pageId}`,
+                headers: f.outside.headers,
+              })
+            ).json<{ revision: string | null }>().revision,
+            content: {
+              type: 'rich_text',
+              blocks: {
+                note: {
+                  id: 'note',
+                  parentId: pageId,
+                  type: 'paragraph',
+                  index: 'a0',
+                  content: [{ type: 'text', text: 'Changed again' }],
+                },
+              },
+            },
+          },
+        });
+        expect(saved.statusCode, saved.body).toBe(200);
+        return !!saved.json<{ locked?: boolean }>().locked;
+      };
+      expect(await locked(folderPage)).toBe(false);
+      expect(await locked(f.given)).toBe(true);
+      await f.change(f.manager, f.table, { locked: true });
+      expect(
+        (await row((await fetchNode(f.record))!.revision)).statusCode
+      ).toBe(403);
+      await f.change(f.manager, f.table, { locked: false });
+      expect(
+        (await row((await fetchNode(f.record))!.revision)).statusCode
+      ).toBe(200);
       expect((await fetchNode(f.record))?.attributes).toMatchObject({
         name: 'New row title',
         fields: { summary: { value: 'Updated row value' } },
