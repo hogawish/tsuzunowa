@@ -69,6 +69,7 @@ const services = () => {
     workspaceId: 'workspace',
     userId: 'member',
     accountId: 'account',
+    account: { server: { keepsDeleted: false } },
     fetchesNodeStates: false,
     nodeCounters: {
       checkCountersForCreatedNode: async () => {},

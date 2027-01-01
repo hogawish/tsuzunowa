@@ -30,7 +30,9 @@ export const setupRoute: FastifyPluginCallbackZod = (instance, _, done) => {
           message:
             'This link has been used or replaced. Look for a newer one in the server log, or sign in.',
         });
-      const output = await buildLoginSuccessOutput(account, request.client);
+      const output = await buildLoginSuccessOutput(account, request.client, {
+        method: 'setup-link',
+      });
       if (!output) throw new Error('Could not sign in the first operator.');
       return output;
     },

@@ -13,6 +13,7 @@ import { emailRegisterRoute } from './email-register';
 import { emailVerifyRoute } from './email-verify';
 import { googleLoginRoute } from './google-login';
 import { logoutRoute } from './logout';
+import { providerRoutes } from './provider';
 import { setupRoute } from './setup';
 
 export const authRoutes: FastifyPluginCallback = (instance, _, done) => {
@@ -40,6 +41,7 @@ export const authRoutes: FastifyPluginCallback = (instance, _, done) => {
       afterSetup.register(emailPasswordResetInitRoute);
       afterSetup.register(emailPasswordResetCompleteRoute);
       afterSetup.register(googleLoginRoute);
+      afterSetup.register(providerRoutes);
     });
   });
 

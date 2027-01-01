@@ -25,6 +25,10 @@ import { serverNoticeRoutes } from './server-notice';
 import { serverOperatorRoutes } from './server-operators';
 import { serverStorageRoutes } from './server-storage';
 import { serverUsageRoutes } from './server-usage';
+import {
+  ownSignInProviderRoutes,
+  signInProviderRoutes,
+} from './sign-in-provider';
 import { workspaceCreationGrantRoutes } from './workspace-creation-grants';
 
 export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
@@ -82,6 +86,12 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     });
     subInstance.register(ipRestrictionRoutes, {
       prefix: '/server-administration/ip-restriction',
+    });
+    subInstance.register(ownSignInProviderRoutes, {
+      prefix: '/sign-in-provider',
+    });
+    subInstance.register(signInProviderRoutes, {
+      prefix: '/server-administration/sign-in-provider',
     });
     subInstance.register(accountApprovalRoutes, {
       prefix: '/server-administration/account-approvals',

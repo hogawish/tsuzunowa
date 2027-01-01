@@ -116,7 +116,10 @@ const build = async () => {
     workspaceId: 'workspace',
     userId: 'owner',
     accountId: 'account',
-    account: { client: { post } },
+    account: {
+      server: { keepsDeleted: false },
+      client: { post },
+    },
     collaborations: {
       getCollaboration: () => (access.granted ? {} : undefined),
     },
