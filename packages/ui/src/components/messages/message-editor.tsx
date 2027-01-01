@@ -29,6 +29,7 @@ import {
   MentionExtension,
   HardBreakNode,
 } from '@colanode/ui/editor/extensions';
+import { ReplaceAcrossBlocksExtension } from '@colanode/ui/editor/extensions/replace-across-blocks';
 import { ToolbarMenu } from '@colanode/ui/editor/menus';
 import { isInputMethodKey } from '@colanode/ui/lib/ime';
 
@@ -62,6 +63,7 @@ export const MessageEditor = forwardRef<
         HardBreakNode,
         CodeBlockNode,
         TabKeymapExtension,
+        ReplaceAcrossBlocksExtension,
         PlaceholderExtension.configure({
           message: 'Write a message',
         }),

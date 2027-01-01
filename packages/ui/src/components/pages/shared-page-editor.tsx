@@ -92,6 +92,7 @@ import {
 } from '@colanode/ui/editor/extensions';
 import { ForeignEditsExtension } from '@colanode/ui/editor/extensions/foreign-edits';
 import { sharedPageReferenceNodes } from '@colanode/ui/editor/extensions/shared-page-reference';
+import { ReplaceAcrossBlocksExtension } from '@colanode/ui/editor/extensions/replace-across-blocks';
 import { ActionMenu, ToolbarMenu } from '@colanode/ui/editor/menus';
 import { keepUnknownAttrs } from '@colanode/ui/lib/kept-attrs';
 import {
@@ -184,6 +185,7 @@ export const SharedPageEditor = ({
       CodeBlockNode,
       BulletListNode,
       TabKeymapExtension,
+      ReplaceAcrossBlocksExtension,
       ListItemNode,
       ListKeymapExtension,
       OrderedListNode,
