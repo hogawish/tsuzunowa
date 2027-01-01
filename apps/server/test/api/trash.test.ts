@@ -1116,6 +1116,34 @@ describe('an edit that arrives after the deletion', () => {
   const { OK, CREATED, FORBIDDEN, NOT_FOUND, INTERNAL_SERVER_ERROR } =
     MutationStatus;
 
+  it('keeps a Space viewer’s inherited page edit while its sharing page is in the trash', async () => {
+    const f = await createFixture();
+    const top = await f.page('Shared');
+    const child = await f.page('Child', top);
+    await f.write(child, block('first', child, 'a0', 'paragraph'));
+    for (const viewer of [f.viewer, f.outsider]) {
+      await database
+        .insertInto('page_shares')
+        .values({
+          page_id: top,
+          viewer_id: viewer.id,
+          role: 'editor',
+          include_everything: true,
+        })
+        .execute();
+    }
+    const accepted = await write(child, 'held-edit');
+    const denied = await write(child, 'outside-edit');
+    await f.remove(top);
+    await f.collect(top);
+    expect(await send(f, [denied], f.outsider)).toEqual([FORBIDDEN]);
+    expect(await send(f, [accepted], f.viewer)).toEqual([OK]);
+    expect((await f.restore(top)).body?.status).toBe('restored');
+    const blocks = await readBlocks(child);
+    expect(blocks).toHaveProperty('held-edit');
+    expect(blocks).not.toHaveProperty('outside-edit');
+  });
+
   it('is there once the page is restored, and not before', async () => {
     const f = await createFixture();
     const top = await f.page('Top');
