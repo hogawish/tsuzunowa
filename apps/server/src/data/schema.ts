@@ -21,6 +21,8 @@ import type {
   IpRange,
   IpRestrictionAction,
   IpRestrictionState,
+  ProviderChangeAction,
+  SignInProviderSettings,
   SpaceDownloads,
   StoredResults,
 } from '@colanode/core';
@@ -37,7 +39,10 @@ import {
 } from '@colanode/core';
 import type { AccountVerificationType } from '@colanode/server/lib/config/account';
 import type { ReviewSnapshot } from '@colanode/server/lib/content-review';
-import { AccountAttributes } from '@colanode/server/types/accounts';
+import {
+  AccountAttributes,
+  type SignInMethod,
+} from '@colanode/server/types/accounts';
 
 interface AccountTable {
   id: ColumnType<string, string, never>;
@@ -73,6 +78,20 @@ interface DeviceTable {
   ip: ColumnType<string | null, string | null, string | null>;
   created_at: ColumnType<Date, Date, never>;
   synced_at: ColumnType<Date | null, Date | null, Date>;
+  /** How this session began. Null for sessions older than this column. */
+  sign_in_method: ColumnType<
+    SignInMethod | null,
+    SignInMethod | null | undefined,
+    never
+  >;
+  /** The connection to the provider that this session was confirmed with. */
+  provider_connection_id: ColumnType<
+    string | null,
+    string | null | undefined,
+    string
+  >;
+  provider_confirmed_at: ColumnType<Date | null, Date | null | undefined, Date>;
+  expires_at: ColumnType<Date | null, Date | null | undefined, never>;
 }
 
 export type SelectDevice = Selectable<DeviceTable>;
@@ -429,6 +448,12 @@ interface CounterTable {
 
 interface PageShareTable {
   include_folder_descendants: ColumnType<boolean, boolean | undefined, boolean>;
+  include_everything: ColumnType<boolean, boolean | undefined, boolean>;
+  partial_sync_root_id: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
   page_id: ColumnType<string, string, never>;
   viewer_id: ColumnType<string, string, never>;
   role: ColumnType<
@@ -436,6 +461,12 @@ interface PageShareTable {
     'viewer' | 'editor' | undefined,
     'viewer' | 'editor'
   >;
+}
+
+interface GroupPartialSyncConsentTable {
+  group_id: string;
+  page_id: string;
+  root_id: string;
 }
 
 interface PageInvitationTable {
@@ -474,6 +505,7 @@ interface WorkspaceGroupMemberTable {
 }
 interface WorkspaceGroupGrantTable {
   include_folder_descendants: ColumnType<boolean, boolean | undefined, boolean>;
+  include_everything: ColumnType<boolean, boolean | undefined, boolean>;
   workspace_id: string;
   group_id: string;
   target_id: string;
@@ -786,6 +818,63 @@ export interface DatabaseSchema {
     policy: JSONColumnType<BrowserStoragePolicy, string, string>;
     version: number;
   };
+  sign_in_provider: {
+    id: ColumnType<number, never, never>;
+    version: ColumnType<number, never, number>;
+    active: JSONColumnType<
+      SignInProviderSettings | null,
+      string | null,
+      string | null
+    >;
+    /** Changes whenever earlier sign-ins no longer say enough. */
+    connection_id: string | null;
+    secret: string | null;
+    secret_set_at: Date | null;
+    draft: JSONColumnType<
+      SignInProviderSettings | null,
+      string | null,
+      string | null
+    >;
+    draft_secret: string | null;
+    draft_version: ColumnType<number, never, number>;
+  };
+  account_identities: {
+    account_id: string;
+    issuer: string;
+    subject: string;
+    /** The number other parts of the provider know this person by. */
+    stable_id: string;
+    linked_at: Date;
+    linked_by: string | null;
+    last_sign_in_at: Date;
+    last_connection_id: string;
+  };
+  account_link_requests: {
+    id: string;
+    issuer: string;
+    subject: string;
+    stable_id: string;
+    name: string | null;
+    email: string;
+    /** Whether the settings rely on addresses like this one. */
+    email_trusted: boolean;
+    connection_id: string;
+    requested_at: Date;
+  };
+  operator_sign_in_links: {
+    account_id: string;
+    token_hash: string;
+    created_at: Date;
+    expires_at: Date;
+  };
+  sign_in_provider_audit: {
+    sequence: GeneratedAlways<number>;
+    action: ProviderChangeAction;
+    actor_account_id: string | null;
+    subject_account_id: string | null;
+    fields: JSONColumnType<string[], string, never>;
+    changed_at: Generated<Date>;
+  };
   ip_restriction_settings: {
     id: number;
     version: number;
@@ -807,6 +896,11 @@ export interface DatabaseSchema {
     previous: JSONColumnType<IpRestrictionState, string, string>;
     next: JSONColumnType<IpRestrictionState, string, string>;
     changed_at: Generated<Date>;
+  };
+  /** Which server this is. See migration 00103. */
+  server_instance: {
+    id: number;
+    instance_id: string;
   };
   server_notice: {
     id: number;
@@ -999,6 +1093,7 @@ export interface DatabaseSchema {
   workspace_groups: WorkspaceGroupTable;
   workspace_group_members: WorkspaceGroupMemberTable;
   workspace_group_grants: WorkspaceGroupGrantTable;
+  group_partial_sync_consents: GroupPartialSyncConsentTable;
   content_reviews: ContentReviewTable;
   server_operators: ServerOperatorTable;
   server_operator_visits: ServerOperatorVisitTable;

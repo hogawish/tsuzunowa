@@ -1,5 +1,7 @@
 import { z } from 'zod/v4';
 
+import { groupRoleSchema } from '@colanode/core/types/groups';
+
 export enum WorkspaceStatus {
   Active = 1,
   Inactive = 2,
@@ -37,6 +39,8 @@ export const workspaceUserOutputSchema = z.object({
   id: z.string(),
   accountId: z.string(),
   role: workspaceRoleSchema,
+  /** Pages that reach down with a role of their own. Left out if none. */
+  pageRoles: z.record(z.string(), groupRoleSchema).optional(),
   /** Name of the person who invited this user, unless they created it. */
   invitedBy: z.string().optional(),
 });

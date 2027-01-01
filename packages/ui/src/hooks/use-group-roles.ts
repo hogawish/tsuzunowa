@@ -11,7 +11,9 @@ export const useGroupRoles = (userId: string) => {
     const subscription = window.eventBus.subscribe((event) => {
       if (
         (event.type === 'collaboration.created' ||
-          event.type === 'collaboration.deleted') &&
+          event.type === 'collaboration.deleted' ||
+          // The roles on pages come with the workspace.
+          event.type === 'workspace.updated') &&
         event.workspace.userId === userId
       )
         void query.refetch();

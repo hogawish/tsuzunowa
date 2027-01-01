@@ -9,6 +9,7 @@ import {
   getNodeModel,
   IdType,
   MutationStatus,
+  NodeModel,
   UpdateDocumentMutationData,
   UserStatus,
   WorkspaceStatus,
@@ -16,8 +17,12 @@ import {
 import { decodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import {
+  editDeletedDocument,
+  isBeingDeleted,
+} from '@colanode/server/lib/deleted-node-edits';
 import { eventBus } from '@colanode/server/lib/event-bus';
-import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
+import { getUserGrantRoles } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { WorkspaceContext } from '@colanode/server/types/api';
@@ -252,7 +257,7 @@ async function applyDocumentMutation(
     user: {
       ...workspace.user,
       role: membership.role,
-      groupRoles: await getUserSpaceGroupRoles(workspace.id, workspace.user.id),
+      groupRoles: await getUserGrantRoles(workspace.id, workspace.user.id),
     },
   };
 
@@ -276,14 +281,112 @@ async function applyDocumentMutation(
   return MutationStatus.INTERNAL_SERVER_ERROR;
 }
 
+/** Puts an edit into a body, whether or not its page was deleted since. */
+export const applyDocumentEdit = (
+  ydoc: YDoc,
+  mutation: UpdateDocumentMutationData,
+  schema: NonNullable<NodeModel['documentSchema']>
+):
+  | { refused: MutationStatus }
+  | { delta: Uint8Array; serializedContent: string } => {
+  const delta = decodeState(mutation.data);
+  const applied = ydoc.applyEdit(delta, mutation.form);
+  // The device keeps it, and a newer app there makes it anew.
+  if (applied === 'wait')
+    return { refused: MutationStatus.INTERNAL_SERVER_ERROR };
+  if (applied === 'refused') return { refused: MutationStatus.BAD_REQUEST };
+  const content = ydoc.getObject<DocumentContent>();
+  if (!schema.safeParse(content).success)
+    return { refused: MutationStatus.BAD_REQUEST };
+  return { delta, serializedContent: JSON.stringify(content) };
+};
+
+/** Stores an edit on top of the revision that it was put into. */
+export const persistDocumentEdit = async (
+  trx: Transaction<DatabaseSchema>,
+  {
+    workspace,
+    mutation,
+    edit: { delta, serializedContent },
+    rootId,
+    revision,
+  }: {
+    workspace: WorkspaceContext;
+    mutation: UpdateDocumentMutationData;
+    edit: { delta: Uint8Array; serializedContent: string };
+    rootId: string;
+    revision: string | undefined;
+  }
+) => {
+  const createdDocumentUpdate = await trx
+    .insertInto('document_updates')
+    .returning('revision')
+    .values({
+      id: mutation.updateId,
+      document_id: mutation.documentId,
+      root_id: rootId,
+      workspace_id: workspace.id,
+      data: delta,
+      created_at: new Date(mutation.createdAt),
+      created_by: workspace.user.id,
+      merged_updates: null,
+    })
+    .executeTakeFirst();
+
+  if (!createdDocumentUpdate) {
+    throw new Error('Failed to create document update');
+  }
+
+  const updatedDocument = revision
+    ? await trx
+        .updateTable('documents')
+        .returning('revision')
+        .set({
+          content: serializedContent,
+          updated_at: new Date(mutation.createdAt),
+          updated_by: workspace.user.id,
+          revision: createdDocumentUpdate.revision,
+        })
+        .where('id', '=', mutation.documentId)
+        .where('revision', '=', revision)
+        .executeTakeFirst()
+    : await trx
+        .insertInto('documents')
+        .returning('revision')
+        .values({
+          id: mutation.documentId,
+          workspace_id: workspace.id,
+          content: serializedContent,
+          created_at: new Date(mutation.createdAt),
+          created_by: workspace.user.id,
+          revision: createdDocumentUpdate.revision,
+        })
+        .onConflict((cb) => cb.doNothing())
+        .executeTakeFirst();
+
+  if (!updatedDocument) {
+    throw new Error('Failed to create document');
+  }
+
+  return {
+    updatedDocument,
+    createdDocumentUpdate,
+  };
+};
+
 const tryUpdateDocumentFromMutation = async (
   workspace: WorkspaceContext,
   mutation: UpdateDocumentMutationData
 ): Promise<ConcurrentUpdateResult<MutationStatus>> => {
   const tree = await fetchNodeTree(mutation.documentId);
   if (tree.length === 0) {
-    return { type: 'success', output: MutationStatus.NOT_FOUND };
+    const status = await editDeletedDocument(workspace, mutation);
+    return status === null
+      ? { type: 'retry' }
+      : { type: 'success', output: status };
   }
+  if (await isBeingDeleted(tree))
+    return { type: 'success', output: MutationStatus.INTERNAL_SERVER_ERROR };
 
   const node = tree[tree.length - 1];
   if (!node || node.workspace_id !== workspace.id) {
@@ -339,84 +442,20 @@ const tryUpdateDocumentFromMutation = async (
     }
   }
 
-  const delta = decodeState(mutation.data);
-  const applied = ydoc.applyEdit(delta, mutation.form);
-  // The device keeps it, and a newer app there makes it anew.
-  if (applied === 'wait')
-    return { type: 'success', output: MutationStatus.INTERNAL_SERVER_ERROR };
-  if (applied === 'refused')
-    return { type: 'success', output: MutationStatus.BAD_REQUEST };
-  updateBytes += delta.byteLength;
-  const content = ydoc.getObject<DocumentContent>();
-
-  if (!model.documentSchema.safeParse(content).success) {
-    return { type: 'success', output: MutationStatus.BAD_REQUEST };
-  }
-  const serializedContent = JSON.stringify(content);
+  const edit = applyDocumentEdit(ydoc, mutation, model.documentSchema);
+  if ('refused' in edit) return { type: 'success', output: edit.refused };
+  updateBytes += edit.delta.byteLength;
 
   try {
-    const { updatedDocument, createdDocumentUpdate } = await database
-      .transaction()
-      .execute(async (trx) => {
-        const createdDocumentUpdate = await trx
-          .insertInto('document_updates')
-          .returning('revision')
-          .values({
-            id: mutation.updateId,
-            document_id: mutation.documentId,
-            root_id: node.root_id,
-            workspace_id: workspace.id,
-            data: delta,
-            created_at: new Date(mutation.createdAt),
-            created_by: workspace.user.id,
-            merged_updates: null,
-          })
-          .executeTakeFirst();
-
-        if (!createdDocumentUpdate) {
-          throw new Error('Failed to create document update');
-        }
-
-        const updatedDocument = document
-          ? await trx
-              .updateTable('documents')
-              .returning('revision')
-              .set({
-                content: serializedContent,
-                updated_at: new Date(mutation.createdAt),
-                updated_by: workspace.user.id,
-                revision: createdDocumentUpdate.revision,
-              })
-              .where('id', '=', mutation.documentId)
-              .where('revision', '=', document.revision)
-              .executeTakeFirst()
-          : await trx
-              .insertInto('documents')
-              .returning('revision')
-              .values({
-                id: mutation.documentId,
-                workspace_id: workspace.id,
-                content: serializedContent,
-                created_at: new Date(mutation.createdAt),
-                created_by: workspace.user.id,
-                revision: createdDocumentUpdate.revision,
-              })
-              .onConflict((cb) => cb.doNothing())
-              .executeTakeFirst();
-
-        if (!updatedDocument) {
-          throw new Error('Failed to create document');
-        }
-
-        return {
-          updatedDocument,
-          createdDocumentUpdate,
-        };
-      });
-
-    if (!updatedDocument || !createdDocumentUpdate) {
-      throw new Error('Failed to update document');
-    }
+    const { updatedDocument } = await database.transaction().execute((trx) =>
+      persistDocumentEdit(trx, {
+        workspace,
+        mutation,
+        edit,
+        rootId: node.root_id,
+        revision: document?.revision,
+      })
+    );
 
     eventBus.publish({
       type: 'document.updated',
@@ -438,7 +477,7 @@ const tryUpdateDocumentFromMutation = async (
       updatedDocument.revision,
       ydoc,
       updateBytes,
-      serializedContent
+      edit.serializedContent
     );
 
     return {
@@ -570,10 +609,10 @@ const tryUpdateDocument = async (
 // expected revision throws so that all writes in the transaction roll back.
 export async function persistDocumentUpdate(
   trx: Transaction<DatabaseSchema>,
-  input: Pick<
-    UpdateDocumentInput,
-    'documentId' | 'workspaceId' | 'userId'
-  > & { rootId: string; expectedRevision: string | null },
+  input: Pick<UpdateDocumentInput, 'documentId' | 'workspaceId' | 'userId'> & {
+    rootId: string;
+    expectedRevision: string | null;
+  },
   update: Uint8Array,
   content: DocumentContent
 ) {

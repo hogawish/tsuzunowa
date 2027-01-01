@@ -1,5 +1,8 @@
+import { HTTPError } from 'ky';
+
 import { WorkspaceMutationHandlerBase } from '@colanode/client/handlers/mutations/workspace-mutation-handler-base';
 import { parseApiError } from '@colanode/client/lib/ky';
+import { readExportWithBackoff } from '@colanode/client/lib/read-export';
 import type { MutationHandler } from '@colanode/client/lib/types';
 import {
   MutationError,
@@ -9,9 +12,9 @@ import {
 } from '@colanode/client/mutations';
 import {
   ApiErrorCode,
+  deletedNodeBatchResultSchema,
   deletedNodeListSchema,
-  type DeletedNodeRestoreResult,
-  deletedNodeRestoreResultSchema,
+  type DeletedNodeResult,
   deletedNodeSchema,
 } from '@colanode/core';
 
@@ -23,26 +26,24 @@ export class NodeTrashMutationHandler
   extends WorkspaceMutationHandlerBase
   implements MutationHandler<NodeTrashMutationInput>
 {
-  private readonly restores = new Map<
-    string,
-    Promise<DeletedNodeRestoreResult>
-  >();
+  private readonly batches = new Map<string, Promise<DeletedNodeResult[]>>();
 
-  /** Asking again waits for the same restore. */
-  private async restore(nodeId: string, start: () => Promise<unknown>) {
-    let restore = this.restores.get(nodeId);
-    if (!restore) {
-      restore = start()
-        .then((result) => deletedNodeRestoreResultSchema.parse(result))
-        .finally(() => this.restores.delete(nodeId));
-      this.restores.set(nodeId, restore);
+  /** Asking again waits for the same batch. */
+  private async runBatch(key: string, start: () => Promise<unknown>) {
+    let batch = this.batches.get(key);
+    if (!batch) {
+      // A refusal for too many requests comes before anything is done.
+      batch = readExportWithBackoff(start)
+        .then((result) => deletedNodeBatchResultSchema.parse(result).results)
+        .finally(() => this.batches.delete(key));
+      this.batches.set(key, batch);
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const later = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), ANSWER_WITHIN);
     });
     try {
-      return await Promise.race([restore, later]);
+      return await Promise.race([batch, later]);
     } finally {
       clearTimeout(timer);
     }
@@ -59,6 +60,11 @@ export class NodeTrashMutationHandler
           { retry: 0, json, ...(timeout && { timeout }) }
         )
         .json();
+    if (input.action === 'undo')
+      return {
+        action: input.action,
+        result: await workspace.nodes.undoDelete(input.nodeId),
+      };
     try {
       if (input.action === 'list')
         return {
@@ -67,25 +73,29 @@ export class NodeTrashMutationHandler
             await post({ search: input.search, cursor: input.cursor })
           ),
         };
-      const { nodeId } = input;
-      if (input.action === 'read')
+      if (!('nodeIds' in input))
         return {
           action: input.action,
-          result: deletedNodeSchema.parse(await post({ nodeId })),
+          result: deletedNodeSchema.parse(await post({ nodeId: input.nodeId })),
         };
-      if (input.action === 'restore')
-        return {
-          action: input.action,
-          // All of it comes back in one go.
-          result: await this.restore(nodeId, () => post({ nodeId }, 600_000)),
-        };
-      await post({ nodeId });
-      return { action: input.action };
+      const { nodeIds } = input;
+      return {
+        action: input.action,
+        result: await this.runBatch(`${input.action} ${nodeIds}`, () =>
+          // All that was in one of them comes back in one go.
+          post({ nodeIds }, 600_000)
+        ),
+      };
     } catch (error) {
       const parsed = await parseApiError(error);
       if (input.action === 'read' && parsed.code === ApiErrorCode.Forbidden)
         return { action: input.action, result: null };
-      throw new MutationError(MutationErrorCode.ApiError, parsed.message);
+      throw new MutationError(
+        MutationErrorCode.ApiError,
+        input.action === 'restore' && !(error instanceof HTTPError)
+          ? 'The server could not be reached. Once you are connected, you can restore it from Trash.'
+          : parsed.message
+      );
     }
   }
 }

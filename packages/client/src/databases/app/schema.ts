@@ -45,6 +45,12 @@ interface AccountTable {
   created_at: ColumnType<string, string, string>;
   updated_at: ColumnType<string | null, string | null, string | null>;
   synced_at: ColumnType<string | null, string | null, string | null>;
+  /** The server that last let this account in. See `getSignedOutReason`. */
+  server_instance: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null | undefined
+  >;
 }
 
 export type SelectAccount = Selectable<AccountTable>;
@@ -132,6 +138,12 @@ interface WorkspacesTable {
     WorkspaceKind | null,
     WorkspaceKind | null | undefined,
     WorkspaceKind | null | undefined
+  >;
+  /** JSON: the role by page, from which it reaches down. */
+  page_roles: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null | undefined
   >;
 }
 

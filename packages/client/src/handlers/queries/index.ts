@@ -32,6 +32,11 @@ import {
   ServerUsageQueryHandler,
   ServerUsageSeriesQueryHandler,
 } from './accounts/server-usage';
+import {
+  OwnSignInProviderQueryHandler,
+  SignInProviderPreviewQueryHandler,
+  SignInProviderQueryHandler,
+} from './accounts/sign-in-provider';
 import { WorkspaceCreationGrantsQueryHandler } from './accounts/workspace-creation-grants';
 import { BrowserStorageUsageQueryHandler } from './apps/browser-storage-usage';
 import { MetadataListQueryHandler } from './apps/metadata-list';
@@ -76,6 +81,7 @@ import { NodeListQueryHandler } from './nodes/node-list';
 import { NodeReactionsListQueryHandler } from './nodes/node-reaction-list';
 import { PageSearchQueryHandler } from './nodes/page-search';
 import { SharedPagesListQueryHandler } from './nodes/shared-pages-list';
+import { MatchingRecordsQueryHandler } from './records/matching-records';
 import {
   RankedRecordsQueryHandler,
   RankedIdsQueryHandler,
@@ -123,6 +129,9 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'account.verification-settings': new AccountVerificationQueryHandler(app),
     'ip-restriction.get': new IpRestrictionQueryHandler(app),
     'server-operators.get': new ServerOperatorsQueryHandler(app),
+    'sign-in-provider.get': new SignInProviderQueryHandler(app),
+    'sign-in-provider.own': new OwnSignInProviderQueryHandler(app),
+    'sign-in-provider.preview': new SignInProviderPreviewQueryHandler(app),
     'ip-restriction.preview': new IpRestrictionPreviewQueryHandler(app),
     'agent.keys': new AgentKeysQueryHandler(app),
     'server.storage': new ServerStorageQueryHandler(app),
@@ -156,6 +165,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'icon.category.list': new IconCategoryListQueryHandler(app),
     'radar.data.get': new RadarDataGetQueryHandler(app),
     'record.search': new RecordSearchQueryHandler(app),
+    'record.matching.list': new MatchingRecordsQueryHandler(app),
     'record.ranked.list': new RankedRecordsQueryHandler(app),
     'record.ranked.ids': new RankedIdsQueryHandler(app),
     'record.rollup.list': new RollupListQueryHandler(app),

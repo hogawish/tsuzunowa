@@ -13,7 +13,7 @@ import { type ReactNode, useState } from 'react';
 import { toast } from 'sonner';
 
 import type { LocalNode } from '@colanode/client/types';
-import { extractNodeRole, hasNodeRole } from '@colanode/core';
+import { hasNodeRole } from '@colanode/core';
 import {
   endSidebarDrag,
   SidebarDropMark,
@@ -21,9 +21,12 @@ import {
   useSidebarDrop,
   useSidebarMove,
 } from '@colanode/ui/components/layouts/sidebars/sidebar-drag';
-import { useSidebarSpace } from '@colanode/ui/components/layouts/sidebars/use-sidebar-space';
+import { useSidebarRole } from '@colanode/ui/components/layouts/sidebars/sidebar-role';
 import { NodeArchiveDialog } from '@colanode/ui/components/nodes/node-archive-dialog';
-import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  NodeDeleteDialog,
+  useNodeDelete,
+} from '@colanode/ui/components/nodes/node-delete-dialog';
 import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
 import { NodeMoveLabel } from '@colanode/ui/components/nodes/node-move-label';
 import { PageUpdateDialog } from '@colanode/ui/components/pages/page-update-dialog';
@@ -35,7 +38,6 @@ import {
   ContextMenuTrigger,
 } from '@colanode/ui/components/ui/context-menu';
 import { useSidebarVisibility } from '@colanode/ui/contexts/sidebar-visibility';
-import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 /** The row of an item itself, before those of what is inside it. */
 const ownRow = (element: Element) => element.querySelector('.sidebar-row');
@@ -49,19 +51,16 @@ export const SidebarNodeActions = ({
   siblings: readonly LocalNode[];
   children: ReactNode;
 }) => {
-  const workspace = useWorkspace();
   const visibility = useSidebarVisibility();
   const name = 'name' in node ? node.name : 'item';
   const { reorder } = useSidebarMove();
   const [rename, setRename] = useState(false);
   const [move, setMove] = useState(false);
   const [remove, setRemove] = useState(false);
+  const deleteNode = useNodeDelete();
   const [archive, setArchive] = useState(false);
   const [busy, setBusy] = useState(false);
-  const space = useSidebarSpace(node.rootId);
-  const role = space
-    ? extractNodeRole(space, workspace.userId, workspace.groupRoles)
-    : null;
+  const role = useSidebarRole(node);
   const canReorder = !!role && hasNodeRole(role, 'admin');
   const canEdit = !!role && hasNodeRole(role, 'editor');
   // Without managing its Space, a page can still be referenced in another.
@@ -219,7 +218,7 @@ export const SidebarNodeActions = ({
               </ContextMenuItem>
               <ContextMenuItem
                 disabled={!canDelete || locked}
-                onSelect={() => setRemove(true)}
+                onSelect={() => deleteNode(node.id, () => setRemove(true))}
               >
                 <Trash2 className="size-4" />
                 {canDelete && locked

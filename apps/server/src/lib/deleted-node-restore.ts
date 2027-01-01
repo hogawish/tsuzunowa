@@ -1,7 +1,7 @@
 import { sql } from 'kysely';
 
 import {
-  type DeletedNodeRestoreResult,
+  type DeletedNodeResult,
   extractNodeCollaborators,
   getIdType,
   getNodeModel,
@@ -80,7 +80,7 @@ export const restoreDeletedNode = async (
   workspaceId: string,
   account: AccountContext,
   nodeId: string
-): Promise<DeletedNodeRestoreResult> => {
+): Promise<Pick<DeletedNodeResult, 'status' | 'movedTo'>> => {
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     if (await isRestored(workspaceId, account, nodeId))
       return { status: 'unchanged', movedTo: null };
@@ -254,6 +254,9 @@ const insertNodes = async (
   return all;
 };
 
+/** What was deleted before shares had this column keeps them without it. */
+const sharedBefore = sql`'{"include_everything": false}'::jsonb`;
+
 /** The rows that ended with their node, and those that name its Space. */
 const restoreRelated = async (
   { trx }: RepairContext,
@@ -266,7 +269,9 @@ const restoreRelated = async (
     await sql`
       INSERT INTO page_shares
       SELECT share.* FROM deleted_nodes held,
-        jsonb_populate_recordset(null::page_shares, held.page_shares) share
+        jsonb_array_elements(held.page_shares) kept,
+        jsonb_populate_record(
+          null::page_shares, ${sharedBefore} || (kept - 'partial_sync_root_id')) share
       JOIN users ON users.id = share.viewer_id
       WHERE held.id = ${anyOf(ids)} AND users.role <> 'none'
         AND users.status = ${UserStatus.Active}
@@ -274,11 +279,12 @@ const restoreRelated = async (
     `.execute(trx);
     await sql`
       INSERT INTO workspace_group_grants
-      SELECT kept.* FROM deleted_nodes held,
-        jsonb_populate_recordset(
-          null::workspace_group_grants, held.group_grants) kept
-      JOIN workspace_groups ON workspace_groups.id = kept.group_id
-        AND workspace_groups.workspace_id = kept.workspace_id
+      SELECT access.* FROM deleted_nodes held,
+        jsonb_array_elements(held.group_grants) kept,
+        jsonb_populate_record(
+          null::workspace_group_grants, ${sharedBefore} || kept) access
+      JOIN workspace_groups ON workspace_groups.id = access.group_id
+        AND workspace_groups.workspace_id = access.workspace_id
       WHERE held.id = ${anyOf(ids)}
       ON CONFLICT DO NOTHING
     `.execute(trx);

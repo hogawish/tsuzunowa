@@ -9,6 +9,7 @@ export * from './users/user-previous-access';
 export * from './accounts/account-verification';
 export * from './accounts/ip-restriction';
 export * from './accounts/server-operators';
+export * from './accounts/sign-in-provider';
 export * from './accounts/agent-keys';
 export * from './accounts/creation-capabilities';
 export * from './accounts/server-storage';
@@ -92,4 +93,5 @@ export const buildQueryKey = <T extends QueryInput>(input: T): string => {
   return hash;
 };
 
+export * from './records/matching-records';
 export * from './records/ranked-records';

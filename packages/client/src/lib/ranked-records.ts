@@ -5,6 +5,10 @@ import type {
   SelectNode,
   WorkspaceDatabaseSchema,
 } from '@colanode/client/databases';
+import type {
+  MatchingRecord,
+  MatchingRecordsQueryInput,
+} from '@colanode/client/queries/records/matching-records';
 import type { RankedRecordsQueryInput } from '@colanode/client/queries/records/ranked-records';
 import type { LocalRecordNode } from '@colanode/client/types';
 import {
@@ -269,6 +273,115 @@ const readShownValue = (
 
 const SCAN_BATCH = 256;
 
+/** The rows of a database that fit the filter and the search of a view. */
+const selectMatching = async (
+  database: Kysely<WorkspaceDatabaseSchema>,
+  input: Omit<MatchingRecordsQueryInput, 'type'>,
+  chatEnabled: boolean | undefined
+) => {
+  const fields = Object.fromEntries(
+    input.fields.map((field) => [field.id, field])
+  );
+  const available = await readRollups(
+    database,
+    input.databaseId,
+    fields,
+    chatEnabled
+  );
+  // One that cannot be worked out is empty, whatever a row may hold for it.
+  const rollups = new Map(
+    input.fields.flatMap((field) =>
+      field.type === 'rollup'
+        ? [[field.id, available.sql.get(field.id) ?? sql`NULL`]]
+        : []
+    )
+  );
+  const exact = sqlExpression(input.predicate, rollups);
+  const filter = exact ?? necessaryFilter(input.predicate, rollups);
+  const policy =
+    chatEnabled === false
+      ? sql`AND ${cachedNodeOutsideChat(sql.ref('n.id'))}`
+      : sql``;
+  const from = sql`FROM ${sql.raw(activityNodesSql)} n
+    WHERE n.type = 'record' AND json_extract(n.attributes, '$.databaseId') = ${input.databaseId}
+      AND ${filter} ${policy} ${input.keyword ? sql`AND instr(lower(json_extract(n.attributes, '$.name')), lower(${input.keyword})) > 0` : sql``}`;
+  return { fields, rollups, isExact: exact !== undefined, from };
+};
+
+/**
+ * Reads a row together with the rollups that a comparator or a text filter
+ * needs. The row itself is returned without them, because a row is written
+ * back whole when somebody edits it.
+ */
+const createRollupReader = (
+  fields: Record<string, FieldAttributes>,
+  computed: [string, SqlExpression][]
+) => ({
+  columns: computed.map(
+    ([, value], index) => sql`, ${value} AS ${sql.ref('rollup_' + index)}`
+  ),
+  read: (row: SelectNode & Record<string, unknown>) => {
+    const node = mapNode(row) as LocalRecordNode;
+    if (!computed.length) return { node, view: node };
+    const values = { ...node.fields };
+    computed.forEach(([id], index) => {
+      const value = row['rollup_' + index];
+      const shown = readShownValue(fields[id]!, value);
+      if (shown) values[id] = shown;
+      else delete values[id];
+    });
+    return { node, view: { ...node, fields: values } };
+  },
+});
+
+/**
+ * Names every row a view matches, however many the table on screen has read.
+ * It uses the filter of the table itself, so both always mean the same rows.
+ */
+export async function fetchMatchingRecords(
+  database: Kysely<WorkspaceDatabaseSchema>,
+  input: Omit<MatchingRecordsQueryInput, 'type'>,
+  chatEnabled: boolean | undefined
+): Promise<MatchingRecord[]> {
+  const { fields, rollups, isExact, from } = await selectMatching(
+    database,
+    input,
+    chatEnabled
+  );
+  if (isExact) {
+    const { rows } = await sql<MatchingRecord>`SELECT n.id,
+      coalesce(json_extract(n.attributes, '$.name'), '') AS name,
+      n.created_by AS createdBy ${from} ORDER BY n.id ASC`.execute(database);
+    return rows;
+  }
+
+  const { columns, read } = createRollupReader(
+    fields,
+    [...rollups].filter(([id]) => refersTo(input.predicate, id))
+  );
+  return database.transaction().execute(async (trx) => {
+    const found: MatchingRecord[] = [];
+    let after = '';
+    for (;;) {
+      const { rows } = await sql<
+        SelectNode & Record<string, unknown>
+      >`SELECT n.* ${sql.join(columns, sql``)} ${from}
+        AND n.id > ${after} ORDER BY n.id ASC LIMIT ${SCAN_BATCH}`.execute(trx);
+      for (const row of rows) {
+        const { node, view } = read(row);
+        if (evaluate(input.predicate, view) === true)
+          found.push({
+            id: node.id,
+            name: node.name,
+            createdBy: node.createdBy,
+          });
+      }
+      if (rows.length < SCAN_BATCH) return found;
+      after = rows[rows.length - 1]!.id;
+    }
+  });
+}
+
 // SQLite orders and limits option ranks directly. For a compound sort with
 // locale-aware text or array comparisons, use the existing comparator on
 // bounded batches inside the worker and retain only the requested prefix.
@@ -292,34 +405,13 @@ export async function fetchRankedRecords(
 ): Promise<LocalRecordNode[] | string[]> {
   if (!Number.isSafeInteger(input.limit) || input.limit < 1)
     throw new Error('Invalid record page size');
-  const fields = Object.fromEntries(
-    input.fields.map((field) => [field.id, field])
-  );
-  const available = await readRollups(
+  const { fields, rollups, isExact, from } = await selectMatching(
     database,
-    input.databaseId,
-    fields,
+    input,
     chatEnabled
   );
-  // One that cannot be worked out is empty, whatever a row may hold for it.
-  const rollups = new Map(
-    input.fields.flatMap((field) =>
-      field.type === 'rollup'
-        ? [[field.id, available.sql.get(field.id) ?? sql`NULL`]]
-        : []
-    )
-  );
-  const exact = sqlExpression(input.predicate, rollups);
-  const filter = exact ?? necessaryFilter(input.predicate, rollups);
   const ordered = !input.manualOrder?.length && hasNativeOrder(input, fields);
-  const policy =
-    chatEnabled === false
-      ? sql`AND ${cachedNodeOutsideChat(sql.ref('n.id'))}`
-      : sql``;
-  const from = sql`FROM ${sql.raw(activityNodesSql)} n
-    WHERE n.type = 'record' AND json_extract(n.attributes, '$.databaseId') = ${input.databaseId}
-      AND ${filter} ${policy} ${input.keyword ? sql`AND instr(lower(json_extract(n.attributes, '$.name')), lower(${input.keyword})) > 0` : sql``}`;
-  if (ordered && exact) {
+  if (ordered && isExact) {
     if (idsOnly) {
       const result = await sql<{ id: string }>`SELECT n.id ${from}
         ORDER BY ${nativeOrder(input, fields, rollups)}`.execute(database);
@@ -338,28 +430,13 @@ export async function fetchRankedRecords(
       fields,
       input.manualOrder
     );
-    // The comparator and the text filters read a rollup where they read every
-    // other value. The row itself is returned without it, because a row is
-    // written back whole when somebody edits it.
-    const computed = [...rollups].filter(
-      ([id]) =>
-        input.sorts.some((sort) => sort.fieldId === id) ||
-        (!exact && refersTo(input.predicate, id))
-    );
-    const read = (row: SelectNode & Record<string, unknown>) => {
-      const node = mapNode(row) as LocalRecordNode;
-      if (!computed.length) return { node, view: node };
-      const values = { ...node.fields };
-      computed.forEach(([id], index) => {
-        const value = row['rollup_' + index];
-        const shown = readShownValue(fields[id]!, value);
-        if (shown) values[id] = shown;
-        else delete values[id];
-      });
-      return { node, view: { ...node, fields: values } };
-    };
-    const columns = computed.map(
-      ([, value], index) => sql`, ${value} AS ${sql.ref('rollup_' + index)}`
+    const { columns, read } = createRollupReader(
+      fields,
+      [...rollups].filter(
+        ([id]) =>
+          input.sorts.some((sort) => sort.fieldId === id) ||
+          (!isExact && refersTo(input.predicate, id))
+      )
     );
     let prefix: ReturnType<typeof read>[] = [];
     let after: string | undefined;
@@ -371,7 +448,7 @@ export async function fetchRankedRecords(
     if (
       !idsOnly &&
       !input.manualOrder?.length &&
-      exact &&
+      isExact &&
       primary &&
       field &&
       isOptionSortedFieldType(field.type)
@@ -400,7 +477,7 @@ export async function fetchRankedRecords(
         trx
       );
       const batch = rows.map(read);
-      const matches = exact
+      const matches = isExact
         ? batch
         : batch.filter(({ view }) => evaluate(input.predicate, view) === true);
       if (idsOnly) {

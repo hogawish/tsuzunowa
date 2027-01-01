@@ -8,6 +8,13 @@ export const deletedNodeInputSchema = z.strictObject({
 });
 export type DeletedNodeInput = z.infer<typeof deletedNodeInputSchema>;
 
+/** How many can be restored or deleted forever with one request. */
+export const DELETED_NODE_BATCH = 100;
+
+export const deletedNodeBatchInputSchema = z.strictObject({
+  nodeIds: z.array(nodeIdSchema).min(1).max(DELETED_NODE_BATCH),
+});
+
 /** Only for people who can restore it. */
 export const deletedNodeSchema = z.object({
   id: z.string(),
@@ -42,12 +49,21 @@ export const deletedNodeListSchema = z.object({
 });
 export type DeletedNodeList = z.infer<typeof deletedNodeListSchema>;
 
-export const deletedNodeRestoreResultSchema = z.object({
+export const deletedNodeResultSchema = z.object({
+  nodeId: z.string(),
   /** Unchanged if somebody else has restored it already. */
-  status: z.enum(['restored', 'unchanged']),
+  status: z.enum(['restored', 'unchanged', 'deleted', 'failed']),
   /** Where it went, if that is not where it was. */
   movedTo: z.object({ id: z.string(), name: z.string() }).nullable(),
+  /** Why it failed. */
+  message: z.string().nullable(),
 });
-export type DeletedNodeRestoreResult = z.infer<
-  typeof deletedNodeRestoreResultSchema
->;
+export type DeletedNodeResult = z.infer<typeof deletedNodeResultSchema>;
+
+/**
+ * In the order they were asked for. The last ones are missing if there was not
+ * enough time for all of them, and have to be asked for again.
+ */
+export const deletedNodeBatchResultSchema = z.object({
+  results: z.array(deletedNodeResultSchema),
+});

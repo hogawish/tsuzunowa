@@ -291,6 +291,7 @@ it('drops a reviewed scope when switching pages and keeps the invitation role in
     pageId: 'another',
     email: 'new@example.test',
     role: 'editor',
+    includeEverything: true,
   });
 });
 it('does not present a stale Off value after a successful change and failed reload', async () => {

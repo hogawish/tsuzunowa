@@ -12,7 +12,10 @@ import { LocalFolderNode } from '@colanode/client/types';
 import { NodeRole, hasNodeRole } from '@colanode/core';
 import { NodeCollaboratorAudit } from '@colanode/ui/components/collaborators/node-collaborator-audit';
 import { FolderUpdateDialog } from '@colanode/ui/components/folders/folder-update-dialog';
-import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  NodeDeleteDialog,
+  useNodeDelete,
+} from '@colanode/ui/components/nodes/node-delete-dialog';
 import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
 import { NodeMoveLabel } from '@colanode/ui/components/nodes/node-move-label';
 import {
@@ -33,6 +36,7 @@ export const FolderSettings = ({ folder, role }: FolderSettingsProps) => {
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [showMove, setShowMove] = useState(false);
   const [showDeleteDialog, setShowDeleteModal] = useState(false);
+  const deleteNode = useNodeDelete();
 
   const canEdit = hasNodeRole(role, 'editor');
   // The server lets nobody else delete a folder, or move one.
@@ -94,7 +98,7 @@ export const FolderSettings = ({ folder, role }: FolderSettingsProps) => {
                 return;
               }
 
-              setShowDeleteModal(true);
+              deleteNode(folder.id, () => setShowDeleteModal(true));
             }}
             disabled={!canManage}
           >

@@ -105,6 +105,22 @@ it('hands nothing to a user of the workspace who is not in the space', async () 
   expect(await f.states([f.page])).toEqual([]);
 });
 
+it('answers each of those who ask for the same at once by what they may see', async () => {
+  const f = await fixture();
+  const asked = await Promise.all(
+    Array.from({ length: 12 }, (_, index) =>
+      index % 3 === 0
+        ? f.states([f.page, f.space])
+        : f.states([f.space, f.page], f.ownerHeaders)
+    )
+  );
+  const alone = await f.states([f.page, f.space], f.ownerHeaders);
+  expect(alone.map(({ id }) => id).sort()).toEqual([f.page, f.space].sort());
+  asked.forEach((states, index) =>
+    expect(states).toEqual(index % 3 === 0 ? [] : alone)
+  );
+});
+
 it('hands a state to a user who reaches the space only through a group', async () => {
   const f = await fixture();
   const created = await f.manage({

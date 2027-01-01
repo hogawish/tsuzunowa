@@ -1,4 +1,9 @@
-import { WorkspaceKind, WorkspaceRole, WorkspaceStatus } from '@colanode/core';
+import {
+  type GroupRoles,
+  WorkspaceKind,
+  WorkspaceRole,
+  WorkspaceStatus,
+} from '@colanode/core';
 
 export type Workspace = {
   /** Whether the local service for this saved entry could be opened. */
@@ -14,6 +19,8 @@ export type Workspace = {
   status: WorkspaceStatus;
   /** Not known until the account has synced once. */
   kind?: WorkspaceKind | null;
+  /** Pages that reach down with a role of their own, as last synced. */
+  pageRoles?: GroupRoles;
 };
 
 export type SidebarMenuType = 'chats' | 'spaces' | 'settings';

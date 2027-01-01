@@ -11,4 +11,6 @@ export type Account = {
   createdAt: string;
   updatedAt: string | null;
   syncedAt: string | null;
+  /** The server that last let this account in, if that is known. */
+  serverInstance?: string | null;
 };

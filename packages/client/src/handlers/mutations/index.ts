@@ -27,6 +27,10 @@ import {
   ServerOperatorOpenedMutationHandler,
 } from './accounts/server-operators';
 import { ServerStorageMutationHandler } from './accounts/server-storage';
+import {
+  SignInProviderChangeMutationHandler,
+  SignInProviderConfirmMutationHandler,
+} from './accounts/sign-in-provider';
 import { WorkspaceCreationGrantMutationHandler } from './accounts/workspace-creation-grant';
 import { BrowserStorageClearMutationHandler } from './apps/browser-storage-clear';
 import { MetadataDeleteMutationHandler } from './apps/metadata-delete';
@@ -40,6 +44,10 @@ import { EmailPasswordResetInitMutationHandler } from './auth/email-password-res
 import { EmailRegisterMutationHandler } from './auth/email-register';
 import { EmailVerifyMutationHandler } from './auth/email-verify';
 import { GoogleLoginMutationHandler } from './auth/google-login';
+import {
+  ProviderLinkAskMutationHandler,
+  ProviderLoginMutationHandler,
+} from './auth/provider-login';
 import { AvatarUploadMutationHandler } from './avatars/avatar-upload';
 import { KeptValueForgetMutationHandler } from './changes/kept-value-forget';
 import { UndoneChangesClearMutationHandler } from './changes/undone-changes-clear';
@@ -66,6 +74,7 @@ import { NodeCollaboratorUpdateMutationHandler } from './nodes/node-collaborator
 import { NodeCreateMutationHandler } from './nodes/node-create';
 import { NodeDeleteMutationHandler } from './nodes/node-delete';
 import { NodeDuplicateMutationHandler } from './nodes/node-duplicate';
+import { NodeDuplicatePrepareMutationHandler } from './nodes/node-duplicate-prepare';
 import { NodeInteractionOpenedMutationHandler } from './nodes/node-interaction-opened';
 import { NodeInteractionSeenMutationHandler } from './nodes/node-interaction-seen';
 import { NodeMoveMutationHandler } from './nodes/node-move';
@@ -75,6 +84,7 @@ import { NodeTrashMutationHandler } from './nodes/node-trash';
 import { NodeUpdateMutationHandler } from './nodes/node-update';
 import { PageShareMutationHandler } from './nodes/page-share';
 import { RecordFieldSetMutationHandler } from './nodes/record-field-set';
+import { RecordFieldsSetMutationHandler } from './nodes/record-fields-set';
 import { TableOrderUpdateMutationHandler } from './nodes/table-order-update';
 import { ServerCreateMutationHandler } from './servers/server-create';
 import { ServerDeleteMutationHandler } from './servers/server-delete';
@@ -109,11 +119,16 @@ export const buildMutationHandlerMap = (
     'email.register': new EmailRegisterMutationHandler(app),
     'email.verify': new EmailVerifyMutationHandler(app),
     'google.login': new GoogleLoginMutationHandler(app),
+    'provider.login': new ProviderLoginMutationHandler(app),
+    'provider.link.ask': new ProviderLinkAskMutationHandler(app),
+    'sign-in-provider.change': new SignInProviderChangeMutationHandler(app),
+    'sign-in-provider.confirm': new SignInProviderConfirmMutationHandler(app),
     'node.delete': new NodeDeleteMutationHandler(app),
     'kept.value.forget': new KeptValueForgetMutationHandler(app),
     'undone.changes.clear': new UndoneChangesClearMutationHandler(app),
     'node.create': new NodeCreateMutationHandler(app),
     'node.duplicate': new NodeDuplicateMutationHandler(app),
+    'node.duplicate.prepare': new NodeDuplicatePrepareMutationHandler(app),
     'node.update': new NodeUpdateMutationHandler(app),
     'node.move': new NodeMoveMutationHandler(app),
     'field.change': new FieldChangeMutationHandler(app),
@@ -136,6 +151,7 @@ export const buildMutationHandlerMap = (
     'node.ahead.fetch': new NodeAheadFetchMutationHandler(app),
     'file.ahead.fetch': new FileAheadFetchMutationHandler(app),
     'record.field.set': new RecordFieldSetMutationHandler(app),
+    'record.fields.set': new RecordFieldsSetMutationHandler(app),
     'database.options.add': new DatabaseOptionsAddMutationHandler(app),
     'chat.create': new ChatCreateMutationHandler(app),
     'message.create': new MessageCreateMutationHandler(app),

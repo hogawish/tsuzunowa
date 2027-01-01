@@ -10,7 +10,7 @@ import {
 } from '@colanode/core';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { updateDocumentFromMutation } from '@colanode/server/lib/documents';
-import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
+import { getUserGrantRoles } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
   NodeCreateTiming,
@@ -72,7 +72,7 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
       if (
         input.mutations.some((mutation) => mutation.type !== 'document.update')
       ) {
-        workspace.user.groupRoles = await getUserSpaceGroupRoles(
+        workspace.user.groupRoles = await getUserGrantRoles(
           workspace.id,
           workspace.user.id
         );
@@ -131,7 +131,11 @@ const handleMutation = async (
   if (node && node.workspace_id !== workspace.id) {
     return MutationStatus.NOT_FOUND;
   }
-  if (!(await canReadChatNode(workspace.id, nodeId))) {
+  // What was deleted can still take an edit in, and is looked at there.
+  const isLateEdit =
+    !node &&
+    (mutation.type === 'node.update' || mutation.type === 'document.update');
+  if (!isLateEdit && !(await canReadChatNode(workspace.id, nodeId))) {
     return MutationStatus.FORBIDDEN;
   }
   if (mutation.type === 'node.update') {

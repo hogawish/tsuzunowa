@@ -81,7 +81,12 @@ it('lets a guest who manages a page choose people by name', async () => {
   await user.click(screen.getByRole('button', { name: 'Add' }));
   await vi.waitFor(() =>
     expect(changes).toMatchObject([
-      { action: 'set', viewerId: 'colleague', enabled: true },
+      {
+        action: 'set',
+        viewerId: 'colleague',
+        enabled: true,
+        includeEverything: true,
+      },
       { action: 'set', viewerId: 'colleague', enabled: true, role: 'editor' },
     ])
   );

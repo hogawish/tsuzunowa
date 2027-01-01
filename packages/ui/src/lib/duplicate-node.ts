@@ -1,4 +1,5 @@
 import type { NodeDuplicateReport } from '@colanode/client/mutations';
+import { wait } from '@colanode/ui/lib/wait';
 
 const NAMES_SHOWN = 3;
 
@@ -38,6 +39,28 @@ export const describeCopies = (reports: NodeDuplicateReport[]): string[] => {
   if (reports.some((report) => report.databasesInSource))
     notes.push('Deleting the original also deletes the databases in it.');
   return notes;
+};
+
+/** As many as the server answers about in one request. */
+export const ROWS_READ_AHEAD = 50;
+
+/** Reads what copies of these rows need, as soon as the server lets it. */
+export const prepareCopies = async (
+  userId: string,
+  nodeIds: string[],
+  isStopped: () => boolean
+): Promise<void> => {
+  while (!isStopped()) {
+    const result = await window.colanode.executeMutation({
+      type: 'node.duplicate.prepare',
+      userId,
+      nodeIds,
+    });
+    // Each copy can still ask for itself, and says what is wrong if it cannot.
+    if (!result.success || result.output.waitFor === 0) return;
+    const until = Date.now() + result.output.waitFor;
+    while (Date.now() < until && !isStopped()) await wait(250);
+  }
 };
 
 /** Makes one copy, waiting for as long as its attachments take. */
