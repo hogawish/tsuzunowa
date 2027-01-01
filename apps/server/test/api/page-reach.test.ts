@@ -12,6 +12,7 @@ import {
 } from '@colanode/core';
 import { decodeState, encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
+import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
 import { config } from '@colanode/server/lib/config';
 import {
   getUserGrantRoles,
@@ -725,9 +726,12 @@ describe('a page share that reaches everything below', () => {
         method: 'POST',
         url: `${base}/deleted-nodes/restore`,
         headers: f.manager.headers,
-        payload: { nodeId: f.given },
+        payload: { nodeIds: [f.given] },
       });
       expect(restored.statusCode, restored.body).toBe(200);
+      expect(restored.json()).toMatchObject({
+        results: [{ nodeId: f.given, status: 'restored' }],
+      });
       expect(await roots()).toBe(0);
       // What was shared before is shared as it was, and no further.
       expect((await get(`page-shares/${f.given}`, f.outside)).name).toBe(
@@ -736,6 +740,89 @@ describe('a page share that reaches everything below', () => {
       expect((await get(`page-shares/${f.rowPage}`, f.outside)).code).toBe(
         'not_found'
       );
+    } finally {
+      config.partialPageSync = original;
+    }
+  });
+
+  it('ends for a person and a group when several are restored at once', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      const { groupId } = (
+        await f.manage({ action: 'create', name: 'Team', description: '' })
+      ).json<{ groupId: string }>();
+      await f.manage({
+        action: 'member.add',
+        groupId,
+        targetUserId: f.outside.id,
+      });
+      const everything = {
+        includeEverything: true,
+        confirmPartialSync: 'viewer' as const,
+      };
+      const toGroup = { action: 'grant.set', groupId, targetId: f.beside };
+      /** One page for the person, and one for the group. */
+      const reachBelow = async () => {
+        await f.share(f.given, f.outside.id);
+        await f.manage({ ...toGroup, role: 'viewer' } as GroupAction);
+        for (const response of [
+          await f.share(f.given, f.outside.id, everything),
+          await f.manage({ ...toGroup, ...everything } as GroupAction),
+        ])
+          expect(response.statusCode, response.body).toBe(200);
+      };
+      const base = `/client/v1/workspaces/${f.workspaceId}`;
+      const get = (path: string) =>
+        app.inject({ url: `${base}/${path}`, headers: f.outside.headers });
+      const anchors = async () =>
+        (await get('partial-sync/v1/roots'))
+          .json<{ roots: { anchors: string[] }[] }>()
+          .roots.flatMap((root) => root.anchors)
+          .sort();
+      const codes = async () => ({
+        given: (await get(`page-shares/${f.given}`)).statusCode,
+        beside: (await get(`page-shares/${f.beside}`)).statusCode,
+        below: (await get(`page-shares/${f.rowPage}`)).statusCode,
+      });
+      const restore = async (nodeIds: string[]) => {
+        const response = await app.inject({
+          method: 'POST',
+          url: `${base}/deleted-nodes/restore`,
+          headers: f.manager.headers,
+          payload: { nodeIds },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({
+          results: nodeIds.map((nodeId) => ({ nodeId, status: 'restored' })),
+        });
+      };
+      const pages = [f.given, f.beside];
+
+      // The pages by themselves, and then the Space with both of them in it.
+      for (const nodeIds of [pages, [f.space]]) {
+        await reachBelow();
+        expect(await anchors()).toEqual([...pages].sort());
+        expect(await codes()).toEqual({ given: 200, beside: 200, below: 200 });
+        for (const nodeId of nodeIds)
+          expect(await f.remove(f.manager, nodeId)).toBe(MutationStatus.OK);
+        // Ended at once, before the job has collected what was inside.
+        expect(await anchors()).toEqual([]);
+        expect((await codes()).below).toBe(404);
+        for (const nodeId of nodeIds)
+          await nodeCleanHandler({
+            type: 'node.clean',
+            nodeId,
+            workspaceId: f.workspaceId,
+            userId: f.manager.id,
+          });
+        expect(await codes()).toEqual({ given: 404, beside: 404, below: 404 });
+        await restore(nodeIds);
+        // The pages are shared as they were, and nothing below them is.
+        expect(await anchors()).toEqual([]);
+        expect(await codes()).toEqual({ given: 200, beside: 200, below: 404 });
+      }
     } finally {
       config.partialPageSync = original;
     }
