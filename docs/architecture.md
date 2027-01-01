@@ -261,6 +261,16 @@ sequenceDiagram
   that time. It is kept in `metadata`, so that another tab or a reload waits as
   well. Signing out stops all tries as it begins. See
   [`account-socket.ts`](../packages/client/src/services/accounts/account-socket.ts).
+- **A device notices when another server answers at the same address.** A server
+  has a random `instanceId`, made with its database and kept in backups of it.
+  `/config` tells it to everyone. The device notes for each account which server
+  last let it in, and signs the account out when that is no longer the one that
+  answers. What was saved is not shown then. It is removed once the person has
+  signed in to the new server, unless something in it was never sent. An answer
+  that is missing, or does not say, changes nothing. See
+  [`previous-server.ts`](../packages/client/src/services/accounts/previous-server.ts).
+  The `identity` volume is for something else: it keeps two servers with a copy
+  of the same database from writing to one external storage.
 - **A device compares once what it has with the server.** This brings back what
   it missed before the server did that. See
   [`sync-repair-service.ts`](../packages/client/src/services/workspaces/sync-repair-service.ts).
@@ -335,16 +345,17 @@ by ID. Only pages and records have a body.
 
 These are the main server tables:
 
-| Table              | Holds                                                                               |
-| ------------------ | ----------------------------------------------------------------------------------- |
-| `nodes`            | Current state of each node: title, field values, icon, parent                       |
-| `node_updates`     | Changes to nodes, as Yjs updates                                                    |
-| `documents`        | Current state of each body                                                          |
-| `document_updates` | Changes to bodies, as Yjs updates                                                   |
-| `collaborations`   | Who can open which Space or chat                                                    |
-| `page_shares`      | Who a single page is shared with                                                    |
-| `deleted_nodes`    | Deleted nodes that can still be restored                                            |
-| `uploads`          | Information about attached files. The files are in the storage, by default a volume |
+| Table                | Holds                                                                               |
+| -------------------- | ----------------------------------------------------------------------------------- |
+| `nodes`              | Current state of each node: title, field values, icon, parent                       |
+| `node_updates`       | Changes to nodes, as Yjs updates                                                    |
+| `documents`          | Current state of each body                                                          |
+| `document_updates`   | Changes to bodies, as Yjs updates                                                   |
+| `collaborations`     | Who can open which Space or chat                                                    |
+| `page_shares`        | Who a single page is shared with                                                    |
+| `account_identities` | Which person at the sign-in provider an account belongs to                          |
+| `deleted_nodes`      | Deleted nodes that can still be restored                                            |
+| `uploads`            | Information about attached files. The files are in the storage, by default a volume |
 
 **The server keeps both the current state and the changes.** Merging all changes
 with Yjs gives the current state, which is kept as JSON so that it can be
@@ -368,6 +379,23 @@ so that every device receives them again. The Trash screen asks the server each
 time, as devices do not hold what is deleted. It is shown only when the server
 says in `/config` that it keeps things.
 
+Then a deletion is not confirmed first, except for a Space. A notice offers
+**Undo** instead. If the deletion is still queued on the device, it is taken out
+of the queue and the node comes back at once, also offline or after a request
+that failed. While it is being sent, the device waits for the answer. Once the
+server has taken it, the device asks for a restore. If only the answer had been
+lost, the node goes away again when the server says so, and a notice points to
+the Trash.
+
+What was written before the deletion is sent before it, and comes back with the
+node. A file that was not sent completely stays on the device until the rest of it
+is sent, also while it is deleted.
+
+An edit that arrives after the deletion is put into what is kept, by the same
+code and checks as any other. It comes back with a restore, and never causes one.
+So a device goes on sending what was written in a page that went away, and keeps
+a hidden copy until the server has all of it. It is shown if the server refuses.
+
 - Server: [`schema.ts`](../apps/server/src/data/schema.ts) lists all tables, and
   [`migrations/`](../apps/server/src/data/migrations/) shows how they came about.
 - Device: [`schema.ts`](../packages/client/src/databases/workspace/schema.ts) and
@@ -388,6 +416,21 @@ The client and the server run the same checks. A person's role comes from the
 Space or chat that the node is in, given directly or through a group. Page shares
 are a separate grant that the server resolves. See
 [sharing and Space views](sharing-and-space-views.md).
+
+### Signing in through an organization
+
+A server operator can connect one OpenID Connect provider. The server checks the
+provider's answer itself, and hands the app a ticket that works once and only
+with a secret that never left the app. The browser app opens the provider in a
+window of its own. The desktop app opens the person's browser and waits on
+`127.0.0.1`.
+
+`account_identities` says which person at the provider an account belongs to, by
+issuer and subject. An account can have one for each issuer. Whether somebody has
+to use the provider is decided in one place,
+[`settings.ts`](../apps/server/src/lib/sign-in-provider/settings.ts), for
+sessions, WebSockets and Agent keys alike. See
+[the setup guide](sign-in-provider.md).
 
 ## Reading order
 

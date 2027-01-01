@@ -13,6 +13,7 @@ import {
   buildLoginSuccessOutput,
   buildLoginVerifyOutput,
   generatePasswordHash,
+  providerRequiredError,
   verifyPassword,
 } from '@colanode/server/lib/accounts';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
@@ -20,6 +21,11 @@ import {
   isLoginRateLimited,
   rememberLoginIp,
 } from '@colanode/server/lib/rate-limits';
+import {
+  isAddressRequired,
+  readActiveProvider,
+  requiresProvider,
+} from '@colanode/server/lib/sign-in-provider/settings';
 
 export const emailLoginRoute: FastifyPluginCallbackZod = (
   instance,
@@ -52,6 +58,9 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
           message: 'Too many authentication attempts. Please try again later.',
         });
       }
+
+      if (isAddressRequired(await readActiveProvider(), email))
+        return reply.code(400).send(providerRequiredError);
 
       const account = await database
         .selectFrom('accounts')
@@ -104,11 +113,13 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
         return reply.code(400).send(accountSuspendedError);
       }
 
-      const output = await buildLoginSuccessOutput(
-        account,
-        request.client,
-        account.password
-      );
+      if (await requiresProvider(account, await readActiveProvider()))
+        return reply.code(400).send(providerRequiredError);
+
+      const output = await buildLoginSuccessOutput(account, request.client, {
+        method: 'password',
+        expectedPassword: account.password,
+      });
       if (!output) {
         return reply.code(400).send({
           code: ApiErrorCode.EmailOrPasswordIncorrect,

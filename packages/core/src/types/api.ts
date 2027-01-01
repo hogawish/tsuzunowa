@@ -17,6 +17,9 @@ export enum ApiErrorCode {
   AccountSuspended = 'account_suspended',
   ServerAwaitingSetup = 'server_awaiting_setup',
   SetupLinkInvalid = 'setup_link_invalid',
+  /** This person can only sign in through the sign-in provider. */
+  ProviderRequired = 'provider_required',
+  ProviderSignInFailed = 'provider_sign_in_failed',
   AccountOnlyOwner = 'account_only_owner',
   EmailOrPasswordIncorrect = 'email_or_password_incorrect',
   CurrentPasswordIncorrect = 'current_password_incorrect',

@@ -11,6 +11,7 @@ import type { AppDatabaseSchema } from '../../databases/app/schema';
 import { AccountLogoutMutationHandler } from '../../handlers/mutations/accounts/account-logout';
 import { ConnectionWakeMutationHandler } from '../../handlers/mutations/accounts/connection-wake';
 import { IpRestrictionFinishMutationHandler } from '../../handlers/mutations/accounts/ip-restriction';
+import { ServerSyncJobHandler } from '../../jobs/server-sync';
 import { eventBus } from '../../lib/event-bus';
 import { mapAccount } from '../../lib/mappers';
 import { RECONNECT } from '../../lib/reconnect-delay';
@@ -252,6 +253,44 @@ describe('a server that asks to be left alone', () => {
     await later(55_000);
     expect(await server.sync()).toBe(false);
     expect(asked.config).toBe(1);
+  });
+
+  it('is left alone when a session ends, and shows the ways to sign in later', async () => {
+    const { account, jobs, server } = await openTab();
+    accept();
+    const read = new ServerSyncJobHandler({
+      getServer: () => server,
+      getAccounts: () => [account],
+    } as unknown as AppService);
+    // What the schedule does when it is triggered, and once a minute.
+    const check = async () => {
+      await read.handleJob({ type: 'server.sync', server: server.domain });
+    };
+    jobs.triggerJobSchedule.mockImplementation(async (id?: string) => {
+      if (id === server.syncScheduleId) await check();
+    });
+    answers.config = () => busy('60');
+    expect(await server.sync()).toBe(false);
+    reset();
+
+    const provider = {
+      name: 'Example',
+      startUrl: 'https://example.test/start',
+    };
+    answers.config = () =>
+      json({ ...config, account: { google: {}, provider } });
+    jobs.triggerJobSchedule.mockClear();
+    await account.requireReauthentication('token');
+    expect(jobs.triggerJobSchedule).toHaveBeenCalledWith(server.syncScheduleId);
+    await later(55_000);
+    await check();
+    expect(asked).toEqual({ config: 0, sockets: 0 });
+    expect(server.server.attributes.signInProvider).toBeUndefined();
+
+    await later(5_000 + spread);
+    await check();
+    expect(asked).toEqual({ config: 1, sockets: 0 });
+    expect(server.server.attributes.signInProvider).toEqual(provider);
   });
 
   it('is left alone by the next tab, and after a reload', async () => {

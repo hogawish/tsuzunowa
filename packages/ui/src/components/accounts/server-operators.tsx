@@ -195,6 +195,8 @@ export const ServerOperators = ({ accountId }: { accountId: string }) => {
       </p>
       <Consequences change={change} />
       <ProofForm
+        accountId={accountId}
+        action="server-operators"
         verification={query.data.verification}
         disabled={isPending}
         label={change.action === 'add' ? 'Add' : 'Remove'}

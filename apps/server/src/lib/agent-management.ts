@@ -18,6 +18,7 @@ import {
 import { setTransactionActor } from '@colanode/server/lib/change-actor';
 import { currentKeyUse } from '@colanode/server/lib/request-address';
 import { isServerOperator } from '@colanode/server/lib/server-operators';
+import { areKeysPaused } from '@colanode/server/lib/sign-in-provider/settings';
 
 type Tx = Transaction<DatabaseSchema>;
 export const managementMetadata = [
@@ -183,6 +184,7 @@ export async function withManagementKey<T>(
       )
     )
       return null;
+    if (await areKeysPaused(tx, key.account_id)) return null;
     const grant =
       key.purpose === 'membership'
         ? await membershipGrant(tx, key.account_id, key.workspace_id)

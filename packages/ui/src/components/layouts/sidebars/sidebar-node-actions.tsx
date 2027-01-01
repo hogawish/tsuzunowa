@@ -23,7 +23,10 @@ import {
 } from '@colanode/ui/components/layouts/sidebars/sidebar-drag';
 import { useSidebarSpace } from '@colanode/ui/components/layouts/sidebars/use-sidebar-space';
 import { NodeArchiveDialog } from '@colanode/ui/components/nodes/node-archive-dialog';
-import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  NodeDeleteDialog,
+  useNodeDelete,
+} from '@colanode/ui/components/nodes/node-delete-dialog';
 import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
 import { NodeMoveLabel } from '@colanode/ui/components/nodes/node-move-label';
 import { PageUpdateDialog } from '@colanode/ui/components/pages/page-update-dialog';
@@ -56,6 +59,7 @@ export const SidebarNodeActions = ({
   const [rename, setRename] = useState(false);
   const [move, setMove] = useState(false);
   const [remove, setRemove] = useState(false);
+  const deleteNode = useNodeDelete();
   const [archive, setArchive] = useState(false);
   const [busy, setBusy] = useState(false);
   const space = useSidebarSpace(node.rootId);
@@ -219,7 +223,7 @@ export const SidebarNodeActions = ({
               </ContextMenuItem>
               <ContextMenuItem
                 disabled={!canDelete || locked}
-                onSelect={() => setRemove(true)}
+                onSelect={() => deleteNode(node.id, () => setRemove(true))}
               >
                 <Trash2 className="size-4" />
                 {canDelete && locked

@@ -11,11 +11,13 @@ export type NodeTrashMutationInput = {
   userId: string;
 } & (
   | ({ action: 'list' } & DeletedNodeListInput)
-  | { action: 'read' | 'restore' | 'delete-forever'; nodeId: string }
+  | { action: 'undo' | 'read' | 'restore' | 'delete-forever'; nodeId: string }
 );
 
 export type NodeTrashMutationOutput =
   | { action: 'list'; result: DeletedNodeList }
+  /** False if the server has deleted it already, and has to restore it. */
+  | { action: 'undo'; result: boolean }
   /** Null if there is nothing that this person can restore. */
   | { action: 'read'; result: DeletedNode | null }
   /** Null while it is still going on. Asking again waits for the rest. */

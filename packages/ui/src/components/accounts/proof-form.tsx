@@ -1,12 +1,19 @@
 import { GoogleOAuthProvider, useGoogleLogin } from '@react-oauth/google';
 import { useState } from 'react';
 
+import type {
+  AccountProof,
+  AccountVerification,
+  ConfirmedAction,
+} from '@colanode/core';
+import { ProviderButton } from '@colanode/ui/components/auth/provider-button';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Input } from '@colanode/ui/components/ui/input';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useServer } from '@colanode/ui/contexts/server';
+import { useMutation } from '@colanode/ui/hooks/use-mutation';
 
-export type Proof = { currentPassword?: string; googleCode?: string };
+export type Proof = AccountProof;
 
 const GoogleProof = ({
   disabled,
@@ -28,14 +35,89 @@ const GoogleProof = ({
   );
 };
 
+const ProviderProof = ({
+  accountId,
+  action,
+  disabled,
+  label,
+  onProof,
+}: {
+  accountId: string;
+  action: ConfirmedAction;
+  disabled: boolean;
+  label: string;
+  onProof: (proof: Proof) => void;
+}) => {
+  const provider = useServer().attributes?.signInProvider;
+  const { mutate, isPending } = useMutation();
+  const [error, setError] = useState('');
+  if (!provider) return null;
+  return (
+    <div className="space-y-2">
+      <ProviderButton
+        provider={provider}
+        purpose="confirm"
+        label={`${label} with ${provider.name}`}
+        disabled={disabled || isPending}
+        onTicket={(ticket) => {
+          setError('');
+          return mutate({
+            input: {
+              type: 'sign-in-provider.confirm',
+              accountId,
+              action,
+              ...ticket,
+            },
+            onSuccess: onProof,
+            onError: ({ message }) => setError(message),
+          });
+        }}
+      />
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+};
+
 /** Asks somebody who is signed in to prove again who they are. */
-export const ProofForm = ({
+export const ProofForm = (props: {
+  accountId: string;
+  /** What the proof is for. One from the provider fits nothing else. */
+  action: ConfirmedAction;
+  verification: AccountVerification;
+  disabled: boolean;
+  label: string;
+  onProof: (proof: Proof) => void;
+}) => {
+  const { verification, disabled, label, onProof } = props;
+  if (verification.serverLink)
+    return (
+      <Button type="button" disabled={disabled} onClick={() => onProof({})}>
+        {label}
+      </Button>
+    );
+  if (!verification.provider) return <OwnProofForm {...props} />;
+  return (
+    <div className="space-y-3">
+      <ProviderProof {...props} />
+      {(verification.password || verification.google) && (
+        <OwnProofForm {...props} />
+      )}
+    </div>
+  );
+};
+
+/** With the password or the Google account of this server. */
+export const OwnProofForm = ({
   verification,
   disabled,
   label,
   onProof,
 }: {
-  verification: { password: boolean; google: boolean };
+  verification: Pick<AccountVerification, 'password' | 'google'>;
   disabled: boolean;
   label: string;
   onProof: (proof: Proof) => void;

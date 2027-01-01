@@ -11,6 +11,10 @@ import {
   readRetryTime,
   RetryTime,
 } from '@colanode/client/lib/retry-times';
+import {
+  getSignedOutReason,
+  readInstanceId,
+} from '@colanode/client/lib/server-instance';
 import { isServerOutdated } from '@colanode/client/lib/servers';
 import { AppService } from '@colanode/client/services/app-service';
 import {
@@ -128,6 +132,11 @@ export class ServerService {
     return (this.attributes.bodyForm ?? 0) >= BODY_FORM;
   }
 
+  /** Whether what is deleted there can be restored for some time. */
+  public get keepsDeleted() {
+    return !!this.attributes.trashDays;
+  }
+
   public isFeatureSupported(feature: FeatureKey) {
     return isFeatureSupported(feature, this.version);
   }
@@ -139,7 +148,7 @@ export class ServerService {
     // It could not be used when it asked for that.
     if (this.retryTime.isWaiting) this.state.isAvailable = false;
 
-    const scheduleId = `server.sync.${this.domain}`;
+    const scheduleId = this.syncScheduleId;
     await this.app.jobs.upsertJobSchedule(
       scheduleId,
       {
@@ -156,6 +165,11 @@ export class ServerService {
     );
 
     await this.app.jobs.triggerJobSchedule(scheduleId);
+  }
+
+  /** Its job reads the server's settings once a minute. */
+  public get syncScheduleId() {
+    return `server.sync.${this.domain}`;
   }
 
   private syncRequest = 0;
@@ -180,6 +194,10 @@ export class ServerService {
       const late = request < this.lastSyncResponse;
       const attributes: ServerAttributes = {
         ...this.attributes,
+        // An answer that does not say is no sign of another server.
+        instanceId:
+          (late ? undefined : readInstanceId(config.instanceId)) ??
+          this.attributes.instanceId,
         sha: config.sha,
         awaitingSetup: config.awaitingSetup,
         bodySearch: config.bodySearch,
@@ -204,6 +222,9 @@ export class ServerService {
         integrations: serverIntegrationsConfigSchema.safeParse(
           config.integrations
         ).data,
+        signInProvider: late
+          ? this.attributes.signInProvider
+          : config.account?.provider,
         account: config.account?.google.enabled
           ? {
               google: {
@@ -234,12 +255,25 @@ export class ServerService {
         })
         .where('domain', '=', this.domain)
         .executeTakeFirst();
+      await this.leavePreviousServer();
     }
 
     // An answer from before the server asked to be left alone does not end that.
     const isAvailable = config !== null && !this.retryTime.isWaiting;
     this.updateState(isAvailable, refused);
     return isAvailable;
+  }
+
+  /** Signs out who was let in by another server at this address. */
+  private async leavePreviousServer(): Promise<void> {
+    if (!this.attributes.instanceId) return;
+    for (const account of this.app.getAccounts()) {
+      if (
+        account.server === this &&
+        getSignedOutReason(account.account, this.attributes) === 'replaced'
+      )
+        await account.requireReauthentication(account.token);
+    }
   }
 
   private get waitNamespace() {

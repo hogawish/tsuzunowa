@@ -3,6 +3,7 @@ import { sha256 } from 'js-sha256';
 import { AccountStatus } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
+import { acceptsSession } from '@colanode/server/lib/sign-in-provider/settings';
 import { uuid } from '@colanode/server/lib/utils';
 import { AccountContext } from '@colanode/server/types/api';
 
@@ -22,6 +23,7 @@ interface TokenData {
 type VerifyTokenResult =
   | {
       authenticated: false;
+      /** The person has to sign in again. */
       deviceMissing?: boolean;
     }
   | {
@@ -62,8 +64,13 @@ export const verifyToken = async (
   const manual = (await readAccountVerificationMode()) === 'manual';
   const device = await database
     .selectFrom('devices')
-    .selectAll()
-    .where('id', '=', tokenData.deviceId)
+    .innerJoin('accounts as owner', 'owner.id', 'devices.account_id')
+    .leftJoin('sign_in_provider as provider', (join) =>
+      join.on('provider.id', '=', 1)
+    )
+    .selectAll('devices')
+    .select(['owner.email', 'provider.active', 'provider.connection_id'])
+    .where('devices.id', '=', tokenData.deviceId)
     .where((eb) =>
       eb.exists(
         eb
@@ -85,6 +92,18 @@ export const verifyToken = async (
       authenticated: false,
     };
   }
+
+  // The session stays stored, and works again if the rule is lifted.
+  if (
+    !(await acceptsSession(
+      { id: device.account_id, email: device.email },
+      device,
+      device.active && device.connection_id
+        ? { settings: device.active, connectionId: device.connection_id }
+        : null
+    ))
+  )
+    return { authenticated: false, deviceMissing: true };
 
   return {
     authenticated: true,

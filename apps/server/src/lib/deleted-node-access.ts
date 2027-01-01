@@ -21,7 +21,10 @@ import {
 
 const conversations = [IdType.Chat, IdType.Channel, IdType.Message];
 
-const readGroupIds = async ({ trx, user }: RepairContext) => {
+const readGroupIds = async ({
+  trx,
+  user,
+}: Pick<RepairContext, 'trx' | 'user'>) => {
   const rows = await trx
     .selectFrom('workspace_group_members')
     .select('group_id')
@@ -64,6 +67,50 @@ const isSharedToEdit = async (ctx: RepairContext, pageIds: string[]) => {
   );
 };
 
+export const isInConversation = (ids: string[]) =>
+  ids.some((id) => conversations.includes(getIdType(id)));
+
+/**
+ * What something deleted was in, from the Space down, and the roles that the
+ * groups of the person give there. Null once its Space is gone as well, which
+ * has to be restored first.
+ */
+export const readPlaceOfDeleted = async (
+  ctx: Pick<RepairContext, 'trx' | 'user'>,
+  deletion: SelectNodeDeletion,
+  held: SelectDeletedNode
+) => {
+  const { trx, user } = ctx;
+  const groupRoles = { ...user.groupRoles };
+  if (deletion.node_id === deletion.root_id) {
+    // The groups that could open the Space. Their grants are kept with it.
+    const groupIds = await readGroupIds(ctx);
+    for (const grant of held.group_grants ?? [])
+      if (groupIds.has(grant.group_id))
+        groupRoles[held.id] = strongestRole(
+          groupRoles[held.id],
+          grant.role
+        ) as (typeof groupRoles)[string];
+    return { above: [], groupRoles };
+  }
+  const rows = await trx
+    .selectFrom('nodes')
+    .selectAll()
+    .where('workspace_id', '=', user.workspaceId)
+    .where('id', '=', anyOf(deletion.ancestor_ids))
+    .execute();
+  if (!rows.some((row) => row.id === deletion.root_id)) return null;
+  return {
+    above: deletion.ancestor_ids.flatMap((id) =>
+      rows.filter((row) => row.id === id)
+    ),
+    groupRoles,
+  };
+};
+
+export const asNode = (held: SelectDeletedNode) =>
+  ({ ...held, type: held.attributes.type }) as SelectNode;
+
 export type TrashedNode = {
   deletion: SelectNodeDeletion;
   held: SelectDeletedNode;
@@ -90,11 +137,7 @@ export const readTrashedNode = async (
   )
     throw repairUnavailable();
   const path = [...deletion.ancestor_ids, deletion.node_id];
-  if (
-    !config.chat.enabled &&
-    path.some((id) => conversations.includes(getIdType(id)))
-  )
-    throw repairUnavailable();
+  if (!config.chat.enabled && isInConversation(path)) throw repairUnavailable();
   const held = await trx
     .selectFrom('deleted_nodes')
     .selectAll()
@@ -102,34 +145,11 @@ export const readTrashedNode = async (
     .executeTakeFirst();
   if (!held) throw repairUnavailable();
 
-  const node = mapNode({ ...held, type: held.attributes.type } as SelectNode);
-  const groupRoles = { ...user.groupRoles };
-  const tree = [node];
-  if (deletion.node_id === deletion.root_id) {
-    // The groups that could open the Space. Their grants are kept with it.
-    const groupIds = await readGroupIds(ctx);
-    for (const grant of held.group_grants ?? [])
-      if (groupIds.has(grant.group_id))
-        groupRoles[node.id] = strongestRole(
-          groupRoles[node.id],
-          grant.role
-        ) as (typeof groupRoles)[string];
-  } else {
-    const above = await trx
-      .selectFrom('nodes')
-      .selectAll()
-      .where('workspace_id', '=', user.workspaceId)
-      .where('id', '=', anyOf(deletion.ancestor_ids))
-      .execute();
-    // Once its Space is gone, that has to be restored first.
-    if (!above.some((row) => row.id === deletion.root_id))
-      throw repairUnavailable();
-    tree.unshift(
-      ...deletion.ancestor_ids.flatMap((id) =>
-        above.filter((row) => row.id === id).map(mapNode)
-      )
-    );
-  }
+  const node = mapNode(asNode(held));
+  const place = await readPlaceOfDeleted(ctx, deletion, held);
+  if (!place) throw repairUnavailable();
+  const { groupRoles } = place;
+  const tree = [...place.above.map(mapNode), node];
 
   const model = getNodeModel(node.type);
   const context = { user: { ...user, groupRoles }, tree, node };
