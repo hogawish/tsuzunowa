@@ -40,10 +40,7 @@ fn add_node<'a>(
     name: &str,
     page: Option<&'a Page>,
 ) -> Result<usize> {
-    ensure!(
-        nodes.len() < NODE_LIMIT,
-        "Too many OneNote pages and sections for one transfer"
-    );
+    ensure!(nodes.len() < NODE_LIMIT, "OneNote exceeds 5,000 items");
     let id = nodes.len();
     nodes.push(Node {
         parent,
@@ -123,27 +120,41 @@ fn node_id(index: usize) -> String {
     format!("n{index}")
 }
 
-pub fn write_notebooks(paths: &[PathBuf], output: &mut ZipWriter<&mut File>) -> Result<Value> {
-    let parser = Parser::new();
+pub fn write_notebooks(
+    paths: &[PathBuf],
+    output: &mut ZipWriter<&mut File>,
+    staging: &std::path::Path,
+    input: &std::path::Path,
+) -> Result<Value> {
+    let audit = crate::audit::Audit::default();
+    let parser = Parser::new_with_fs(crate::audit::Observed(&audit));
     let books = paths
         .iter()
         .map(|path| {
             parser
                 .parse_notebook(TypedPathBuf::from(path.to_string_lossy().as_ref()).to_path())
-                .with_context(|| format!("Read OneNote notebook {}", path.display()))
+                .with_context(|| {
+                    format!(
+                        "Could not read index {} (damaged, encrypted or unsupported)",
+                        path.strip_prefix(staging).unwrap_or(path).display()
+                    )
+                })
         })
         .collect::<Result<Vec<_>>>()?;
 
+    let notes = audit.check(staging, &books, paths)?;
     let mut nodes = Vec::new();
     if books.len() > 1 {
         add_node(&mut nodes, None, "OneNote import", None)?;
     }
     for (book, path) in books.iter().zip(paths) {
-        let label = path
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|name| name.to_str())
-            .unwrap_or("OneNote");
+        let label = if path.parent() == Some(staging) {
+            input.file_stem()
+        } else {
+            path.parent().and_then(|p| p.file_name())
+        }
+        .and_then(|name| name.to_str())
+        .unwrap_or("OneNote");
         let root = add_node(&mut nodes, (books.len() > 1).then_some(0), label, None)?;
         collect_entries(book.entries(), root, &mut nodes, 0)?;
     }
@@ -167,6 +178,13 @@ pub fn write_notebooks(paths: &[PathBuf], output: &mut ZipWriter<&mut File>) -> 
         notes: Vec::new(),
         note_keys: HashSet::new(),
     };
+    ensure!(
+        nodes.len() + conversion.files.len() <= NODE_LIMIT,
+        "OneNote exceeds 5,000 items"
+    );
+    for note in notes {
+        conversion.note("n0", "source-content-omitted", &note);
+    }
     let imported = nodes.iter().enumerate().map(|(index, node)| {
         let id = node_id(index);
         let body = match node.page {
@@ -176,6 +194,10 @@ pub fn write_notebooks(paths: &[PathBuf], output: &mut ZipWriter<&mut File>) -> 
         ensure!(serde_json::to_vec(&body)?.len() <= BODY_SIZE, "Page {} exceeds Tsuzunowa's document size limit", node.name);
         Ok(json!({ "id": id, "parentId": node.parent.map(node_id), "kind": "page", "name": node.name, "body": body }))
     }).collect::<Result<Vec<_>>>()?;
+    ensure!(
+        nodes.len() + conversion.files.len() <= NODE_LIMIT,
+        "OneNote exceeds 5,000 items"
+    );
     let exported_at =
         time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?;
     Ok(
@@ -490,7 +512,7 @@ impl Conversion<'_, '_> {
     ) -> Result<()> {
         ensure!(
             self.files.len() < FILE_LIMIT && size <= FILE_SIZE - self.file_bytes,
-            "Attachment exceeds Tsuzunowa's transfer limits: {name:?}"
+            "Attachments exceed 512 MB or 5,000 items: {name:?}"
         );
         let name = name
             .rsplit(['/', '\\'])

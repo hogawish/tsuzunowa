@@ -1,3 +1,4 @@
+mod audit;
 mod convert;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -46,14 +47,16 @@ fn main() -> Result<()> {
             0,
         )?;
     } else {
-        stage_zip(
-            File::open(input).context("Open OneDrive ZIP")?,
-            staging.path(),
-            &mut remaining,
-        )?;
+        let file = File::open(input).context("Open OneDrive ZIP")?;
+        ensure!(
+            file.metadata()?.len() <= 576 * 1024 * 1024,
+            "OneNote ZIP exceeds 576 MB"
+        );
+        stage_zip(file, staging.path(), &mut remaining)?;
     }
     let mut notebooks = Vec::new();
-    find_notebooks(staging.path(), &mut notebooks)?;
+    let staged = staging.path().canonicalize()?;
+    find_notebooks(&staged, &mut notebooks)?;
     ensure!(
         !notebooks.is_empty(),
         "No OneNote notebook index (.onetoc2) was found"
@@ -65,7 +68,7 @@ fn main() -> Result<()> {
         .unwrap_or(Path::new("."));
     let mut temporary = NamedTempFile::new_in(output_dir)?;
     let mut archive = ZipWriter::new(temporary.as_file_mut());
-    let manifest = convert::write_notebooks(&notebooks, &mut archive)?;
+    let manifest = convert::write_notebooks(&notebooks, &mut archive, &staged, input)?;
     let manifest = serde_json::to_vec(&manifest)?;
     ensure!(
         manifest.len() <= 64 * 1024 * 1024,
@@ -73,7 +76,10 @@ fn main() -> Result<()> {
     );
     archive.start_file("tsuzunowa.json", SimpleFileOptions::default())?;
     io::copy(&mut manifest.as_slice(), &mut archive)?;
-    archive.finish()?;
+    ensure!(
+        archive.finish()?.metadata()?.len() <= 576 * 1024 * 1024,
+        "Converted ZIP exceeds 576 MB"
+    );
     temporary.persist_noclobber(output)?;
     println!("Ready for Import from Tsuzunowa: {}", output.display());
     Ok(())
