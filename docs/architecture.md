@@ -335,16 +335,17 @@ by ID. Only pages and records have a body.
 
 These are the main server tables:
 
-| Table              | Holds                                                                               |
-| ------------------ | ----------------------------------------------------------------------------------- |
-| `nodes`            | Current state of each node: title, field values, icon, parent                       |
-| `node_updates`     | Changes to nodes, as Yjs updates                                                    |
-| `documents`        | Current state of each body                                                          |
-| `document_updates` | Changes to bodies, as Yjs updates                                                   |
-| `collaborations`   | Who can open which Space or chat                                                    |
-| `page_shares`      | Who a single page is shared with                                                    |
-| `deleted_nodes`    | Deleted nodes that can still be restored                                            |
-| `uploads`          | Information about attached files. The files are in the storage, by default a volume |
+| Table                | Holds                                                                               |
+| -------------------- | ----------------------------------------------------------------------------------- |
+| `nodes`              | Current state of each node: title, field values, icon, parent                       |
+| `node_updates`       | Changes to nodes, as Yjs updates                                                    |
+| `documents`          | Current state of each body                                                          |
+| `document_updates`   | Changes to bodies, as Yjs updates                                                   |
+| `collaborations`     | Who can open which Space or chat                                                    |
+| `page_shares`        | Who a single page is shared with                                                    |
+| `account_identities` | Which person at the sign-in provider an account belongs to                          |
+| `deleted_nodes`      | Deleted nodes that can still be restored                                            |
+| `uploads`            | Information about attached files. The files are in the storage, by default a volume |
 
 **The server keeps both the current state and the changes.** Merging all changes
 with Yjs gives the current state, which is kept as JSON so that it can be
@@ -388,6 +389,21 @@ The client and the server run the same checks. A person's role comes from the
 Space or chat that the node is in, given directly or through a group. Page shares
 are a separate grant that the server resolves. See
 [sharing and Space views](sharing-and-space-views.md).
+
+### Signing in through an organization
+
+A server operator can connect one OpenID Connect provider. The server checks the
+provider's answer itself, and hands the app a ticket that works once and only
+with a secret that never left the app. The browser app opens the provider in a
+window of its own. The desktop app opens the person's browser and waits on
+`127.0.0.1`.
+
+`account_identities` says which person at the provider an account belongs to, by
+issuer and subject. An account can have one for each issuer. Whether somebody has
+to use the provider is decided in one place,
+[`settings.ts`](../apps/server/src/lib/sign-in-provider/settings.ts), for
+sessions, WebSockets and Agent keys alike. See
+[the setup guide](sign-in-provider.md).
 
 ## Reading order
 

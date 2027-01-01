@@ -11,10 +11,15 @@ import { database } from '@colanode/server/data/database';
 import {
   accountSuspendedError,
   buildLoginSuccessOutput,
+  providerRequiredError,
   verifyOtpCode,
   withVerifiedEmail,
 } from '@colanode/server/lib/accounts';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
+import {
+  holdActiveProvider,
+  requiresProvider,
+} from '@colanode/server/lib/sign-in-provider/settings';
 
 export const emailVerifyRoute: FastifyPluginCallbackZod = (
   instance,
@@ -66,6 +71,8 @@ export const emailVerifyRoute: FastifyPluginCallbackZod = (
           return { manual: false, account: current } as const;
         if (current.status === AccountStatus.Suspended)
           return { manual: false, suspended: true } as const;
+        if (await requiresProvider(current, await holdActiveProvider(tx), tx))
+          return { manual: false, elsewhere: true } as const;
         const account = await tx
           .updateTable('accounts')
           .returningAll()
@@ -85,6 +92,7 @@ export const emailVerifyRoute: FastifyPluginCallbackZod = (
           message: 'Manual account approval is required.',
         });
       if (result.suspended) return reply.code(400).send(accountSuspendedError);
+      if (result.elsewhere) return reply.code(400).send(providerRequiredError);
       const account = result.account;
       if (!account) {
         return reply.code(404).send({
@@ -93,7 +101,9 @@ export const emailVerifyRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      const output = await buildLoginSuccessOutput(account, request.client);
+      const output = await buildLoginSuccessOutput(account, request.client, {
+        method: 'email-code',
+      });
       if (!output)
         return reply.code(400).send({
           code: ApiErrorCode.AccountPendingVerification,

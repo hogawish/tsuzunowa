@@ -24,6 +24,7 @@ export default defineConfig({
     index: 'src/index.ts',
     'account-suspensions': 'src/commands/account-suspensions.ts',
     'server-operators': 'src/commands/server-operators.ts',
+    'operator-sign-in-link': 'src/commands/operator-sign-in-link.ts',
     'setup-link': 'src/commands/setup-link.ts',
     'static-site-folder': 'src/commands/static-site-folder.ts',
   },

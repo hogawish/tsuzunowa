@@ -139,7 +139,7 @@ export class ServerService {
     // It could not be used when it asked for that.
     if (this.retryTime.isWaiting) this.state.isAvailable = false;
 
-    const scheduleId = `server.sync.${this.domain}`;
+    const scheduleId = this.syncScheduleId;
     await this.app.jobs.upsertJobSchedule(
       scheduleId,
       {
@@ -156,6 +156,11 @@ export class ServerService {
     );
 
     await this.app.jobs.triggerJobSchedule(scheduleId);
+  }
+
+  /** Its job reads the server's settings once a minute. */
+  public get syncScheduleId() {
+    return `server.sync.${this.domain}`;
   }
 
   private syncRequest = 0;
@@ -204,6 +209,7 @@ export class ServerService {
         integrations: serverIntegrationsConfigSchema.safeParse(
           config.integrations
         ).data,
+        signInProvider: config.account?.provider,
         account: config.account?.google.enabled
           ? {
               google: {

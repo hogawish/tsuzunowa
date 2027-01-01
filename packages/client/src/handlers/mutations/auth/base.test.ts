@@ -57,6 +57,7 @@ const server = (domain = 'server.example') =>
   ({
     domain,
     httpBaseUrl: 'http://example.invalid',
+    syncScheduleId: `server.sync.${domain}`,
     isAvailable: false,
   }) as ServerService;
 
@@ -424,6 +425,10 @@ describe('signing in again on an account this device already holds', () => {
     await account.requireReauthentication('old-token');
     expect(account.token).toBe('');
     expect((await f.stored())?.token).toBe('');
+    // The ways to sign in may have changed as well.
+    expect(f.jobs.triggerJobSchedule).toHaveBeenLastCalledWith(
+      f.primary.syncScheduleId
+    );
     await expect(f.handler.restore(account, login(), stale)).rejects.toThrow(
       /session changed/
     );

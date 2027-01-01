@@ -1,11 +1,11 @@
+import type { AccountProof } from '@colanode/core';
+
 export type ServerOperatorChangeMutationInput = {
   type: 'server-operator.change';
   accountId: string;
   action: 'add' | 'remove';
   targetAccountId: string;
-  currentPassword?: string;
-  googleCode?: string;
-};
+} & AccountProof;
 
 /** Tells the server that this operator opened Server administration. */
 export type ServerOperatorOpenedMutationInput = {
