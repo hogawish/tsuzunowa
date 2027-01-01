@@ -186,7 +186,7 @@ it('reads once for everybody who has come equally far', async () => {
     NodeUpdatesSynchronizer.prototype as unknown as Reads,
     'readItems'
   );
-  const single = vi.spyOn(groups, 'getRootSyncAccess');
+  const asked = vi.spyOn(groups, 'findSyncReaders');
   await space.createPage();
   await space.publish();
   // The first change does not wait for a round to come.
@@ -199,7 +199,9 @@ it('reads once for everybody who has come equally far', async () => {
   );
   // They asked again, and one more read told all of them that this was it.
   expect(reads).toHaveBeenCalledTimes(2);
-  expect(single).not.toHaveBeenCalled();
+  // Nobody was asked about alone.
+  for (const [, , , userIds] of asked.mock.calls)
+    expect(userIds).toHaveLength(6);
 });
 
 it('gives everybody every change once and in order while many are made', async () => {
@@ -290,7 +292,7 @@ it('does not hold back somebody who is still behind', async () => {
   const device = space.connect(0);
   await vi.waitFor(() => expect(device.isCaughtUp()).toBe(true));
   await settle(400);
-  const single = vi.spyOn(groups, 'getRootSyncAccess');
+  const single = vi.spyOn(groups, 'findSyncReaders');
   await space.createPage();
   await space.publish();
 
@@ -299,9 +301,9 @@ it('does not hold back somebody who is still behind', async () => {
   const late = space.connect(1);
   const all = await space.allRevisions();
   await vi.waitFor(() => expect(late.revisions).toEqual(all));
-  expect(single.mock.calls.map(([, userId]) => userId)).toEqual(
-    expect.arrayContaining([space.members[1]!.user.id])
-  );
+  expect(single.mock.calls.map(([, , , userIds]) => userIds)).toContainEqual([
+    space.members[1]!.user.id,
+  ]);
 });
 
 it('shares no read between streams that leave out different things', async () => {
