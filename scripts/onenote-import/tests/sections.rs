@@ -30,7 +30,7 @@ fn broken_and_oversized_zip_leave_no_output() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("broken.zip");
     fs::write(&p, b"broken").unwrap();
-    assert!(run(&p, false).0.contains("Read OneDrive ZIP"));
+    assert!(run(&p, false).0.contains("Cannot read this OneDrive ZIP"));
     File::create(&p)
         .unwrap()
         .set_len(576 * 1024 * 1024 + 1)
