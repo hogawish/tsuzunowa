@@ -503,6 +503,17 @@ describe('a deletion after an edit that waits', () => {
     expect(device.server.read(id).fields.a).toEqual(text('mine'));
   });
 
+  it('comes back with the edit when it is undone, and sends it', async () => {
+    const id = await edited();
+    expect(await device.nodes.undoDelete(id)).toBe(true);
+    expect((await device.read(id))!.fields.a).toEqual(text('mine'));
+    expect(await device.sync()).toBe(true);
+    expect(device.server.read(id).fields.a).toEqual(text('mine'));
+    expect(device.server.received.map(({ type }) => type)).toEqual([
+      'node.update',
+    ]);
+  });
+
   it('keeps what was written when somebody else deleted the row', async () => {
     const id = await device.row({ a: text('a') });
     device.server.isOnline = false;

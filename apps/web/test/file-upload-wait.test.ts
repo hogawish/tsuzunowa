@@ -50,7 +50,7 @@ const refusal = (code: string, retryAfter?: string, status = 429) =>
     }
   );
 
-it('waits for room on the server without using up its tries', async () => {
+const setup = async () => {
   const sqlite = new DatabaseSync(':memory:');
   const database = new Kysely<WorkspaceDatabaseSchema>({
     dialect: new SqliteDialect({
@@ -72,23 +72,25 @@ it('waits for room on the server without using up its tries', async () => {
     db: database,
     provider: { getMigrations: async () => workspaceDatabaseMigrations },
   }).migrateToLatest();
-  await database
-    .insertInto('nodes')
-    .values({
-      id: 'photo',
-      root_id: 'space',
-      attributes: JSON.stringify({
-        type: 'file',
-        name: 'photo.png',
-        parentId: 'space',
-        status: FileStatus.Pending,
-      }),
-      created_at: now,
-      created_by: 'author',
-      local_revision: '0',
-      server_revision: '1',
-    })
-    .execute();
+  const addNode = () =>
+    database
+      .insertInto('nodes')
+      .values({
+        id: 'photo',
+        root_id: 'space',
+        attributes: JSON.stringify({
+          type: 'file',
+          name: 'photo.png',
+          parentId: 'space',
+          status: FileStatus.Pending,
+        }),
+        created_at: now,
+        created_by: 'author',
+        local_revision: '0',
+        server_revision: '1',
+      })
+      .execute();
+  await addNode();
   await database
     .insertInto('local_files')
     .values({
@@ -118,15 +120,17 @@ it('waits for room on the server without using up its tries', async () => {
     accountId: 'account',
     database,
   };
-  const sync = vi.fn(async () => false);
+  const server = {
+    isAvailable: true,
+    httpBaseUrl: 'https://example.com',
+    keepsDeleted: false,
+    sync: vi.fn(async () => false),
+  };
   const handler = new FileUploadJobHandler({
     meta: { type: 'web', platform: 'test' },
     fs: { readStream: async () => new Blob(['photo']) },
     getWorkspace: () => workspace,
-    getAccount: () => ({
-      token: 'token',
-      server: { isAvailable: true, httpBaseUrl: 'https://example.com', sync },
-    }),
+    getAccount: () => ({ token: 'token', server }),
   } as unknown as AppService);
   const run = () =>
     handler.handleJob({
@@ -136,6 +140,12 @@ it('waits for room on the server without using up its tries', async () => {
     });
   const read = () =>
     database.selectFrom('uploads').selectAll().executeTakeFirstOrThrow();
+  return { database, server, addNode, run, read };
+};
+
+it('waits for room on the server without using up its tries', async () => {
+  const { database, server, run, read } = await setup();
+  const { sync } = server;
 
   answer.error = refusal('server_storage_low', '90');
   expect(await run()).toEqual({ type: 'retry', delay: 90_000 });
@@ -166,5 +176,20 @@ it('waits for room on the server without using up its tries', async () => {
   answer.error = refusal('too_many_requests', '90');
   expect(await run()).toEqual({ type: 'cancel' });
   expect((await read()).status).toBe(UploadStatus.Failed);
+  await database.destroy();
+});
+
+it('goes on with a file that was deleted once it is restored', async () => {
+  const { database, server, addNode, run, read } = await setup();
+  server.keepsDeleted = true;
+  const { retries } = await read();
+  await database.deleteFrom('nodes').execute();
+  answer.error = null;
+  expect(await run()).toMatchObject({ type: 'retry' });
+  expect(await read()).toMatchObject({ status: UploadStatus.Pending, retries });
+
+  await addNode();
+  expect(await run()).toEqual({ type: 'success' });
+  expect((await read()).status).toBe(UploadStatus.Completed);
   await database.destroy();
 });
