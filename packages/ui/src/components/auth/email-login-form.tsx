@@ -18,15 +18,20 @@ const formSchema = z.object({
 });
 
 interface LoginFormProps {
+  email?: string;
   isPending: boolean;
   onSubmit: (values: z.infer<typeof formSchema>) => void;
 }
 
-export const LoginForm = ({ isPending, onSubmit }: LoginFormProps) => {
+export const LoginForm = ({
+  email = '',
+  isPending,
+  onSubmit,
+}: LoginFormProps) => {
   const navigate = useNavigate();
   const form = useForm({
     defaultValues: {
-      email: '',
+      email,
       password: '',
     },
     validators: {
