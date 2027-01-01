@@ -694,15 +694,25 @@ export class PageRedo {
           why: 'gone',
           names: [],
         });
-      // An empty paragraph, as a column or list item may hold nothing else.
-      if (!kept.has(id))
-        blocks[key] = {
-          id: block.id,
-          type: 'paragraph',
-          parentId: block.parentId,
-          index: block.index,
-          content: [],
-        };
+      if (kept.has(id)) continue;
+      // Its block has the ID of the node, and is put back here on a restore.
+      delete blocks[key];
+      if (
+        block.parentId === source.id ||
+        Object.values(blocks).some(
+          ({ parentId }) => parentId === block.parentId
+        )
+      )
+        continue;
+      // A column or list item has to hold something.
+      const empty = generateId(IdType.Block);
+      blocks[empty] = {
+        id: empty,
+        type: 'paragraph',
+        parentId: block.parentId,
+        index: block.index,
+        content: [],
+      };
     }
     return { ...body, blocks };
   }
