@@ -1,4 +1,4 @@
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import {
@@ -95,11 +95,10 @@ it('does not let an edit follow updates that were merged meanwhile', async () =>
       .execute();
   await write(database);
   // Newer ones are kept as they are for the history.
-  await database
-    .updateTable('node_updates')
-    .set({ created_at: new Date(Date.now() - 40 * 24 * 3600_000) })
-    .where('node_id', '=', id)
-    .execute();
+  await sql`update node_updates
+    set received_at = received_at - interval '40 days',
+      created_at = created_at - interval '40 days'
+    where node_id = ${id}`.execute(database);
   // The job stops at the rows of the other tests, which are too new.
   const first = (await readUpdates())
     .map(({ revision }) => BigInt(revision))

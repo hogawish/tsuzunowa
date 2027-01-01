@@ -12,12 +12,15 @@ import {
 import {
   type DeletedNode,
   type DeletedNodeList,
+  type DocumentContent,
   generateId,
+  getNodeModel,
   IdType,
   MutationStatus,
   type NodeAttributes,
   type NodeRole,
 } from '@colanode/core';
+import { BODY_FORM, encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { cleanupHandler } from '@colanode/server/jobs/cleanup';
 import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
@@ -26,6 +29,7 @@ import { config } from '@colanode/server/lib/config';
 import { createDocument, updateDocument } from '@colanode/server/lib/documents';
 import { clearMemberAccess } from '@colanode/server/lib/member-access';
 import { createNode, fetchNode } from '@colanode/server/lib/nodes';
+import { NodesAhead } from '@colanode/server/lib/nodes-ahead';
 import { storage } from '@colanode/server/lib/storage';
 import { readStorageUse } from '@colanode/server/lib/usage/storage-use';
 import { jobService } from '@colanode/server/services/job-service';
@@ -946,11 +950,364 @@ describe('deleting forever', () => {
   });
 });
 
+describe('an edit that arrives after the deletion', () => {
+  type Fixture = Awaited<ReturnType<typeof createFixture>>;
+  type Change = { id: string; type: string; data: object };
+  const createdAt = () => new Date().toISOString();
+
+  /** What a device sends that had the page as it is now, and wrote on. */
+  const rename = async (nodeId: string, name: string) => {
+    const rows = await database
+      .selectFrom('node_updates')
+      .select('data')
+      .where('node_id', '=', nodeId)
+      .execute();
+    const ydoc = new YDoc(rows.map(({ data }) => data));
+    const attributes = ydoc.getObject<NodeAttributes>();
+    const update = ydoc.update(getNodeModel(attributes.type).attributesSchema, {
+      ...attributes,
+      name,
+    } as NodeAttributes);
+    return {
+      id: generateId(IdType.Mutation),
+      createdAt: createdAt(),
+      type: 'node.update',
+      data: {
+        nodeId,
+        updateId: generateId(IdType.Update),
+        data: encodeState(update!),
+        createdAt: createdAt(),
+      },
+    };
+  };
+  const write = async (documentId: string, blockId: string) => {
+    const rows = await database
+      .selectFrom('document_updates')
+      .select('data')
+      .where('document_id', '=', documentId)
+      .execute();
+    const ydoc = new YDoc(null, documentId);
+    for (const { data } of rows) ydoc.applyUpdate(data);
+    const content = ydoc.getObject<DocumentContent>();
+    const update = ydoc.update(getNodeModel('page').documentSchema!, {
+      type: 'rich_text',
+      blocks: {
+        ...content.blocks,
+        ...block(blockId, documentId, 'a5', 'paragraph'),
+      },
+    } as DocumentContent);
+    return {
+      id: generateId(IdType.Mutation),
+      createdAt: createdAt(),
+      type: 'document.update',
+      data: {
+        documentId,
+        updateId: generateId(IdType.Update),
+        data: encodeState(update!),
+        createdAt: createdAt(),
+        form: BODY_FORM,
+      },
+    };
+  };
+  const create = (nodeId: string, parentId: string) =>
+    buildCreateNodeMutation({
+      nodeId,
+      attributes: { type: 'page', name: 'New', parentId },
+    });
+  const send = async (f: Fixture, mutations: Change[], person = f.editor) => {
+    const response = await f.post(person, 'mutations', { mutations });
+    return (response.json().results as { status: MutationStatus }[]).map(
+      ({ status }) => status
+    );
+  };
+  const nameOf = async (id: string) =>
+    ((await fetchNode(id))?.attributes as { name: string } | undefined)?.name;
+  const { OK, CREATED, FORBIDDEN, NOT_FOUND, INTERNAL_SERVER_ERROR } =
+    MutationStatus;
+
+  it('is there once the page is restored, and not before', async () => {
+    const f = await createFixture();
+    const top = await f.page('Top');
+    const child = await f.page('Child', top);
+    await f.write(top, block('first', top, 'a0', 'paragraph'));
+    const edits = [
+      await rename(top, 'Renamed'),
+      await write(top, 'late'),
+      await rename(child, 'Renamed too'),
+      // A page that had no text yet.
+      await write(child, 'late'),
+    ];
+    await f.remove(top);
+    await f.collect(top);
+    expect(await send(f, edits)).toEqual([OK, OK, OK, OK]);
+    // The answer was lost, and they are sent again.
+    expect(await send(f, edits)).toEqual([OK, OK, OK, OK]);
+
+    expect(await fetchNode(top)).toBeNull();
+    expect(await f.syncAll()).toEqual(new Set([f.spaceId]));
+    expect(await f.read(top)).toMatchObject({ name: 'Renamed' });
+
+    await f.restore(top);
+    expect(await nameOf(top)).toBe('Renamed');
+    expect(await nameOf(child)).toBe('Renamed too');
+    expect(Object.keys(await readBlocks(top)).sort()).toEqual([
+      'first',
+      'late',
+    ]);
+    expect(Object.keys(await readBlocks(child))).toEqual(['late']);
+    // Written on, as if it had never been away.
+    expect(
+      await send(f, [await write(top, 'next'), await rename(top, 'Last')])
+    ).toEqual([OK, OK]);
+    expect(Object.keys(await readBlocks(top))).toHaveLength(3);
+    expect(await nameOf(top)).toBe('Last');
+  });
+
+  it('is kept when it was read with others just before the deletion', async () => {
+    const f = await createFixture();
+    const top = await f.page('Top');
+    const child = await f.page('Child', top);
+    const edits = [await rename(top, 'Renamed'), await rename(child, 'Too')];
+    const next = NodesAhead.prototype.next;
+    const found: boolean[] = [];
+    const ahead = vi
+      .spyOn(NodesAhead.prototype, 'next')
+      .mockImplementation(async function (this: NodesAhead, nodeId) {
+        const node = await next.call(this, nodeId);
+        found.push(node !== undefined);
+        if (found.length === 1) {
+          await f.remove(top);
+          await f.collect(top);
+        }
+        return node;
+      });
+    const statuses = await send(f, edits).finally(() => ahead.mockRestore());
+    expect(statuses).toEqual([OK, OK]);
+    expect(found[0]).toBe(true);
+    expect(await fetchNode(top)).toBeNull();
+
+    await f.restore(top);
+    expect(await nameOf(top)).toBe('Renamed');
+    expect(await nameOf(child)).toBe('Too');
+  });
+
+  it('keeps what several people wrote', async () => {
+    const f = await createFixture();
+    const page = await f.page('Page');
+    await f.write(page, block('first', page, 'a0', 'paragraph'));
+    const mine = await write(page, 'mine');
+    const theirs = await write(page, 'theirs');
+    await f.remove(page);
+    const statuses = await Promise.all([
+      send(f, [mine]),
+      send(f, [theirs], f.admin),
+    ]);
+    expect(statuses.flat()).toEqual([OK, OK]);
+    await f.restore(page);
+    expect(Object.keys(await readBlocks(page)).sort()).toEqual([
+      'first',
+      'mine',
+      'theirs',
+    ]);
+  });
+
+  it('is refused from who could not edit the page', async () => {
+    const f = await createFixture();
+    const page = await f.page('Page');
+    await f.write(page, block('first', page, 'a0', 'paragraph'));
+    const edits = [
+      await rename(page, 'Renamed'),
+      await write(page, 'late'),
+      create(generateId(IdType.Page), page),
+    ];
+    await f.remove(page);
+    for (const person of [f.viewer, f.outsider])
+      expect(await send(f, edits, person)).toEqual([
+        FORBIDDEN,
+        FORBIDDEN,
+        FORBIDDEN,
+      ]);
+    const elsewhere = await createFixture();
+    expect(await send(elsewhere, edits, elsewhere.admin)).toEqual([
+      NOT_FOUND,
+      NOT_FOUND,
+      NOT_FOUND,
+    ]);
+    await f.restore(page);
+    expect(await nameOf(page)).toBe('Page');
+    expect(Object.keys(await readBlocks(page))).toEqual(['first']);
+  });
+
+  it('counts what the person may do in the Space now', async () => {
+    const f = await createFixture();
+    const page = await f.page('Page');
+    const edit = await rename(page, 'Renamed');
+    const group = await createGroup(f, [f.outsider.id]);
+    await grant(f, group, f.spaceId, 'editor');
+    await f.remove(page);
+    expect(await send(f, [edit], f.outsider)).toEqual([OK]);
+  });
+
+  it('is not lost while the rest is still on its way to the trash', async () => {
+    const f = await createFixture();
+    const top = await f.page('Top');
+    const child = await f.page('Child', top);
+    const edits = async (page: string, name: string) => [
+      await rename(child, name),
+      await write(child, name),
+      create(page, child),
+    ];
+    const [first, second] = [generateId(IdType.Page), generateId(IdType.Page)];
+    const beforePage = await edits(first, 'one');
+    await f.remove(top);
+    expect(await send(f, beforePage)).toEqual([OK, OK, CREATED]);
+    await f.collect(top);
+    expect(await fetchNode(first)).toBeNull();
+    await f.restore(top);
+    expect(await nameOf(child)).toBe('one');
+    expect(Object.keys(await readBlocks(child))).toEqual(['one']);
+    expect((await fetchNode(first))?.parent_id).toBe(child);
+
+    // Nobody has a role below a Space that is gone, so it has to wait.
+    const beforeSpace = await edits(second, 'two');
+    await f.remove(f.spaceId);
+    const wait = INTERNAL_SERVER_ERROR;
+    expect(await send(f, beforeSpace)).toEqual([wait, wait, wait]);
+    await f.collect(f.spaceId);
+    expect(await send(f, beforeSpace)).toEqual([OK, OK, CREATED]);
+  });
+
+  it('takes a new page in with what it was made in', async () => {
+    const f = await createFixture();
+    const top = await f.page('Top');
+    await f.remove(top);
+    await f.collect(top);
+    const page = generateId(IdType.Page);
+    const inside = generateId(IdType.Page);
+    const made = [create(page, top), create(inside, page)];
+    expect(await send(f, made)).toEqual([CREATED, CREATED]);
+    expect(await send(f, made)).toEqual([OK, OK]);
+    expect(await send(f, [await write(inside, 'text')])).toEqual([OK]);
+    expect(await fetchNode(page)).toBeNull();
+    // So that the device which made them does not go on showing them.
+    const { rows } = await sql<{ id: string }>`
+      SELECT id FROM node_tombstones
+      WHERE id = any(${[page, inside]}) AND root_id = ${f.spaceId}
+    `.execute(database);
+    expect(rows).toHaveLength(2);
+
+    await f.restore(top);
+    expect((await fetchNode(page))?.parent_id).toBe(top);
+    expect((await fetchNode(inside))?.parent_id).toBe(page);
+    expect(Object.keys(await readBlocks(inside))).toEqual(['text']);
+    expect(await f.syncAll()).toEqual(new Set([f.spaceId, top, page, inside]));
+  });
+
+  it('goes with the page when that is deleted forever', async () => {
+    const f = await createFixture();
+    const top = await f.page('Top');
+    const edits = [await rename(top, 'Renamed'), await write(top, 'late')];
+    const page = generateId(IdType.Page);
+    await f.remove(top);
+    expect(await send(f, [...edits, create(page, top)])).toEqual([
+      OK,
+      OK,
+      CREATED,
+    ]);
+    const later = [
+      await rename(top, 'Again'),
+      await write(top, 'again'),
+      create(generateId(IdType.Page), top),
+    ];
+    const deleted = await f.post(f.admin, 'deleted-nodes/delete-forever', {
+      nodeId: top,
+    });
+    expect(deleted.statusCode, deleted.body).toBe(200);
+    // From when that was asked for, and not only once it is done.
+    expect(await send(f, later)).toEqual([NOT_FOUND, NOT_FOUND, NOT_FOUND]);
+    await f.collect(top);
+    expect(await send(f, later)).toEqual([NOT_FOUND, NOT_FOUND, NOT_FOUND]);
+    expect(await leftovers([top, page])).toEqual([]);
+  });
+
+  it('is taken in once when somebody restores the page meanwhile', async () => {
+    const f = await createFixture();
+    const page = await f.page('Page');
+    await f.write(page, block('first', page, 'a0', 'paragraph'));
+    for (let round = 0; round < 10; round++) {
+      const edit = await write(page, `round${round}`);
+      await f.remove(page);
+      const [[status], restored] = await Promise.all([
+        send(f, [edit]),
+        f.restore(page),
+      ]);
+      expect(restored.body.status).toBe('restored');
+      if (status !== OK) {
+        expect(status).toBe(INTERNAL_SERVER_ERROR);
+        expect(await send(f, [edit])).toEqual([OK]);
+      }
+      expect(Object.keys(await readBlocks(page))).toHaveLength(round + 2);
+    }
+    expect(await f.syncAll()).toEqual(new Set([f.spaceId, page]));
+  });
+
+  it('comes back with its Space', async () => {
+    const f = await createFixture();
+    const page = await f.page('Page');
+    const edits = [await rename(page, 'Renamed'), await write(page, 'late')];
+    await f.remove(f.spaceId);
+    await f.collect(f.spaceId);
+    expect(await send(f, edits)).toEqual([OK, OK]);
+    expect(await send(f, [await rename(page, 'No')], f.viewer)).toEqual([
+      FORBIDDEN,
+    ]);
+    await f.restore(f.spaceId);
+    expect(await nameOf(page)).toBe('Renamed');
+    expect(Object.keys(await readBlocks(page))).toEqual(['late']);
+  });
+
+  it('is taken in where chat is turned off, but not in a channel', async () => {
+    const f = await createFixture();
+    const page = await f.page('Page');
+    const channel = await f.add(
+      IdType.Channel,
+      { type: 'channel', name: 'Talk', parentId: f.spaceId },
+      f.spaceId
+    );
+    const edits = [
+      await rename(page, 'Renamed'),
+      await write(page, 'late'),
+      create(generateId(IdType.Page), page),
+    ];
+    const talk = await rename(channel, 'Renamed');
+    await f.remove(page);
+    await f.remove(channel);
+    const { enabled } = config.chat;
+    config.chat.enabled = false;
+    try {
+      expect(await send(f, edits)).toEqual([OK, OK, CREATED]);
+      expect((await send(f, [talk]))[0]).not.toBe(OK);
+    } finally {
+      config.chat.enabled = enabled;
+    }
+  });
+
+  it('finds nothing where nothing is kept', async () => {
+    config.trash.days = 0;
+    const f = await createFixture();
+    const page = await f.page('Page');
+    const edits = [await rename(page, 'Renamed'), await write(page, 'late')];
+    await f.remove(page);
+    expect(await send(f, edits)).toEqual([NOT_FOUND, NOT_FOUND]);
+  });
+});
+
 describe('files', () => {
   const upload = async (
     f: Awaited<ReturnType<typeof createFixture>>,
     parentId: string,
-    body: string
+    body: string,
+    between?: () => Promise<void>
   ) => {
     const fileId = await createFileNode({
       workspaceId: f.workspaceId,
@@ -970,6 +1327,7 @@ describe('files', () => {
     });
     expect(started.statusCode, started.body).toBe(201);
     const { pathname } = new URL(started.headers.location!, 'http://test');
+    await between?.();
     const response = await app.inject({
       method: 'PATCH',
       url: pathname,
@@ -993,6 +1351,26 @@ describe('files', () => {
       url: `/client/v1/workspaces/${f.workspaceId}/files/${fileId}`,
       headers: f.admin.headers,
     });
+
+  it('are sent to the end when they are deleted meanwhile', async () => {
+    const f = await createFixture();
+    const page = await f.page('Page');
+    const fileId = await upload(f, page, 'whole', async () => {
+      await f.remove(page);
+      await f.collect(page);
+    });
+    expect((await download(f, fileId)).statusCode).toBe(400);
+    const other = await app.inject({
+      method: 'HEAD',
+      url: `/client/v1/workspaces/${f.workspaceId}/files/${fileId}/tus`,
+      headers: { ...f.editor.headers, 'Tus-Resumable': '1.0.0' },
+    });
+    expect(other.statusCode).toBe(403);
+
+    await f.restore(page);
+    expect((await fetchNode(fileId))?.attributes).toMatchObject({ status: 1 });
+    expect((await download(f, fileId)).body).toBe('whole');
+  });
 
   it('stay stored but closed until they are restored', async () => {
     const f = await createFixture();

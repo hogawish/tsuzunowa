@@ -85,7 +85,7 @@ export const serverOperatorRoutes: FastifyPluginCallbackZod = (
   instance.get('/', async (request) => {
     const output: ServerOperators = {
       operators: await listServerOperators(request.account.id),
-      verification: await readReauthenticationMethods(request.account.id),
+      verification: await readReauthenticationMethods(request.account),
     };
     return output;
   });
@@ -107,7 +107,11 @@ export const serverOperatorRoutes: FastifyPluginCallbackZod = (
       async (request, reply) => {
         const { accountId, ...proof } = request.body;
         const actorId = request.account.id;
-        const refusal = await refuseReauthentication(actorId, proof);
+        const refusal = await refuseReauthentication(
+          request.account,
+          proof,
+          'server-operators'
+        );
         if (refusal) {
           const { status, ...error } = refusal;
           return reply.code(status).send(error);

@@ -12,7 +12,12 @@ import {
 import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
-import { createNode, updateNode } from '@colanode/server/lib/nodes';
+import {
+  adaptLateAttributes,
+  createNode,
+  fetchNodeTree,
+  updateNode,
+} from '@colanode/server/lib/nodes';
 import { NodesAhead } from '@colanode/server/lib/nodes-ahead';
 
 import { buildTestApp } from '../helpers/app';
@@ -310,6 +315,25 @@ it('stops within 50 rows when the person has left the group', async () => {
     MutationStatus.FORBIDDEN,
   ]);
   expect(await nameOf(rowIds[51]!)).toBe('Row 51');
+});
+
+it('notices a change of the database also for a row that is created', async () => {
+  const { scope, owner, databaseId } = await setUp(0);
+  const late = await adaptLateAttributes(
+    null,
+    { type: 'record', name: '', parentId: databaseId, databaseId, fields: {} },
+    await fetchNodeTree(databaseId)
+  );
+  const isCurrent = () => database.transaction().execute(late.isCurrent);
+  expect(await isCurrent()).toBe(true);
+  await updateNode({
+    ...scope,
+    userId: owner.id,
+    nodeId: databaseId,
+    updater: (attributes) =>
+      ({ ...attributes, name: 'Sales' }) as NodeAttributes,
+  });
+  expect(await isCurrent()).toBe(false);
 });
 
 it('reads again what the same request has changed', async () => {

@@ -8,6 +8,11 @@ const state = vi.hoisted(() => ({
   role: 'admin',
   execute: vi.fn(),
   clear: vi.fn(),
+  days: undefined as number | undefined,
+  success: vi.fn(),
+}));
+vi.mock('@colanode/ui/contexts/server', () => ({
+  useServer: () => ({ attributes: { trashDays: state.days } }),
 }));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ userId: 'human' }),
@@ -29,7 +34,14 @@ vi.mock('@colanode/ui/contexts/database', () => ({
     ],
   }),
 }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('sonner', () => ({
+  toast: {
+    success: state.success,
+    error: vi.fn(),
+    loading: vi.fn(),
+    dismiss: vi.fn(),
+  },
+}));
 const records = ['Alpha', 'Beta'].map((name, index) => ({
   id: `${index}`,
   type: 'record',
@@ -44,6 +56,8 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ success: true, output: { success: true } });
   state.clear.mockReset();
+  state.success.mockReset();
+  state.days = undefined;
   Object.assign(window, { colanode: { executeMutation: state.execute } });
 });
 describe('table selected-row actions', () => {
@@ -101,6 +115,49 @@ describe('table selected-row actions', () => {
       userId: 'human',
       nodeId: '0',
     });
+  });
+  it('deletes at once what can be restored, and takes it back together', async () => {
+    state.days = 30;
+    const { rerender } = render(
+      <TableBulkActions records={records} clearSelection={state.clear} />
+    );
+    // From the menu of a row, and only once however often this is drawn.
+    const request = { action: 'delete' as const, serial: 1 };
+    for (let i = 0; i < 2; i++)
+      rerender(
+        <TableBulkActions
+          records={records}
+          clearSelection={state.clear}
+          request={request}
+        />
+      );
+    await waitFor(() => expect(state.success).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(state.execute).toHaveBeenCalledTimes(2);
+    const [message, { action }] = state.success.mock.calls[0]!;
+    expect(message).toBe('Deleted 2 rows');
+
+    state.execute.mockClear();
+    // One of them was not sent yet, and the server has deleted the other.
+    state.execute.mockImplementation(async ({ action, nodeId }) => ({
+      success: true,
+      output: {
+        action,
+        result:
+          action === 'undo'
+            ? nodeId === '0'
+            : { status: 'restored', movedTo: null },
+      },
+    }));
+    action.onClick();
+    await waitFor(() => expect(state.execute).toHaveBeenCalledTimes(3));
+    expect(
+      state.execute.mock.calls.map(([{ action, nodeId }]) => [action, nodeId])
+    ).toEqual([
+      ['undo', '0'],
+      ['undo', '1'],
+      ['restore', '1'],
+    ]);
   });
   it('respects read-only records instead of enabling bulk writes', () => {
     state.role = 'viewer';

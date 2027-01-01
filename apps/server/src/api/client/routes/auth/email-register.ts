@@ -14,6 +14,7 @@ import {
   buildLoginSuccessOutput,
   buildLoginVerifyOutput,
   generatePasswordHash,
+  providerRequiredError,
   publishMemberNameUpdates,
   syncAccountMemberNames,
 } from '@colanode/server/lib/accounts';
@@ -21,6 +22,10 @@ import { readAccountVerificationMode } from '@colanode/server/lib/account-verifi
 import { config } from '@colanode/server/lib/config';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { isRegisterRateLimited } from '@colanode/server/lib/rate-limits';
+import {
+  isAddressRequired,
+  readActiveProvider,
+} from '@colanode/server/lib/sign-in-provider/settings';
 
 export const emailRegisterRoute: FastifyPluginCallbackZod = (
   instance,
@@ -49,6 +54,9 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
           message: 'Too many authentication attempts. Please try again later.',
         });
       }
+
+      if (isAddressRequired(await readActiveProvider(), email))
+        return reply.code(400).send(providerRequiredError);
 
       const password = await generatePasswordHash(input.password);
       const result = await database.transaction().execute(async (tx) => {
@@ -138,11 +146,10 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      const output = await buildLoginSuccessOutput(
-        account,
-        request.client,
-        password
-      );
+      const output = await buildLoginSuccessOutput(account, request.client, {
+        method: 'password',
+        expectedPassword: password,
+      });
       if (!output)
         return reply.code(400).send({
           code: ApiErrorCode.AccountPendingVerification,

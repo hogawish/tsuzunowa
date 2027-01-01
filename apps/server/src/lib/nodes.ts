@@ -50,6 +50,11 @@ import {
 import { config } from '@colanode/server/lib/config';
 import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 import {
+  createInDeletedNode,
+  editDeletedNode,
+  isBeingDeleted,
+} from '@colanode/server/lib/deleted-node-edits';
+import {
   isKeptWhenDeleted,
   keepDeletedNode,
 } from '@colanode/server/lib/deleted-nodes';
@@ -99,10 +104,31 @@ const collaboratorsBelongToWorkspace = async (
   return users.length === collaboratorIds.length;
 };
 
+/** Whether everybody a change lets in is an active member. */
+export const hasAllowedCollaborators = async (
+  trx: Transaction<DatabaseSchema>,
+  workspaceId: string,
+  before: NodeAttributes | null,
+  after: NodeAttributes
+): Promise<boolean> => {
+  const held = before ? extractNodeCollaborators(before) : {};
+  const next = extractNodeCollaborators(after);
+  if (
+    after.type === 'space' &&
+    (await includesSuspendedMember(trx, findRaisedCollaborators(held, next)))
+  )
+    return false;
+  return collaboratorsBelongToWorkspace(
+    workspaceId,
+    Object.keys(next).filter((id) => held[id] !== next[id]),
+    trx
+  );
+};
+
 const canWriteNodeAttributes = async (
   workspaceId: string,
   attributes: NodeAttributes,
-  readableParentId?: string | null
+  isParentAllowed = false
 ): Promise<boolean> => {
   if (
     attributes.metadata !== undefined &&
@@ -111,8 +137,8 @@ const canWriteNodeAttributes = async (
     return false;
   if (config.chat.enabled) return true;
   if (attributes.type === 'chat' || attributes.type === 'channel') return false;
+  if (isParentAllowed) return true;
   if (!('parentId' in attributes) || !attributes.parentId) return true;
-  if (attributes.parentId === readableParentId) return true;
   return canReadChatNode(workspaceId, attributes.parentId);
 };
 
@@ -568,18 +594,23 @@ export const publishNodeUpdate = ({
 /**
  * Brings what a device wrote before it knew of a change of a column's type to
  * the column as it is now. `isCurrent` says, once the write holds the Space,
- * whether the columns it was read with are still the ones there. A database
- * in the tree is not asked for, as the write compares the whole tree.
+ * whether the columns it was read with are still the ones there. That needs no
+ * look when the database is in the tree and the write compares the tree.
  */
-const adaptLateAttributes = async (
+export const adaptLateAttributes = async (
   before: NodeAttributes | null,
   after: NodeAttributes,
   tree: SelectNode[]
 ): Promise<{
   attributes: NodeAttributes;
+  isInTree: boolean;
   isCurrent: (trx: Transaction<DatabaseSchema>) => Promise<boolean>;
 }> => {
-  const asIs = { attributes: after, isCurrent: async () => true };
+  const asIs = {
+    attributes: after,
+    isInTree: false,
+    isCurrent: async () => true,
+  };
   if (after.type === 'database') {
     if (before?.type !== 'database') return asIs;
     const fields = adaptLateFields(before.fields, after.fields);
@@ -615,9 +646,9 @@ const adaptLateAttributes = async (
         ),
       };
   }
-  if (above) return { ...asIs, attributes };
   return {
     attributes,
+    isInTree: above !== undefined,
     isCurrent: async (trx) => {
       const current = await trx
         .selectFrom('nodes')
@@ -664,9 +695,7 @@ export const createNodeFromMutation = async (
   const ydoc = new YDoc(mutation.data);
   let attributes = ydoc.getObject<NodeAttributes>();
   lap?.('decode');
-  const allowed = await canWriteNodeAttributes(workspace.id, attributes);
-  lap?.('writePolicy');
-  if (!allowed || !canClientWriteAttributes(null, attributes)) {
+  if (!canClientWriteAttributes(null, attributes)) {
     return MutationStatus.FORBIDDEN;
   }
   const model = getNodeModel(attributes.type);
@@ -682,6 +711,12 @@ export const createNodeFromMutation = async (
 
   const tree = parentId ? await fetchNodeTree(parentId) : [];
   lap?.('ancestors');
+  if (parentId && tree.length === 0) {
+    return (await canWriteNodeAttributes(workspace.id, attributes, true))
+      ? ((await createInDeletedNode(workspace, mutation, parentId, ydoc)) ??
+          MutationStatus.INTERNAL_SERVER_ERROR)
+      : MutationStatus.FORBIDDEN;
+  }
   if (
     parentId &&
     (tree.at(-1)?.id !== parentId ||
@@ -689,6 +724,10 @@ export const createNodeFromMutation = async (
   ) {
     return MutationStatus.NOT_FOUND;
   }
+  if (await isBeingDeleted(tree)) return MutationStatus.INTERNAL_SERVER_ERROR;
+  const allowed = await canWriteNodeAttributes(workspace.id, attributes);
+  lap?.('writePolicy');
+  if (!allowed) return MutationStatus.FORBIDDEN;
   const canCreateNodeContext: CanCreateNodeContext = {
     user: {
       id: workspace.user.id,
@@ -826,7 +865,12 @@ export const createNodeFromMutation = async (
 
     lap?.('transactionEnd');
     if (!result) return MutationStatus.FORBIDDEN;
-    if (result === 'gone') return MutationStatus.NOT_FOUND;
+    if (result === 'gone') {
+      // Sent again, it goes the way of what it is in.
+      return config.trash.days > 0
+        ? MutationStatus.INTERNAL_SERVER_ERROR
+        : MutationStatus.NOT_FOUND;
+    }
     const { createdCollaborations } = result;
 
     eventBus.publish({
@@ -890,6 +934,81 @@ export const updateNodeFromMutation = async (
   return MutationStatus.INTERNAL_SERVER_ERROR;
 };
 
+/** Puts an edit into a node, whether or not it was deleted since. */
+export const applyNodeEdit = async (
+  workspace: WorkspaceContext,
+  node: SelectNode,
+  tree: SelectNode[],
+  ydoc: YDoc,
+  mutation: UpdateNodeMutationData,
+  isParentAllowed = false
+) => {
+  const previousAttributes = ydoc.getObject<NodeAttributes>();
+  const previousMetadata = previousAttributes.metadata;
+  let update = decodeState(mutation.data);
+  ydoc.applyUpdate(update);
+
+  let attributes = ydoc.getObject<NodeAttributes>();
+  if (
+    !canClientWriteAttributes(previousAttributes, attributes) ||
+    !(await canWriteNodeAttributes(workspace.id, attributes, isParentAllowed))
+  ) {
+    return 'refused';
+  }
+  // Older clients treat unknown fields as plain values or omit them from
+  // editor snapshots. Preserve independent metadata changes during such edits.
+  if (previousMetadata !== undefined && !ydoc.hasRecord('metadata')) {
+    const restored = ydoc.update(getNodeModel(node.type).attributesSchema, {
+      ...attributes,
+      metadata: previousMetadata,
+    });
+    if (restored) update = mergeUpdates([update, restored]);
+    attributes = ydoc.getObject<NodeAttributes>();
+  }
+  if (previousAttributes.type === 'file' && attributes.type === 'file') {
+    const preserved = preserveFileUploadDigest(previousAttributes, attributes);
+    if (preserved !== attributes) {
+      const restored = ydoc.update(
+        getNodeModel('file').attributesSchema,
+        preserved
+      );
+      if (restored) update = mergeUpdates([update, restored]);
+      attributes = ydoc.getObject<NodeAttributes>();
+    }
+  }
+  const late = await adaptLateAttributes(previousAttributes, attributes, tree);
+  if (late.attributes !== attributes) {
+    const carried = ydoc.update(
+      getNodeModel(node.type).attributesSchema,
+      late.attributes
+    );
+    if (carried) update = mergeUpdates([update, carried]);
+    attributes = ydoc.getObject<NodeAttributes>();
+  }
+  // Parent changes must use the authorized subtree move transaction.
+  if (
+    ('parentId' in attributes ? attributes.parentId : null) !== node.parent_id
+  ) {
+    return 'moved';
+  }
+  const canUpdateNodeContext: CanUpdateAttributesContext = {
+    user: {
+      id: workspace.user.id,
+      role: workspace.user.role,
+      groupRoles: workspace.user.groupRoles,
+      workspaceId: workspace.id,
+      accountId: workspace.user.accountId,
+    },
+    tree: tree.map(mapNode),
+    node: mapNode(node),
+    attributes,
+  };
+
+  const model = getNodeModel(node.type);
+  if (!model.canUpdateAttributes(canUpdateNodeContext)) return 'refused';
+  return { ...late, attributes, update };
+};
+
 /**
  * Saves a change to a node that was read ahead. False if that did not work
  * out for any reason. Nothing is refused on what was read ahead, so the
@@ -929,7 +1048,10 @@ const tryUpdateNodeFromMutation = async (
 ): Promise<ConcurrentUpdateResult<MutationStatus>> => {
   const tree = known?.tree ?? (await fetchNodeTree(mutation.nodeId));
   if (tree.length === 0) {
-    return { type: 'success', output: MutationStatus.NOT_FOUND };
+    const status = await editDeletedNode(workspace, mutation);
+    return status === null
+      ? { type: 'retry' }
+      : { type: 'success', output: status };
   }
 
   const node = tree[tree.length - 1];
@@ -940,64 +1062,21 @@ const tryUpdateNodeFromMutation = async (
     return { type: 'success', output: MutationStatus.NOT_FOUND };
   }
 
+  if (await isBeingDeleted(tree))
+    return { type: 'success', output: MutationStatus.INTERNAL_SERVER_ERROR };
+
   const nodeUpdates =
     known?.updates ?? (await fetchNodeUpdates(mutation.nodeId));
-  const ydoc = new YDoc();
-  for (const nodeUpdate of nodeUpdates) {
-    ydoc.applyUpdate(nodeUpdate.data);
-  }
-
-  const previousAttributes = ydoc.getObject<NodeAttributes>();
-  const previousMetadata = previousAttributes.metadata;
-  let update = decodeState(mutation.data);
-  ydoc.applyUpdate(update);
-
-  let attributes = ydoc.getObject<NodeAttributes>();
-  if (
-    !canClientWriteAttributes(previousAttributes, attributes) ||
-    !(await canWriteNodeAttributes(
-      workspace.id,
-      attributes,
-      // Read ahead only if it is outside of conversations, with all above it.
-      known && node.parent_id
-    ))
-  ) {
-    return { type: 'success', output: MutationStatus.FORBIDDEN };
-  }
-  // Older clients treat unknown fields as plain values or omit them from
-  // editor snapshots. Preserve independent metadata changes during such edits.
-  if (previousMetadata !== undefined && !ydoc.hasRecord('metadata')) {
-    const restored = ydoc.update(getNodeModel(node.type).attributesSchema, {
-      ...attributes,
-      metadata: previousMetadata,
-    });
-    if (restored) update = mergeUpdates([update, restored]);
-    attributes = ydoc.getObject<NodeAttributes>();
-  }
-  if (previousAttributes.type === 'file' && attributes.type === 'file') {
-    const preserved = preserveFileUploadDigest(previousAttributes, attributes);
-    if (preserved !== attributes) {
-      const restored = ydoc.update(
-        getNodeModel('file').attributesSchema,
-        preserved
-      );
-      if (restored) update = mergeUpdates([update, restored]);
-      attributes = ydoc.getObject<NodeAttributes>();
-    }
-  }
-  const late = await adaptLateAttributes(previousAttributes, attributes, tree);
-  if (late.attributes !== attributes) {
-    const carried = ydoc.update(
-      getNodeModel(node.type).attributesSchema,
-      late.attributes
-    );
-    if (carried) update = mergeUpdates([update, carried]);
-    attributes = ydoc.getObject<NodeAttributes>();
-  }
-  // Parent changes must use the authorized subtree move transaction.
-  if (
-    ('parentId' in attributes ? attributes.parentId : null) !== node.parent_id
-  ) {
+  const edit = await applyNodeEdit(
+    workspace,
+    node,
+    tree,
+    new YDoc(nodeUpdates.map(({ data }) => data)),
+    mutation,
+    // Read ahead only if it is outside of conversations, with all above it.
+    known !== undefined
+  );
+  if (edit === 'moved') {
     // The hierarchy can change between the tree read and the state read.
     // Retry against that committed revision before classifying a parent
     // change as an unauthorized mutation.
@@ -1005,56 +1084,27 @@ const tryUpdateNodeFromMutation = async (
     if (latest && latest.revision !== node.revision) {
       return { type: 'retry' };
     }
-    return { type: 'success', output: MutationStatus.FORBIDDEN };
   }
-  const attributesJson = JSON.stringify(attributes);
-
-  const canUpdateNodeContext: CanUpdateAttributesContext = {
-    user: {
-      id: workspace.user.id,
-      role: workspace.user.role,
-      groupRoles: workspace.user.groupRoles,
-      workspaceId: workspace.id,
-      accountId: workspace.user.accountId,
-    },
-    tree: tree.map(mapNode),
-    node: mapNode(node),
-    attributes,
-  };
-
-  const model = getNodeModel(node.type);
-  if (!model.canUpdateAttributes(canUpdateNodeContext)) {
+  if (edit === 'moved' || edit === 'refused')
     return { type: 'success', output: MutationStatus.FORBIDDEN };
-  }
+  const { attributes, update } = edit;
 
   const collaboratorChanges = checkCollaboratorChanges(
     node.attributes,
     attributes
   );
 
-  const raised =
-    attributes.type === 'space'
-      ? findRaisedCollaborators(
-          extractNodeCollaborators(node.attributes),
-          attributes.collaborators
-        )
-      : [];
-
   try {
     const result = await database.transaction().execute(async (trx) => {
-      if (await includesSuspendedMember(trx, raised)) return null;
       if (
-        !(await collaboratorsBelongToWorkspace(
+        !(await hasAllowedCollaborators(
+          trx,
           workspace.id,
-          [
-            ...Object.keys(collaboratorChanges.addedCollaborators),
-            ...Object.keys(collaboratorChanges.updatedCollaborators),
-          ],
-          trx
+          node.attributes,
+          attributes
         ))
-      ) {
+      )
         return null;
-      }
       const createdNodeUpdate = await trx
         .insertInto('node_updates')
         .returningAll()
@@ -1072,14 +1122,14 @@ const tryUpdateNodeFromMutation = async (
       if (!createdNodeUpdate) {
         throw new Error('Failed to create node update');
       }
-      if (!(await late.isCurrent(trx)))
+      if (!edit.isInTree && !(await edit.isCurrent(trx)))
         throw new Error('The columns of the database changed');
 
       const updatedNode = await trx
         .updateTable('nodes')
         .returningAll()
         .set({
-          attributes: attributesJson,
+          attributes: JSON.stringify(attributes),
           updated_at: new Date(mutation.createdAt),
           updated_by: workspace.user.id,
           revision: createdNodeUpdate.revision,

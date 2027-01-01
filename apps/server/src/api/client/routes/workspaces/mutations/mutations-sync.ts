@@ -160,7 +160,11 @@ const handleMutation = async (
   if (node && node.workspace_id !== workspace.id) {
     return MutationStatus.NOT_FOUND;
   }
-  if (!(await canReadChatNode(workspace.id, nodeId))) {
+  // What was deleted can still take an edit in, and is looked at there.
+  const isLateEdit =
+    !node &&
+    (mutation.type === 'node.update' || mutation.type === 'document.update');
+  if (!isLateEdit && !(await canReadChatNode(workspace.id, nodeId))) {
     return MutationStatus.FORBIDDEN;
   }
   if (mutation.type === 'node.update') {

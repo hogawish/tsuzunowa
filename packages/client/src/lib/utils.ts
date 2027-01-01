@@ -53,7 +53,8 @@ export const deleteNodeRelations = async (
   database:
     | Kysely<WorkspaceDatabaseSchema>
     | Transaction<WorkspaceDatabaseSchema>,
-  nodeId: string
+  nodeId: string,
+  isStillSent = false
 ) => {
   await database.deleteFrom('node_states').where('id', '=', nodeId).execute();
 
@@ -109,5 +110,6 @@ export const deleteNodeRelations = async (
     .where('node_id', '=', nodeId)
     .execute();
 
-  await database.deleteFrom('local_files').where('id', '=', nodeId).execute();
+  if (!isStillSent)
+    await database.deleteFrom('local_files').where('id', '=', nodeId).execute();
 };
