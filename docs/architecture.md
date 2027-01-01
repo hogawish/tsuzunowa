@@ -52,6 +52,9 @@ flowchart TB
   VK --- V4
 ```
 
+The server counts an agent's requests by API key. Without a key it has confirmed,
+it counts them by address. See [Agent API keys](agent-api-keys.md#number-of-requests).
+
 The cylinders are volumes: data that stays when a container is replaced. `web`
 and `server` share the `gateway` network. `server` reaches `postgres` and
 `valkey` over the default network, which `web` is not on.
