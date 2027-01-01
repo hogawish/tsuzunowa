@@ -824,7 +824,7 @@ describe('a page share that reaches everything below', () => {
         })
       ).toBe(true);
       const base = `/client/v1/workspaces/${f.workspaceId}/page-shares`;
-      const body = (pageId: string, rootId = f.space) =>
+      const body = (pageId: string, rootId = f.space, databaseId?: string) =>
         app.inject({
           method: 'PUT',
           url: `${base}/${pageId}`,
@@ -832,6 +832,7 @@ describe('a page share that reaches everything below', () => {
           payload: {
             rootId,
             revision: null,
+            databaseId,
             content: {
               type: 'rich_text',
               blocks: {
@@ -870,6 +871,7 @@ describe('a page share that reaches everything below', () => {
       ).toBe(200);
       const revision = (await fetchNode(f.record))!.revision;
       expect((await body(folderPage)).statusCode).toBe(403);
+      expect((await body(f.record, f.space, f.table)).statusCode).toBe(403);
       expect((await row(revision)).statusCode).toBe(403);
 
       expect(
@@ -889,6 +891,11 @@ describe('a page share that reaches everything below', () => {
       ).toBe(MutationStatus.OK);
       expect((await body(folderPage)).statusCode).toBe(200);
       expect((await body(f.rowPage)).statusCode).toBe(200);
+      expect((await body(f.record, f.space, f.besideTable)).statusCode).toBe(
+        403
+      );
+      expect((await body(f.record, f.space, f.table)).statusCode).toBe(200);
+      expect((await body(f.record, f.space, f.table)).statusCode).toBe(409);
       expect((await body(f.beside)).statusCode).toBe(403);
       expect((await body(folderPage, f.besideTable)).statusCode).toBe(403);
       expect((await row(revision)).statusCode).toBe(200);

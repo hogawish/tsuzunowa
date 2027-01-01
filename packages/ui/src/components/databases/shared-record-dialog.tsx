@@ -1,10 +1,11 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import type { SharedRecordView } from '@colanode/client/mutations';
 import type { PageExportSnapshot } from '@colanode/core';
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
+import { SharedPageEditor } from '@colanode/ui/components/pages/shared-page-editor';
 import { RecordAttributes } from '@colanode/ui/components/records/record-attributes';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
 import {
@@ -17,6 +18,10 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import type { SaveSharedRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useCreateSharedChild } from '@colanode/ui/hooks/use-create-shared-child';
+import {
+  readSharedRecord,
+  saveSharedPage,
+} from '@colanode/ui/lib/shared-page-save';
 import { Button } from '@colanode/ui/components/ui/button';
 
 export const SharedRecordDialog = ({
@@ -35,7 +40,8 @@ export const SharedRecordDialog = ({
   const database = useDatabase();
   const workspace = useWorkspace();
   const childrenAdd = useCreateSharedChild(workspace.userId);
-  const [readAttempt, setReadAttempt] = useState(0);
+  const bodyRevision = useRef<string | null>(null);
+  const [unsupported, setUnsupported] = useState(false);
   const [open, setOpen] = useState(initialOpen);
   const [snapshot, setSnapshot] = useState<
     PageExportSnapshot | SharedRecordView | null
@@ -108,6 +114,8 @@ export const SharedRecordDialog = ({
       })
       .then((result) => {
         if (!active) return;
+        if (result.success && result.output.action === 'read-shared-record')
+          bodyRevision.current = result.output.record.revision;
         setSnapshot(
           result.success && result.output.action === 'read-shared-record'
             ? result.output.record
@@ -128,15 +136,7 @@ export const SharedRecordDialog = ({
     return () => {
       active = false;
     };
-  }, [
-    open,
-    inDatabase,
-    recordId,
-    workspace.userId,
-    rootId,
-    database.id,
-    readAttempt,
-  ]);
+  }, [open, inDatabase, recordId, workspace.userId, rootId, database.id]);
 
   if (!inDatabase) return null;
   return (
@@ -145,6 +145,7 @@ export const SharedRecordDialog = ({
       onOpenChange={(next) => {
         setSnapshot(null);
         setError(null);
+        setUnsupported(false);
         setLoading(next);
         setOpen(next);
         if (!next) onClose?.();
@@ -180,8 +181,19 @@ export const SharedRecordDialog = ({
                 size="sm"
                 disabled={childrenAdd.busy}
                 onClick={async () => {
-                  if (await childrenAdd.create(rootId, recordId, 'page'))
-                    setReadAttempt((value) => value + 1);
+                  if (await childrenAdd.create(rootId, recordId, 'page')) {
+                    const next = await readSharedRecord(
+                      workspace.userId,
+                      recordId,
+                      rootId,
+                      database.id
+                    );
+                    setSnapshot((previous) =>
+                      next && previous && 'canEditBody' in previous
+                        ? { ...previous, pages: next.pages }
+                        : next
+                    );
+                  }
                 }}
               >
                 Add page
@@ -191,6 +203,34 @@ export const SharedRecordDialog = ({
               pageId={recordId}
               content={snapshot.content}
               files={'files' in snapshot ? snapshot.files : []}
+              renderEditor={
+                rootId &&
+                database.partialShare?.canEdit &&
+                'canEditBody' in snapshot &&
+                snapshot.canEditBody &&
+                !unsupported
+                  ? (content) => (
+                      <SharedPageEditor
+                        pageId={recordId}
+                        content={content}
+                        onSave={async (next) => {
+                          const saved = await saveSharedPage(
+                            workspace.userId,
+                            recordId,
+                            next,
+                            bodyRevision.current,
+                            rootId,
+                            database.id
+                          );
+                          bodyRevision.current = saved.revision;
+                          return saved.locked;
+                        }}
+                        onLocked={() => {}}
+                        onUnsupported={() => setUnsupported(true)}
+                      />
+                    )
+                  : undefined
+              }
             />
             {rootId &&
               'pages' in snapshot &&

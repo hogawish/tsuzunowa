@@ -1479,6 +1479,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           revision: z.string().nullable(),
           content: richTextContentSchema,
           rootId: z.string().min(1).max(30).optional(),
+          databaseId: z.string().min(1).max(30).optional(),
         }),
       },
     },
@@ -1494,7 +1495,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
             nodeId: pageId,
           },
           request.body.revision,
-          request.body.content
+          request.body.content,
+          request.body.databaseId
         );
         if (saved === 'denied')
           return reply.code(403).send({
@@ -1589,7 +1591,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           .executeTakeFirst(),
         database
           .selectFrom('documents')
-          .select('content')
+          .select(['content', 'revision'])
           .where('id', '=', pageId)
           .where('workspace_id', '=', workspace.id)
           .executeTakeFirst(),
@@ -1620,6 +1622,16 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         await readSpaceDownloads(rootId),
         null
       );
+      const path = (await fetchNodeTree(pageId)).map(mapNode);
+      const table = path.at(-2);
+      const canEditBody =
+        table?.type === 'database' &&
+        !table.locked &&
+        table.id === databaseId &&
+        hasNodeRole(
+          extractNodeRole(path, workspace.user.id, scope.roles) ?? 'viewer',
+          'editor'
+        );
       if (
         (await getPartialSyncScope(workspace, rootId))?.generation !==
         scope.generation
@@ -1627,6 +1639,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         return unavailable();
       return {
         content: body.success ? sharedPageBody(body.data) : null,
+        revision: document?.revision ?? null,
+        canEditBody,
         pages: pages.flatMap(({ id, attributes }) =>
           attributes.type === 'page' ? [{ id, name: attributes.name }] : []
         ),
@@ -1714,12 +1728,10 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       const { pageId, childId } = request.params;
       const { rootId, kind, name } = request.body;
       if (!childId.endsWith(kind === 'page' ? 'pg' : 'rc'))
-        return reply
-          .code(400)
-          .send({
-            code: ApiErrorCode.BadRequest,
-            message: 'The child ID has the wrong type.',
-          });
+        return reply.code(400).send({
+          code: ApiErrorCode.BadRequest,
+          message: 'The child ID has the wrong type.',
+        });
       const result = await createPartialChild(
         {
           workspaceId: request.workspace.id,
@@ -1730,19 +1742,15 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         { id: childId, kind, name }
       );
       if (result === 'denied')
-        return reply
-          .code(403)
-          .send({
-            code: ApiErrorCode.Forbidden,
-            message: 'You cannot add to this shared item.',
-          });
+        return reply.code(403).send({
+          code: ApiErrorCode.Forbidden,
+          message: 'You cannot add to this shared item.',
+        });
       if (result === 'conflict')
-        return reply
-          .code(409)
-          .send({
-            code: ApiErrorCode.BadRequest,
-            message: 'This item ID cannot be reused.',
-          });
+        return reply.code(409).send({
+          code: ApiErrorCode.BadRequest,
+          message: 'This item ID cannot be reused.',
+        });
       return result;
     }
   );

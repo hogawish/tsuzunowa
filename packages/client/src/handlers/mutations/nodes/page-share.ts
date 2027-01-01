@@ -223,6 +223,7 @@ export class PageShareMutationHandler
                 revision: input.revision,
                 content: input.content,
                 rootId: input.rootId,
+                databaseId: input.databaseId,
               },
             })
             .json<{ revision?: string; locked?: boolean }>();

@@ -203,15 +203,27 @@ export const createPartialChild = async (
 export const savePartialPageBody = async (
   scope: Scope,
   expectedRevision: string | null,
-  next: RichTextContent
+  next: RichTextContent,
+  databaseId?: string
 ): Promise<{ revision: string; locked: boolean } | 'denied' | 'conflict'> => {
   const result = await commitShareEdit(async (trx) => {
     const access = await lockEditableTree(trx, scope);
-    const page = access?.path.at(-1)?.attributes;
-    if (!access || page?.type !== 'page') return 'denied' as const;
+    const subject = access?.path.at(-1)?.attributes;
+    const parent = access?.path.at(-2);
+    if (!access || !subject) return 'denied' as const;
+    if (
+      databaseId !== undefined
+        ? subject.type !== 'record' ||
+          subject.databaseId !== databaseId ||
+          parent?.id !== databaseId ||
+          parent.attributes.type !== 'database' ||
+          !!parent.attributes.locked
+        : subject.type !== 'page'
+    )
+      return 'denied' as const;
     // Written before the lock was known of, so it is kept. The screen learns
     // from the answer that it has to stop.
-    const locked = !!page.locked;
+    const locked = subject.type === 'page' && !!subject.locked;
     const current = await trx
       .selectFrom('documents')
       .select('revision')
@@ -234,7 +246,11 @@ export const savePartialPageBody = async (
     );
     const content = mergeSharedPageBody(scope.nodeId, doc.getObject(), next);
     if (!content) return 'conflict' as const;
-    const delta = doc.update(getNodeModel('page').documentSchema!, content);
+    const delta = doc.update(
+      getNodeModel(databaseId === undefined ? 'page' : 'record')
+        .documentSchema!,
+      content
+    );
     if (!delta)
       return current
         ? { revision: current.revision, locked, changed: false }

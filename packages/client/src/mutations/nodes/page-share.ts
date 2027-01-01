@@ -140,6 +140,7 @@ type PageShareAction =
       revision: string | null;
       content: RichTextContent;
       rootId?: string;
+      databaseId?: string;
     }
   | ({ action: 'edit-shared-record' } & SharedRecordPatch)
   | { action: 'read-shared-record'; rootId: string; databaseId: string }
@@ -161,6 +162,8 @@ export type SharedRecordPatch = {
 
 export type SharedRecordView = {
   content: RichTextContent | null;
+  revision: string | null;
+  canEditBody: boolean;
   pages: NamedItem[];
   files: SharedFile[];
 };
