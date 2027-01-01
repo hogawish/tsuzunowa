@@ -192,7 +192,9 @@ fn stage_zip(source: File, root: &Path, remaining: &mut u64) -> Result<()> {
     );
     let mut files = HashSet::new();
     for index in 0..archive.len() {
-        let entry = archive.by_index(index)?;
+        let entry = archive
+            .by_index(index)
+            .context("Cannot open this ZIP entry. Check for encryption or damage.")?;
         let path = zip_path(entry.name())?;
         if path.iter().any(recycle_bin)
             || !path.file_name().is_some_and(notebook_file)
