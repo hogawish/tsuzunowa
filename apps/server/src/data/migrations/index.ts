@@ -86,6 +86,7 @@ import { createSignInProvider } from './00102-create-sign-in-provider';
 import { createServerInstance } from './00103-create-server-instance';
 import { addShareEverything } from './00105-add-share-everything';
 import { addPartialSyncConsent } from './00106-partial-sync-consent';
+import { indexInteractionRecipient } from './00107-index-interaction-recipient';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -179,4 +180,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00103_create_server_instance': createServerInstance,
   '00105_add_share_everything': addShareEverything,
   '00106_partial_sync_consent': addPartialSyncConsent,
+  '00107_index_interaction_recipient': indexInteractionRecipient,
 };
