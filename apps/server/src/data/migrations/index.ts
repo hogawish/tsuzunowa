@@ -84,6 +84,7 @@ import { createDeletedNodes } from './00100-create-deleted-nodes';
 import { addUpdateReceivedAt } from './00101-add-update-received-at';
 import { createSignInProvider } from './00102-create-sign-in-provider';
 import { createServerInstance } from './00103-create-server-instance';
+import { addShareEverything } from './00105-add-share-everything';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -175,4 +176,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00101_add_update_received_at': addUpdateReceivedAt,
   '00102_create_sign_in_provider': createSignInProvider,
   '00103_create_server_instance': createServerInstance,
+  '00105_add_share_everything': addShareEverything,
 };

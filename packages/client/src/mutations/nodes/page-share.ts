@@ -59,7 +59,12 @@ export type SharedPage = {
 export type PageShareRole = 'viewer' | 'editor';
 export type PageShareInvitation = { email: string; role: PageShareRole };
 export type PageShareViewer = NamedItem &
-  PageShareInvitation & { includeFolderDescendants?: boolean };
+  PageShareInvitation & {
+    includeFolderDescendants?: boolean;
+    includeEverything?: boolean;
+    /** Left out by a server whose shares cannot reach everything below. */
+    seesSpace?: boolean;
+  };
 export type SharedPageLocation = {
   spaceName: string | null;
   ancestorNames: string[];
@@ -109,6 +114,7 @@ type PageShareAction =
       enabled: boolean;
       role?: PageShareRole;
       includeFolderDescendants?: boolean;
+      includeEverything?: boolean;
       previewToken?: string;
     }
   | { action: 'preview-folder-descendants'; subject: PageShareSubject }
@@ -116,6 +122,8 @@ type PageShareAction =
       action: 'invite';
       /** Adds a registered person as a guest at once, without a link. */
       direct?: boolean;
+      /** For a new share, as far as it can. */
+      includeEverything?: boolean;
     } & PageShareInvitation)
   | { action: 'cancel-invitation'; email: string }
   | { action: 'edit'; revision: string | null; content: RichTextContent };

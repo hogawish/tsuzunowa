@@ -448,6 +448,7 @@ interface CounterTable {
 
 interface PageShareTable {
   include_folder_descendants: ColumnType<boolean, boolean | undefined, boolean>;
+  include_everything: ColumnType<boolean, boolean | undefined, boolean>;
   page_id: ColumnType<string, string, never>;
   viewer_id: ColumnType<string, string, never>;
   role: ColumnType<
@@ -493,6 +494,7 @@ interface WorkspaceGroupMemberTable {
 }
 interface WorkspaceGroupGrantTable {
   include_folder_descendants: ColumnType<boolean, boolean | undefined, boolean>;
+  include_everything: ColumnType<boolean, boolean | undefined, boolean>;
   workspace_id: string;
   group_id: string;
   target_id: string;

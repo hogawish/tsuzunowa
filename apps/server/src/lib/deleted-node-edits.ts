@@ -36,6 +36,7 @@ import { eventBus } from '@colanode/server/lib/event-bus';
 import {
   adaptLateAttributes,
   applyNodeEdit,
+  canNameDatabase,
   fetchNodeUpdates,
   hasAllowedCollaborators,
   mapNode,
@@ -319,6 +320,7 @@ export const createInDeletedNode = async (
     };
     if (
       !model.canCreate(context) ||
+      !(await canNameDatabase(held.workspace, null, attributes)) ||
       !(await hasAllowedCollaborators(trx, workspace.id, null, attributes))
     )
       return MutationStatus.FORBIDDEN;

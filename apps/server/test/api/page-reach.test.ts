@@ -1,0 +1,445 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import {
+  type AccountSyncOutput,
+  generateId,
+  getNodeModel,
+  type GroupAction,
+  IdType,
+  MutationStatus,
+  type NodeAttributes,
+  richTextContentSchema,
+} from '@colanode/core';
+import { encodeState, YDoc } from '@colanode/crdt';
+import { database } from '@colanode/server/data/database';
+import {
+  getUserGrantRoles,
+  getUserSpaceGroupRoles,
+} from '@colanode/server/lib/groups';
+import {
+  createNode,
+  fetchNode,
+  fetchNodeUpdates,
+} from '@colanode/server/lib/nodes';
+import { jobService } from '@colanode/server/services/job-service';
+
+import { buildTestApp } from '../helpers/app';
+import {
+  buildAuthHeader,
+  buildCreateNodeMutation,
+  createAccount,
+  createDevice,
+  createUser,
+  createWorkspace,
+} from '../helpers/seed';
+
+const app = buildTestApp();
+beforeAll(async () => {
+  vi.spyOn(jobService, 'addJob').mockResolvedValue(undefined);
+  await app.ready();
+});
+afterAll(() => app.close());
+
+/**
+ * Space: Given › Folder › Table › Row › Page in a row, and Beside › its Table.
+ * Everybody but Outside can see the space, and nobody but Manager edits it.
+ */
+const setup = async () => {
+  const account = await createAccount({ name: 'Manager' });
+  const { id: workspaceId } = await createWorkspace({ createdBy: account.id });
+  const base = `/client/v1/workspaces/${workspaceId}`;
+  const person = async (name: string, role: 'owner' | 'guest' = 'guest') => {
+    const own = role === 'owner' ? account : await createAccount({ name });
+    const user = await createUser({ account: own, workspaceId, role });
+    const { token } = await createDevice({ accountId: own.id });
+    return { id: user.id, headers: buildAuthHeader(token) };
+  };
+  const manager = await person('Manager', 'owner');
+  const reader = await person('Reader');
+  const other = await person('Other');
+  const outside = await person('Outside');
+  const add = async (type: IdType, rootId: string | null, value: object) => {
+    const nodeId = generateId(type);
+    expect(
+      await createNode({
+        workspaceId,
+        userId: manager.id,
+        nodeId,
+        rootId: rootId ?? nodeId,
+        attributes: value as NodeAttributes,
+      })
+    ).toBe(true);
+    return nodeId;
+  };
+  const space = await add(IdType.Space, null, {
+    type: 'space',
+    name: 'Space',
+    visibility: 'private',
+    collaborators: {
+      [manager.id]: 'admin',
+      [reader.id]: 'viewer',
+      [other.id]: 'viewer',
+    },
+  });
+  const page = (name: string, parentId: string) =>
+    add(IdType.Page, space, { type: 'page', name, parentId });
+  const table = (parentId: string) =>
+    add(IdType.Database, space, {
+      type: 'database',
+      name: 'Table',
+      parentId,
+      fields: {},
+    });
+  const row = (databaseId: string) =>
+    add(IdType.Record, space, {
+      type: 'record',
+      name: 'Row',
+      parentId: databaseId,
+      databaseId,
+      fields: {},
+    });
+  const given = await page('Given', space);
+  const folder = await add(IdType.Folder, space, {
+    type: 'folder',
+    name: 'Folder',
+    parentId: given,
+  });
+  const database_ = await table(folder);
+  const record = await row(database_);
+  const rowPage = await page('Page in a row', record);
+  const beside = await page('Beside', space);
+  const besideTable = await table(beside);
+  const besideRow = await row(besideTable);
+
+  type Person = typeof reader;
+  const mutate = async (who: Person, mutation: object) => {
+    const response = await app.inject({
+      method: 'POST',
+      url: `${base}/mutations/`,
+      headers: who.headers,
+      payload: { mutations: [mutation] },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<{ results: { status: MutationStatus }[] }>()
+      .results[0]!.status;
+  };
+  const change = async (who: Person, nodeId: string, value: object) => {
+    const node = (await fetchNode(nodeId))!;
+    const state = new YDoc();
+    for (const update of await fetchNodeUpdates(nodeId))
+      state.applyUpdate(update.data);
+    const delta = state.update(getNodeModel(node.type).attributesSchema, {
+      ...node.attributes,
+      ...value,
+    } as NodeAttributes)!;
+    const createdAt = new Date().toISOString();
+    return mutate(who, {
+      id: generateId(IdType.Mutation),
+      type: 'node.update',
+      createdAt,
+      data: {
+        nodeId,
+        updateId: generateId(IdType.Update),
+        createdAt,
+        data: encodeState(delta),
+      },
+    });
+  };
+  const make = (who: Person, type: IdType, attributes: object) =>
+    mutate(
+      who,
+      buildCreateNodeMutation({
+        nodeId: generateId(type),
+        attributes: attributes as NodeAttributes,
+      })
+    );
+  const makePage = (who: Person, parentId: string) =>
+    make(who, IdType.Page, { type: 'page', name: 'New', parentId });
+  const makeRow = (who: Person, parentId: string, databaseId = parentId) =>
+    make(who, IdType.Record, {
+      type: 'record',
+      name: 'New',
+      parentId,
+      databaseId,
+      fields: {},
+    });
+  const write = (who: Person, documentId: string) => {
+    const state = new YDoc();
+    const id = generateId(IdType.Block);
+    const delta = state.update(richTextContentSchema, {
+      type: 'rich_text',
+      blocks: {
+        [id]: {
+          id,
+          parentId: documentId,
+          index: 'a0',
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'Text' }],
+        },
+      },
+    })!;
+    const createdAt = new Date().toISOString();
+    return mutate(who, {
+      id: generateId(IdType.Mutation),
+      type: 'document.update',
+      createdAt,
+      data: {
+        documentId,
+        updateId: generateId(IdType.Update),
+        createdAt,
+        data: encodeState(delta),
+      },
+    });
+  };
+  const remove = (who: Person, nodeId: string) =>
+    mutate(who, {
+      id: generateId(IdType.Mutation),
+      type: 'node.delete',
+      createdAt: new Date().toISOString(),
+      data: { nodeId, rootId: space, deletedAt: new Date().toISOString() },
+    });
+  const share = (pageId: string, viewerId: string, value: object = {}) =>
+    app.inject({
+      method: 'PUT',
+      url: `${base}/page-shares/${pageId}/viewers`,
+      headers: manager.headers,
+      payload: { viewerId, enabled: true, ...value },
+    });
+  const viewers = async () =>
+    (
+      await app.inject({
+        url: `${base}/page-shares/${given}/viewers`,
+        headers: manager.headers,
+      })
+    ).json<{
+      viewers: { id: string; includeEverything: boolean; seesSpace: boolean }[];
+    }>().viewers;
+  const manage = (action: GroupAction) =>
+    app.inject({
+      method: 'POST',
+      url: `${base}/groups/manage`,
+      headers: manager.headers,
+      payload: action,
+    });
+  const pageRoles = async (who: Person) => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/client/v1/accounts/sync',
+      headers: who.headers,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return response
+      .json<AccountSyncOutput>()
+      .workspaces.find(({ id }) => id === workspaceId)!.user.pageRoles;
+  };
+  /** Whatever editing below a page can start with, by how it is asked for. */
+  const editsBelow = async (who: Person) => ({
+    page: await change(who, given, { name: generateId(IdType.Page) }),
+    folder: await change(who, folder, { name: generateId(IdType.Page) }),
+    database: await change(who, database_, { name: generateId(IdType.Page) }),
+    row: await change(who, record, { name: generateId(IdType.Page) }),
+    rowPage: await change(who, rowPage, { name: generateId(IdType.Page) }),
+    body: await write(who, rowPage),
+    newPage: await makePage(who, folder),
+    newRow: await makeRow(who, database_),
+  });
+  const editsBeside = async (who: Person) => ({
+    page: await change(who, beside, { name: generateId(IdType.Page) }),
+    row: await change(who, besideRow, { name: generateId(IdType.Page) }),
+    body: await write(who, beside),
+    newPage: await makePage(who, space),
+    newRow: await makeRow(who, besideTable),
+    space: await change(who, space, { name: 'Taken' }),
+  });
+  return {
+    workspaceId,
+    space,
+    given,
+    folder,
+    table: database_,
+    record,
+    besideTable,
+    manager,
+    reader,
+    other,
+    outside,
+    change,
+    makeRow,
+    makePage,
+    remove,
+    share,
+    viewers,
+    manage,
+    pageRoles,
+    editsBelow,
+    editsBeside,
+  };
+};
+
+const every = (results: object, status: MutationStatus) =>
+  Object.fromEntries(Object.keys(results).map((key) => [key, status]));
+
+/** What is new is answered as created, and the rest as done. */
+const allDone = (results: object) => ({
+  ...every(results, MutationStatus.OK),
+  newPage: MutationStatus.CREATED,
+  newRow: MutationStatus.CREATED,
+});
+
+describe('a page share that reaches everything below', () => {
+  it('lets a person who sees the space edit below the page and nowhere else', async () => {
+    const f = await setup();
+    const everything = { includeEverything: true };
+    expect((await f.share(f.given, f.reader.id, everything)).statusCode).toBe(
+      200
+    );
+    // A share starts with viewing alone.
+    const viewed = await f.editsBelow(f.reader);
+    expect(viewed).toEqual(every(viewed, MutationStatus.FORBIDDEN));
+
+    await f.share(f.given, f.reader.id, { role: 'editor' });
+    expect(await f.pageRoles(f.reader)).toEqual({ [f.given]: 'editor' });
+    const below = await f.editsBelow(f.reader);
+    expect(below).toEqual(allDone(below));
+    const beside = await f.editsBeside(f.reader);
+    expect(beside).toEqual(every(beside, MutationStatus.FORBIDDEN));
+    // Editors of a space cannot delete these either.
+    expect(await f.remove(f.reader, f.folder)).toBe(MutationStatus.FORBIDDEN);
+    expect(await f.remove(f.reader, f.given)).toBe(MutationStatus.FORBIDDEN);
+    // It is theirs alone.
+    const others = await f.editsBelow(f.other);
+    expect(others).toEqual(every(others, MutationStatus.FORBIDDEN));
+
+    await f.share(f.given, f.reader.id, { includeEverything: false });
+    const ended = await f.editsBelow(f.reader);
+    expect(ended).toEqual(every(ended, MutationStatus.FORBIDDEN));
+    expect(await f.pageRoles(f.reader)).toBeUndefined();
+  });
+
+  it('keeps the reach of every share that did not ask for more', async () => {
+    const f = await setup();
+    await database
+      .insertInto('page_shares')
+      .values({
+        page_id: f.given,
+        viewer_id: f.reader.id,
+        role: 'editor',
+        include_folder_descendants: true,
+      })
+      .execute();
+    // An app from before this one says nothing about it.
+    await f.share(f.given, f.other.id);
+    await f.share(f.given, f.other.id, { role: 'editor' });
+    for (const who of [f.reader, f.other]) {
+      const results = await f.editsBelow(who);
+      expect(results).toEqual(every(results, MutationStatus.FORBIDDEN));
+      expect(await f.pageRoles(who)).toBeUndefined();
+    }
+  });
+
+  it('gives nothing below to people who cannot see the space', async () => {
+    const f = await setup();
+    // For somebody new it applies as far as it can.
+    await f.share(f.given, f.outside.id, { includeEverything: true });
+    await f.share(f.given, f.outside.id, { role: 'editor' });
+    expect(await f.viewers()).toMatchObject([
+      { id: f.outside.id, includeEverything: false, seesSpace: false },
+    ]);
+    const refused = await f.share(f.given, f.outside.id, {
+      includeEverything: true,
+    });
+    expect(refused.statusCode).toBe(409);
+    // Not even when the row says so, as after somebody left the space.
+    await database
+      .updateTable('page_shares')
+      .set({ include_everything: true })
+      .where('viewer_id', '=', f.outside.id)
+      .execute();
+    const results = await f.editsBelow(f.outside);
+    expect(results).toEqual(every(results, MutationStatus.FORBIDDEN));
+    expect(await f.pageRoles(f.outside)).toBeUndefined();
+  });
+
+  it('ends when the person leaves the space', async () => {
+    const f = await setup();
+    await f.share(f.given, f.reader.id, { includeEverything: true });
+    await f.share(f.given, f.reader.id, { role: 'editor' });
+    expect(
+      await f.change(f.manager, f.space, {
+        collaborators: { [f.manager.id]: 'admin', [f.other.id]: 'viewer' },
+      })
+    ).toBe(MutationStatus.OK);
+    const results = await f.editsBelow(f.reader);
+    expect(results).toEqual(every(results, MutationStatus.FORBIDDEN));
+  });
+
+  it('does not let a row be put into a database outside the page', async () => {
+    const f = await setup();
+    await f.share(f.given, f.reader.id, { includeEverything: true });
+    await f.share(f.given, f.reader.id, { role: 'editor' });
+    expect(await f.makeRow(f.reader, f.table, f.besideTable)).toBe(
+      MutationStatus.FORBIDDEN
+    );
+    expect(
+      await f.change(f.reader, f.record, { databaseId: f.besideTable })
+    ).toBe(MutationStatus.FORBIDDEN);
+    expect(await f.makeRow(f.manager, f.table, f.besideTable)).toBe(
+      MutationStatus.CREATED
+    );
+    // Nor to change one that is already listed there.
+    const listed = await database
+      .selectFrom('nodes')
+      .select('id')
+      .where('parent_id', '=', f.table)
+      .where('id', '!=', f.record)
+      .executeTakeFirstOrThrow();
+    expect(await f.change(f.reader, listed.id, { name: 'Changed' })).toBe(
+      MutationStatus.FORBIDDEN
+    );
+    expect(await f.change(f.manager, listed.id, { name: 'Changed' })).toBe(
+      MutationStatus.OK
+    );
+  });
+
+  it('works for a group only while all of it sees the space', async () => {
+    const f = await setup();
+    const created = await f.manage({
+      action: 'create',
+      name: 'Group',
+      description: '',
+    });
+    const { groupId } = created.json<{ groupId: string }>();
+    const grant = { action: 'grant.set', groupId, targetId: f.given } as const;
+    const join = (targetUserId: string) =>
+      f.manage({ action: 'member.add', groupId, targetUserId });
+    await join(f.reader.id);
+    expect(
+      (await f.manage({ ...grant, role: 'editor', includeEverything: true }))
+        .statusCode
+    ).toBe(200);
+    const below = await f.editsBelow(f.reader);
+    expect(below).toEqual(allDone(below));
+
+    // Somebody who joins later without seeing the space gets the old reach.
+    await join(f.outside.id);
+    const later = await f.editsBelow(f.outside);
+    expect(later).toEqual(every(later, MutationStatus.FORBIDDEN));
+    await f.manage({ ...grant, includeEverything: false });
+    expect(
+      (await f.manage({ ...grant, includeEverything: true })).statusCode
+    ).toBe(409);
+  });
+
+  it('is not given to what works in the name of a person', async () => {
+    const f = await setup();
+    await f.share(f.given, f.reader.id, { includeEverything: true });
+    await f.share(f.given, f.reader.id, { role: 'editor' });
+    expect(await getUserGrantRoles(f.workspaceId, f.reader.id)).toEqual({
+      [f.given]: 'editor',
+    });
+    // What Agent keys and imports ask.
+    expect(await getUserSpaceGroupRoles(f.workspaceId, f.reader.id)).toEqual(
+      {}
+    );
+  });
+});
