@@ -25,7 +25,7 @@ import { applyOlderEdit, type EditResult } from './older-edits';
 
 export { holdsBlockText } from './older-edits';
 
-export { mergeText, movePosition } from './merge-text';
+export { changeSamePlace, mergeText, movePosition } from './merge-text';
 
 export * from './update-log';
 

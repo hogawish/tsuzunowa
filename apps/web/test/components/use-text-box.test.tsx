@@ -1,12 +1,14 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import { useTextBox } from '@colanode/ui/hooks/use-text-box';
 import { focusUnasked } from '@colanode/ui/lib/own-input';
 
 let store: (change: (current: string) => string) => void;
 let stored = '';
+
+afterEach(() => vi.useRealTimers());
 
 const Box = () => {
   const [value, setValue] = useState('hello');
@@ -106,4 +108,55 @@ it('takes a box the app opened for one that nobody is in yet', () => {
   type(box, 'machine');
   expect(stored).toBe('hello');
   expect(box).toHaveValue('hello');
+});
+
+it('goes on with the own text when others replace it while typing', () => {
+  vi.useFakeTimers();
+  const box = open();
+  type(box, '自分が');
+  act(() => store(() => '相手が書いた'));
+  // The next letters would otherwise end up behind theirs.
+  expect(box).toHaveValue('自分が');
+  act(() => vi.advanceTimersByTime(2500));
+  type(box, '自分が書いた');
+  expect(stored).toBe('自分が書いた');
+  expect(box).toHaveValue('自分が書いた');
+});
+
+it.each([
+  ['after a pause', () => vi.advanceTimersByTime(3000)],
+  ['when the box is left', () => screen.getByRole('textbox').blur()],
+])('shows what replaced the typed text %s', (_name, end) => {
+  vi.useFakeTimers();
+  const box = open();
+  type(box, 'mine');
+  act(() => store(() => ''));
+  expect(box).toHaveValue('mine');
+  act(() => void end());
+  expect(box).toHaveValue('');
+  expect(stored).toBe('');
+});
+
+it('shows at once what others type in another place', () => {
+  const box = open();
+  type(box, 'hello mine');
+  act(() => store((text) => `theirs ${text}`));
+  expect(box).toHaveValue('theirs hello mine');
+  type(box, 'theirs hello mine too');
+  act(() => store((text) => `more ${text}`));
+  expect(box).toHaveValue('more theirs hello mine too');
+});
+
+it('goes on with a converted word when others replace the text after it', () => {
+  const box = open();
+  fireEvent.compositionStart(box);
+  type(box, '自分が');
+  fireEvent.compositionEnd(box);
+  act(() => store(() => '相手が書いた'));
+  fireEvent.compositionStart(box);
+  type(box, '自分がかいた');
+  type(box, '自分が書いた');
+  fireEvent.compositionEnd(box);
+  expect(stored).toBe('自分が書いた');
+  expect(box).toHaveValue('自分が書いた');
 });
