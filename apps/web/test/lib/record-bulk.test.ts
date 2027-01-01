@@ -1,13 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { setRecordField } from '@colanode/client/handlers/mutations/nodes/record-field-set';
+import {
+  changeRecordField,
+  setRecordField,
+} from '@colanode/client/lib/record-fields';
 import type { RecordAttributes } from '@colanode/core';
 import { bulkFieldValue } from '@colanode/ui/lib/record-bulk';
-
-vi.mock(
-  '@colanode/client/handlers/mutations/workspace-mutation-handler-base',
-  () => ({ WorkspaceMutationHandlerBase: class {} })
-);
 
 describe('record bulk field editing', () => {
   it('changes one field and preserves other fields and attributes from the latest record', () => {
@@ -74,6 +72,41 @@ describe('record bulk field editing', () => {
       ).fields.tags;
     expect(move(list('todo'))).toEqual(list('theirs', 'done'));
     expect(move()).toEqual(list('done'));
+  });
+  it('puts options in a cell or takes them out, and leaves the others', () => {
+    const field = {
+      id: 'tags',
+      type: 'multi_select' as const,
+      name: 'Tags',
+      index: 'a0',
+      options: {},
+    };
+    const change = (
+      action: 'add' | 'remove',
+      optionIds: string[],
+      held?: string[]
+    ) => {
+      const row: RecordAttributes = {
+        type: 'record',
+        parentId: 'db',
+        databaseId: 'db',
+        name: 'Row',
+        fields: held ? { tags: { type: 'string_array', value: held } } : {},
+      };
+      const next = changeRecordField(
+        row,
+        { action, optionIds },
+        { databaseId: 'db', field, shown: null }
+      );
+      return next === row ? 'same' : next.fields.tags;
+    };
+    const list = (...value: string[]) => ({ type: 'string_array', value });
+    expect(change('add', ['b', 'c'], ['a', 'b'])).toEqual(list('a', 'b', 'c'));
+    expect(change('add', ['b'])).toEqual(list('b'));
+    expect(change('add', ['a'], ['a', 'b'])).toBe('same');
+    expect(change('remove', ['a', 'c'], ['a', 'b'])).toEqual(list('b'));
+    expect(change('remove', ['a'], ['a'])).toBeUndefined();
+    expect(change('remove', ['a'])).toBe('same');
   });
   it('leaves a cell alone that somebody else emptied first', () => {
     const row: RecordAttributes = {

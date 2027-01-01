@@ -290,6 +290,11 @@ sequenceDiagram
   [`repeat-change.ts`](../packages/client/src/lib/repeat-change.ts). What was
   done is noted in `finished_changes`, so that it is not done twice. A new kind
   of change counts as one that is not repeated until it is listed there.
+- **Changing one field of many rows is written a hundred rows at a time.** Each
+  row still gets an update of its own, and
+  [`record-bulk-service.ts`](../packages/client/src/services/workspaces/record-bulk-service.ts)
+  puts them in one transaction, because a browser waits for the disk at the end
+  of each.
 
 | Step                           | Files                                                                                                                                                                                                            |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -321,6 +326,12 @@ Each kind of data has its own stream with its own position. The client sends
 Apps that can read the text of a block as one shared text ask for bodies as
 `document.updates.text` and `document.scoped.updates.text`. Under the names in
 the table, older apps get only the changes that they can read.
+
+Bodies can also be read without a stream: one at a time from
+`bodies/:documentId/snapshot`, or up to 50 in one request from
+`bodies/snapshots`. Pasting many rows uses the second one, so that it does not
+use up the requests a device may make in a minute. The routes are in
+[`bodies.ts`](../apps/server/src/api/client/routes/workspaces/bodies.ts).
 
 ## How data is stored
 

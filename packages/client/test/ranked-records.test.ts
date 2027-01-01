@@ -9,7 +9,10 @@ import type { FieldAttributes } from '@colanode/core';
 import type { WorkspaceDatabaseSchema } from '../src/databases/workspace';
 import { RecordFieldValueCountQueryHandler } from '../src/handlers/queries/records/record-field-value-count';
 import { mapNode } from '../src/lib/mappers';
-import { fetchRankedRecords } from '../src/lib/ranked-records';
+import {
+  fetchMatchingRecords,
+  fetchRankedRecords,
+} from '../src/lib/ranked-records';
 import { buildRecordComparator } from '../src/lib/record-sorting';
 import type { RankedRecordsQueryInput } from '../src/queries/records/ranked-records';
 
@@ -413,6 +416,54 @@ it('keeps board counts scoped to the same database, record allowlist and literal
     ]);
     expect((await count('Other')).values).toEqual([]);
     expect((await count('%')).values).toEqual([]);
+  } finally {
+    await f.database.destroy();
+  }
+});
+
+it('names every row a view matches, and no other', async () => {
+  const f = fixture(1000);
+  try {
+    const all = await fetchRankedRecords(f.database, request([], 5000), true);
+    const byId = new Map(all.map((row) => [row.id, row]));
+    // One that SQLite answers by itself, and one that reads each row.
+    const filters = [
+      fn('eq', ref('fields', 'status', 'value'), val('z')),
+      fn('ilike', ref('name'), val('%ÆGIR%')),
+    ];
+    for (const predicate of filters) {
+      const expected = await fetchRankedRecords(
+        f.database,
+        request([], 5000, predicate),
+        true
+      );
+      expect(expected.length).toBeGreaterThan(100);
+      const found = await fetchMatchingRecords(
+        f.database,
+        { userId: 'user', databaseId: 'db', fields, predicate },
+        true
+      );
+      expect(found).toEqual(
+        expected.map(({ id }) => ({
+          id,
+          name: byId.get(id)!.name,
+          createdBy: 'u',
+        }))
+      );
+    }
+    const searched = await fetchMatchingRecords(
+      f.database,
+      {
+        userId: 'user',
+        databaseId: 'db',
+        fields,
+        predicate: filters[0]!,
+        keyword: 'ALPHA',
+      },
+      true
+    );
+    expect(searched.length).toBeGreaterThan(0);
+    expect(searched.every(({ name }) => name.startsWith('alpha'))).toBe(true);
   } finally {
     await f.database.destroy();
   }

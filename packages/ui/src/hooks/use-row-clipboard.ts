@@ -2,17 +2,22 @@ import { type RefObject, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 
 import type { NodeDuplicateReport } from '@colanode/client/mutations';
-import type { LocalRecordNode } from '@colanode/client/types';
+import type { MatchingRecord } from '@colanode/client/queries';
 import { generateId, IdType } from '@colanode/core';
+import { useApp } from '@colanode/ui/contexts/app';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useDatabaseViews } from '@colanode/ui/contexts/database-views';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { describeCopies, requestCopy } from '@colanode/ui/lib/duplicate-node';
+import {
+  describeCopies,
+  prepareCopies,
+  requestCopy,
+  ROWS_READ_AHEAD,
+} from '@colanode/ui/lib/duplicate-node';
 import {
   hasSelectedText,
   isTextTarget,
-  MAX_PASTED_NODES,
   nodeAnchor,
   nodeText,
   type NodeClipboard,
@@ -20,6 +25,21 @@ import {
   writeNodeClipboard,
 } from '@colanode/ui/lib/node-clipboard';
 import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
+import {
+  countRows,
+  readReason,
+  reportRowWork,
+  type RowFailure,
+  startRowWork,
+} from '@colanode/ui/lib/row-work';
+
+/**
+ * Measured with made-up rows: 5,000 took six minutes, about 70 ms each. The
+ * page never froze, other reads waited for two seconds at most, and the browser
+ * used no more memory than for 1,000 rows. Time is what limits this: the paste
+ * ends when the tab is closed, and more rows would keep it open for too long.
+ */
+export const MAX_PASTED_ROWS = 5000;
 
 // A page can show several tables. The keys belong to the one last clicked.
 let activeTable: RefObject<HTMLElement | null> | null = null;
@@ -33,8 +53,9 @@ let pasting = false;
  */
 export const useRowClipboard = (
   table: RefObject<HTMLElement | null>,
-  selected: LocalRecordNode[]
+  selected: Pick<MatchingRecord, 'id' | 'name'>[]
 ) => {
+  const isWeb = useApp().type === 'web';
   const workspace = useWorkspace();
   const database = useDatabase();
   const view = useDatabaseView();
@@ -59,11 +80,18 @@ export const useRowClipboard = (
   const paste = async (clipboard: NodeClipboard) => {
     const rows = clipboard.nodes;
     pasting = true;
-    const toastId = toast.loading('Duplicating…');
+    const work = startRowWork('Duplicating', rows.length, isWeb);
     const reports: NodeDuplicateReport[] = [];
-    const failures: string[] = [];
+    const failures: RowFailure[] = [];
     try {
-      for (const row of rows) {
+      for (const [index, row] of rows.entries()) {
+        if (rows.length > 1 && index % ROWS_READ_AHEAD === 0)
+          await prepareCopies(
+            workspace.userId,
+            rows.slice(index, index + ROWS_READ_AHEAD).map(({ id }) => id),
+            () => work.isStopped
+          );
+        if (work.isStopped) break;
         try {
           reports.push(
             await requestCopy({
@@ -74,39 +102,31 @@ export const useRowClipboard = (
             })
           );
         } catch (error) {
-          failures.push(
-            `${row.name || 'Untitled'}: ${error instanceof Error ? error.message : 'Could not duplicate.'}`
-          );
+          failures.push({
+            id: row.id,
+            name: row.name,
+            reason: readReason(error, 'Could not duplicate.'),
+          });
         }
+        work.report(index + 1);
       }
     } finally {
       pasting = false;
-    }
-
-    const created = reports.map((report) => report.nodeId);
-    if (created.length > 0) showInView(created);
-    const notes = [...failures.slice(0, 3), ...describeCopies(reports)];
-    if (failures.length > 3) notes.unshift(`${failures.length} rows failed.`);
-    const options = {
-      id: toastId,
-      description: notes.length > 0 ? notes.join(' ') : undefined,
-      duration: 15_000,
+      const id = work.end();
+      const created = reports.map((report) => report.nodeId);
+      if (created.length > 0) showInView(created);
       // These rows may already have edits from another member. Deletion
       // remains an explicit table action until it can check the revision.
-    };
-    if (created.length === 0) toast.error('Could not duplicate', options);
-    else if (failures.length > 0)
-      toast.warning(
-        `Duplicated ${created.length} of ${rows.length} rows`,
-        options
-      );
-    else
-      toast.success(
-        created.length === 1
-          ? 'Duplicated 1 row'
-          : `Duplicated ${created.length} rows`,
-        options
-      );
+      reportRowWork({
+        id,
+        verb: 'Duplicated',
+        done: created.length,
+        total: rows.length,
+        failures,
+        isStopped: work.isStopped,
+        notes: describeCopies(reports),
+      });
+    }
   };
 
   const latest = useRef({ selected, paste, workspace, database });
@@ -181,7 +201,7 @@ export const useRowClipboard = (
       toast.success(
         selected.length === 1
           ? 'Copied 1 row'
-          : `Copied ${selected.length} rows`
+          : `Copied ${countRows(selected.length)}`
       );
     };
     const pasteRows = (event: ClipboardEvent) => {
@@ -206,9 +226,9 @@ export const useRowClipboard = (
       else if (!database.canCreateRecord)
         toast.error('You do not have permission to add rows here.');
       else if (pasting) toast.info('The last paste is still being duplicated.');
-      else if (clipboard.nodes.length > MAX_PASTED_NODES)
+      else if (clipboard.nodes.length > MAX_PASTED_ROWS)
         toast.error(
-          `Up to ${MAX_PASTED_NODES} rows can be pasted at a time. Nothing was pasted.`
+          `Up to ${countRows(MAX_PASTED_ROWS)} can be pasted at a time, and ${countRows(clipboard.nodes.length)} were copied. Nothing was pasted.`
         );
       else void paste(clipboard);
     };
