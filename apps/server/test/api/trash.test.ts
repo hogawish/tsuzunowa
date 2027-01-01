@@ -643,6 +643,24 @@ describe('restoring', () => {
     expect(await f.syncAll()).toEqual(new Set([f.spaceId, ...ids]));
   });
 
+  it('closes a direct page share as soon as the Space goes to the trash', async () => {
+    const f = await createFixture();
+    const page = await f.page('Shared');
+    await database
+      .insertInto('page_shares')
+      .values({ page_id: page, viewer_id: f.outsider.id })
+      .execute();
+    const read = () =>
+      app.inject({
+        url: `/client/v1/workspaces/${f.workspaceId}/page-shares/${page}`,
+        headers: f.outsider.headers,
+      });
+    expect((await read()).statusCode).toBe(200);
+    await f.remove(f.spaceId);
+    expect(await fetchNode(page)).toBeTruthy();
+    expect((await read()).statusCode).toBe(404);
+  });
+
   it('is done once when two people restore it', async () => {
     const f = await createFixture();
     const top = await f.page('Top');

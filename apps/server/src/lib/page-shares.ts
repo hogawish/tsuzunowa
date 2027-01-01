@@ -46,10 +46,23 @@ export const getSharedPageGrants = async (
     .select('workspace_id')
     .where('id', '=', viewerId)
     .executeTakeFirst();
-  const groups = workspaceId
-    ? await getGroupPageGrants(workspaceId.workspace_id, viewerId, pageIds)
-    : [];
-  return [...individual, ...groups];
+  if (!workspaceId) return [];
+  const groups = await getGroupPageGrants(
+    workspaceId.workspace_id,
+    viewerId,
+    pageIds
+  );
+  if (!individual.length && !groups.length) return [];
+
+  // Descendants and their grants can still exist while the trash job runs.
+  const root = await database
+    .selectFrom('nodes')
+    .select('id')
+    .where('id', '=', nodes.at(-1)!.rootId)
+    .where('workspace_id', '=', workspaceId.workspace_id)
+    .whereRef('id', '=', 'root_id')
+    .executeTakeFirst();
+  return root ? [...individual, ...groups] : [];
 };
 
 export const resolveSharedPageRole = (
