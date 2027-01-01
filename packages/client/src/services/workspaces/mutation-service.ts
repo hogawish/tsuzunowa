@@ -1,10 +1,12 @@
 // Modified in the Tsuzunowa fork.
+import { HTTPError } from 'ky';
 import { sql } from 'kysely';
 
 import type { SelectNode } from '@colanode/client/databases/workspace';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMutation, mapNode } from '@colanode/client/lib/mappers';
 import { listNodeEdits } from '@colanode/client/lib/node-edits';
+import { readRetryAfter } from '@colanode/client/lib/retry-after';
 import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import {
   dropSentCopies,
@@ -23,12 +25,17 @@ import {
 } from '@colanode/core';
 
 const READ_SIZE = 500;
-const BATCH_SIZE = 50;
+// The server takes a limited number of requests a minute from one device, so
+// thousands of changes must not become too many of them. It saves one change
+// after the other, and has to be done before the request times out.
+const BATCH_SIZE = 200;
 // The server refuses a request over 10 MiB. A refused batch is sent again as
 // it is, so one that is too large would hold up everything queued behind it.
 const BATCH_BYTES = 8 * 1024 * 1024;
 // A change that the server refused this often is not sent again.
 const REFUSALS_LIMIT = 10;
+const RETRY_DELAY = 5_000;
+const LONGEST_RETRY_DELAY = 60_000;
 
 type MutationBatchResult = 'more' | 'complete' | 'retry';
 
@@ -43,6 +50,9 @@ export class MutationService {
   private readonly sending = new Set<string>();
   // What was taken back before it was sent. A sync may have read it already.
   private readonly withdrawn = new Set<string>();
+
+  /** When to go on after a sync that did not send everything. */
+  public retryDelay = RETRY_DELAY;
 
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
@@ -97,6 +107,7 @@ export class MutationService {
   }
 
   public async sync(): Promise<boolean> {
+    this.retryDelay = RETRY_DELAY;
     if (!this.workspace.account.token) return false;
 
     try {
@@ -259,6 +270,14 @@ export class MutationService {
       debug(
         `Failed to send local pending mutations for user ${this.workspace.userId}: ${error}`
       );
+      if (error instanceof HTTPError && error.response.status === 429)
+        this.retryDelay = Math.min(
+          Math.max(
+            readRetryAfter(error.response.headers) ?? RETRY_DELAY,
+            1_000
+          ),
+          LONGEST_RETRY_DELAY
+        );
 
       return 'retry';
     } finally {
