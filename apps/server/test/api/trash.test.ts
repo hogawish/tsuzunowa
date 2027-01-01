@@ -647,19 +647,46 @@ describe('restoring', () => {
   it('closes a direct page share as soon as the Space goes to the trash', async () => {
     const f = await createFixture();
     const page = await f.page('Shared');
-    await database
-      .insertInto('page_shares')
-      .values({ page_id: page, viewer_id: f.outsider.id })
-      .execute();
-    const read = () =>
+    await f.write(page, block('text', page, 'a0', 'paragraph'));
+    await share(page, f.outsider.id, 'viewer');
+    const get = (path: string) =>
       app.inject({
-        url: `/client/v1/workspaces/${f.workspaceId}/page-shares/${page}`,
+        url: `/client/v1/workspaces/${f.workspaceId}/${path}`,
         headers: f.outsider.headers,
       });
-    expect((await read()).statusCode).toBe(200);
+    const read = async () => ({
+      page: (await get(`page-shares/${page}`)).statusCode,
+      mine: (await get('page-shares/mine')).json().pages.length,
+      node: (await get(`browse/${page}`)).statusCode,
+      body: (await get(`bodies/${page}/snapshot`)).statusCode,
+      roots: (await get('browse')).json().items.length,
+      found: (await f.post(f.outsider, 'bodies/search', { q: 'Shared' })).json()
+        .results.length,
+    });
+    const open = {
+      page: 200,
+      mine: 1,
+      node: 200,
+      body: 200,
+      roots: 1,
+      found: 1,
+    };
+    const closed = {
+      page: 404,
+      mine: 0,
+      node: 404,
+      body: 404,
+      roots: 0,
+      found: 0,
+    };
+    expect(await read()).toEqual(open);
     await f.remove(f.spaceId);
     expect(await fetchNode(page)).toBeTruthy();
-    expect((await read()).statusCode).toBe(404);
+    expect(await read()).toEqual(closed);
+    await f.collect(f.spaceId);
+    expect(await read()).toEqual(closed);
+    expect((await f.restore(f.spaceId)).status).toBe(200);
+    expect(await read()).toEqual(open);
   });
 
   it('reports an overlapping restore as unchanged when another request finishes first', async () => {
@@ -1159,32 +1186,87 @@ describe('an edit that arrives after the deletion', () => {
   const { OK, CREATED, FORBIDDEN, NOT_FOUND, INTERNAL_SERVER_ERROR } =
     MutationStatus;
 
-  it('keeps a Space viewer’s inherited page edit while its sharing page is in the trash', async () => {
+  it('is taken from a Space viewer who could edit there through a share', async () => {
     const f = await createFixture();
     const top = await f.page('Shared');
     const child = await f.page('Child', top);
     await f.write(child, block('first', child, 'a0', 'paragraph'));
-    for (const viewer of [f.viewer, f.outsider]) {
+    const leaver = await createPerson(f.workspaceId);
+    const reader = await createPerson(f.workspaceId);
+    const narrow = await createPerson(f.workspaceId);
+    const member = await createPerson(f.workspaceId);
+    const former = await createPerson(f.workspaceId);
+    const setMembers = (people: Person[]) =>
+      sql`UPDATE nodes SET attributes = jsonb_set(attributes, '{collaborators}',
+        attributes->'collaborators' || ${JSON.stringify(
+          Object.fromEntries(people.map(({ id }) => [id, 'viewer']))
+        )}::jsonb) WHERE id = ${f.spaceId}`.execute(database);
+    await setMembers([leaver, reader, narrow, member, former]);
+    for (const [person, role, include_everything] of [
+      [f.viewer, 'editor', true],
+      [f.outsider, 'editor', true],
+      [leaver, 'editor', true],
+      [reader, 'viewer', true],
+      [narrow, 'editor', false],
+    ] as const)
       await database
         .insertInto('page_shares')
         .values({
           page_id: top,
-          viewer_id: viewer.id,
-          role: 'editor',
-          include_everything: true,
+          viewer_id: person.id,
+          role,
+          include_everything,
         })
         .execute();
-    }
-    const accepted = await write(child, 'held-edit');
-    const denied = await write(child, 'outside-edit');
+    const group = await createGroup(f, [member.id, former.id]);
+    await grant(f, group, top, 'editor');
+    await database
+      .updateTable('workspace_group_grants')
+      .set({ include_everything: true })
+      .where('group_id', '=', group)
+      .execute();
+
+    const edits = new Map<Person, Change[]>();
+    for (const person of [
+      f.viewer,
+      member,
+      f.outsider,
+      leaver,
+      reader,
+      narrow,
+      former,
+    ])
+      edits.set(person, [
+        await write(child, `by-${person.id}`),
+        await rename(child, `By ${person.id}`),
+        create(generateId(IdType.Page), child),
+      ]);
     await f.remove(top);
     await f.collect(top);
-    expect(await send(f, [denied], f.outsider)).toEqual([FORBIDDEN]);
-    expect(await send(f, [accepted], f.viewer)).toEqual([OK]);
+    await sql`UPDATE nodes SET attributes = attributes
+      #- ${`{collaborators,${leaver.id}}`}::text[]
+      WHERE id = ${f.spaceId}`.execute(database);
+    await database
+      .deleteFrom('workspace_group_members')
+      .where('user_id', '=', former.id)
+      .execute();
+
+    const taken = [f.viewer, member];
+    for (const [person, changes] of edits)
+      expect(await send(f, changes, person)).toEqual(
+        taken.includes(person)
+          ? [OK, OK, CREATED]
+          : [FORBIDDEN, FORBIDDEN, FORBIDDEN]
+      );
     expect((await f.restore(top)).body?.status).toBe('restored');
-    const blocks = await readBlocks(child);
-    expect(blocks).toHaveProperty('held-edit');
-    expect(blocks).not.toHaveProperty('outside-edit');
+    expect(
+      Object.keys(await readBlocks(child)).filter((id) => id.startsWith('by-'))
+    ).toEqual(expect.arrayContaining(taken.map(({ id }) => `by-${id}`)));
+    expect(
+      Object.keys(await readBlocks(child)).filter((id) => id.startsWith('by-'))
+    ).toHaveLength(taken.length);
+    // Both changed it at once, and one of the two names stays.
+    expect(taken.map(({ id }) => `By ${id}`)).toContain(await nameOf(child));
   });
 
   it('is there once the page is restored, and not before', async () => {

@@ -129,7 +129,7 @@ const readableCandidate = ({
             select 1 from public.page_shares s
             where s.page_id = a.id and s.viewer_id = ${userId}
           )
-        )), false) as shared
+        )) and bool_or(a.id = n.root_id), false) as shared
       from ancestors a
     ) access
     where n.id = c.id and n.workspace_id = ${workspaceId}

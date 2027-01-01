@@ -63,8 +63,7 @@ type HeldNode = {
   node: SelectNode;
   /** From the Space down to the node, as it was. */
   tree: SelectNode[];
-  retained: SelectDeletedNode[];
-  /** With what their groups give them there. */
+  /** With what their groups, and the shares it had, give them there. */
   workspace: WorkspaceContext;
 };
 
@@ -78,6 +77,62 @@ export const isBeingDeleted = async (tree: SelectNode[]): Promise<boolean> => {
     .where('id', '=', parentId)
     .executeTakeFirst();
   return !!parent;
+};
+
+/**
+ * The pages among these that were shared with the person to edit, with all
+ * below them. As on a live page, that counts only for who can see the Space
+ * now. It is for late edits: nobody can open anything in the trash with it.
+ */
+const readKeptPageRoles = async (
+  trx: Trx,
+  workspace: WorkspaceContext,
+  deletion: SelectNodeDeletion,
+  space: SelectNode,
+  rows: SelectDeletedNode[]
+): Promise<GroupRoles> => {
+  if (space.type !== 'space' || space.id === deletion.node_id) return {};
+  const { id: userId } = workspace.user;
+  const toEdit = (share: { role: string; include_everything?: boolean }) =>
+    share.include_everything && share.role === 'editor';
+  const pages = rows.filter(({ attributes }) => attributes.type === 'page');
+  const shared = pages.flatMap(({ id, page_shares }) =>
+    (page_shares ?? [])
+      .filter((share) => share.viewer_id === userId && toEdit(share))
+      .map(({ role }) => ({ page_id: id, role }))
+  );
+  const grants = pages.flatMap(({ id, group_grants }) =>
+    (group_grants ?? [])
+      .filter(toEdit)
+      .map(({ role, group_id }) => ({ page_id: id, role, groupId: group_id }))
+  );
+  if (!shared.length && !grants.length) return {};
+
+  const spaceRoles = await getUserSpaceGroupRoles(
+    workspace.id,
+    userId,
+    trx,
+    true
+  );
+  if (!extractNodeRole(mapNode(space), userId, spaceRoles)) return {};
+  const groups = grants.length
+    ? await trx
+        .selectFrom('workspace_group_members')
+        .select('group_id')
+        .where('workspace_id', '=', workspace.id)
+        .where('user_id', '=', userId)
+        .where('group_id', 'in', [
+          ...new Set(grants.map(({ groupId }) => groupId)),
+        ])
+        .where('created_at', '<=', deletion.deleted_at)
+        .forShare()
+        .execute()
+    : [];
+  const groupIds = new Set(groups.map(({ group_id }) => group_id));
+  return getPageRoles([
+    ...shared,
+    ...grants.filter(({ groupId }) => groupIds.has(groupId)),
+  ]);
 };
 
 const readHeldNode = async (
@@ -118,15 +173,21 @@ const readHeldNode = async (
   const tree = [...place.above, ...rows.map(asNode)];
   if (!config.chat.enabled && isInConversation(tree.map(({ id }) => id)))
     return null;
+  const sharedRoles = await readKeptPageRoles(
+    trx,
+    workspace,
+    deletion,
+    tree[0]!,
+    rows
+  );
   return {
     trx,
     deletion,
     node: asNode(held),
     tree,
-    retained: rows,
     workspace: {
       ...workspace,
-      user: { ...user, groupRoles: place.groupRoles },
+      user: { ...user, groupRoles: { ...place.groupRoles, ...sharedRoles } },
     },
   };
 };
@@ -165,70 +226,6 @@ const writeHeld = async (
   });
 };
 
-// A retained grant can keep a queued body edit, but only inside a Space the
-// author can still open. It does not grant access to anything in the trash.
-const readRetainedPageRoles = async (held: HeldNode): Promise<GroupRoles> => {
-  const { deletion, node, retained, tree, trx, workspace } = held;
-  const space = tree[0];
-  if (
-    node.type !== 'page' ||
-    space?.type !== 'space' ||
-    space.id !== deletion.root_id ||
-    space.id === deletion.node_id
-  )
-    return {};
-
-  const pages = retained.filter((part) => part.attributes.type === 'page');
-  const grants = pages.flatMap((page) =>
-    (page.group_grants ?? [])
-      .filter((grant) => grant.include_everything && grant.role === 'editor')
-      .map((grant) => ({
-        page_id: page.id,
-        role: grant.role,
-        groupId: grant.group_id,
-      }))
-  );
-  const direct = pages.flatMap((page) =>
-    (page.page_shares ?? [])
-      .filter(
-        (share) =>
-          share.include_everything &&
-          share.role === 'editor' &&
-          share.viewer_id === workspace.user.id
-      )
-      .map((share) => ({ page_id: page.id, role: share.role }))
-  );
-  if (!direct.length && !grants.length) return {};
-
-  const spaceRoles = await getUserSpaceGroupRoles(
-    workspace.id,
-    workspace.user.id,
-    trx,
-    true
-  );
-  if (!extractNodeRole(mapNode(space), workspace.user.id, spaceRoles))
-    return {};
-
-  const memberships = grants.length
-    ? await trx
-        .selectFrom('workspace_group_members')
-        .select('group_id')
-        .where('workspace_id', '=', workspace.id)
-        .where('user_id', '=', workspace.user.id)
-        .where('group_id', 'in', [
-          ...new Set(grants.map(({ groupId }) => groupId)),
-        ])
-        .where('created_at', '<=', deletion.deleted_at)
-        .forShare()
-        .execute()
-    : [];
-  const groups = new Set(memberships.map(({ group_id }) => group_id));
-  return getPageRoles([
-    ...direct,
-    ...grants.filter(({ groupId }) => groups.has(groupId)),
-  ]);
-};
-
 export const editDeletedDocument = (
   workspace: WorkspaceContext,
   mutation: UpdateDocumentMutationData
@@ -237,21 +234,14 @@ export const editDeletedDocument = (
     const { trx, deletion, node, tree } = held;
     const model = getNodeModel(node.type);
     if (!model.documentSchema) return MutationStatus.NOT_FOUND;
-    const user = { ...held.workspace.user, workspaceId: workspace.id };
-    const context = { user, node: mapNode(node), tree: tree.map(mapNode) };
-    if (!model.canUpdateDocument(context)) {
-      const retainedRoles = await readRetainedPageRoles(held);
-      if (
-        !model.canUpdateDocument({
-          ...context,
-          user: {
-            ...user,
-            groupRoles: { ...user.groupRoles, ...retainedRoles },
-          },
-        })
-      )
-        return MutationStatus.FORBIDDEN;
-    }
+    if (
+      !model.canUpdateDocument({
+        user: { ...held.workspace.user, workspaceId: workspace.id },
+        node: mapNode(node),
+        tree: tree.map(mapNode),
+      })
+    )
+      return MutationStatus.FORBIDDEN;
     // Two of the same can have waited for each other.
     const known = await trx
       .selectFrom('document_updates')
