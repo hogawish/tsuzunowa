@@ -14,6 +14,7 @@
     "test:seed": "tsx --test \"src/seed/**/*.test.ts\"",
     "notion:bulk": "tsx notion-bulk/cli.ts",
     "notion:check-page": "tsx notion-bulk/page-check-cli.ts",
+    "notion:redo-page": "tsx notion-bulk/page-redo-cli.ts",
     "test:notion-bulk": "tsx --test \"notion-bulk/*.test.ts\"",
     "invite": "tsx invite/cli.ts",
     "test:invite": "tsx --test \"invite/*.test.ts\""

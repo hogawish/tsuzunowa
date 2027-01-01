@@ -21,6 +21,8 @@ import type {
   IpRange,
   IpRestrictionAction,
   IpRestrictionState,
+  ProviderChangeAction,
+  SignInProviderSettings,
   SpaceDownloads,
   StoredResults,
 } from '@colanode/core';
@@ -37,7 +39,10 @@ import {
 } from '@colanode/core';
 import type { AccountVerificationType } from '@colanode/server/lib/config/account';
 import type { ReviewSnapshot } from '@colanode/server/lib/content-review';
-import { AccountAttributes } from '@colanode/server/types/accounts';
+import {
+  AccountAttributes,
+  type SignInMethod,
+} from '@colanode/server/types/accounts';
 
 interface AccountTable {
   id: ColumnType<string, string, never>;
@@ -73,6 +78,20 @@ interface DeviceTable {
   ip: ColumnType<string | null, string | null, string | null>;
   created_at: ColumnType<Date, Date, never>;
   synced_at: ColumnType<Date | null, Date | null, Date>;
+  /** How this session began. Null for sessions older than this column. */
+  sign_in_method: ColumnType<
+    SignInMethod | null,
+    SignInMethod | null | undefined,
+    never
+  >;
+  /** The connection to the provider that this session was confirmed with. */
+  provider_connection_id: ColumnType<
+    string | null,
+    string | null | undefined,
+    string
+  >;
+  provider_confirmed_at: ColumnType<Date | null, Date | null | undefined, Date>;
+  expires_at: ColumnType<Date | null, Date | null | undefined, never>;
 }
 
 export type SelectDevice = Selectable<DeviceTable>;
@@ -156,6 +175,7 @@ interface NodeUpdateTable {
   revision: ColumnType<string, never, never>;
   data: ColumnType<Uint8Array, Uint8Array, Uint8Array>;
   created_at: ColumnType<Date, Date, never>;
+  received_at: ColumnType<Date | null, never, never>;
   created_by: ColumnType<string, string, never>;
   merged_updates: ColumnType<
     UpdateMergeMetadata[] | null,
@@ -347,6 +367,7 @@ interface DocumentUpdateTable {
   revision: ColumnType<string, never, never>;
   data: ColumnType<Uint8Array, Uint8Array, Uint8Array>;
   created_at: ColumnType<Date, Date, never>;
+  received_at: ColumnType<Date | null, never, never>;
   created_by: ColumnType<string, string, never>;
   merged_updates: ColumnType<
     UpdateMergeMetadata[] | null,
@@ -785,6 +806,63 @@ export interface DatabaseSchema {
     id: number;
     policy: JSONColumnType<BrowserStoragePolicy, string, string>;
     version: number;
+  };
+  sign_in_provider: {
+    id: ColumnType<number, never, never>;
+    version: ColumnType<number, never, number>;
+    active: JSONColumnType<
+      SignInProviderSettings | null,
+      string | null,
+      string | null
+    >;
+    /** Changes whenever earlier sign-ins no longer say enough. */
+    connection_id: string | null;
+    secret: string | null;
+    secret_set_at: Date | null;
+    draft: JSONColumnType<
+      SignInProviderSettings | null,
+      string | null,
+      string | null
+    >;
+    draft_secret: string | null;
+    draft_version: ColumnType<number, never, number>;
+  };
+  account_identities: {
+    account_id: string;
+    issuer: string;
+    subject: string;
+    /** The number other parts of the provider know this person by. */
+    stable_id: string;
+    linked_at: Date;
+    linked_by: string | null;
+    last_sign_in_at: Date;
+    last_connection_id: string;
+  };
+  account_link_requests: {
+    id: string;
+    issuer: string;
+    subject: string;
+    stable_id: string;
+    name: string | null;
+    email: string;
+    /** Whether the settings rely on addresses like this one. */
+    email_trusted: boolean;
+    connection_id: string;
+    requested_at: Date;
+  };
+  operator_sign_in_links: {
+    account_id: string;
+    token_hash: string;
+    created_at: Date;
+    expires_at: Date;
+  };
+  sign_in_provider_audit: {
+    sequence: GeneratedAlways<number>;
+    action: ProviderChangeAction;
+    actor_account_id: string | null;
+    subject_account_id: string | null;
+    fields: JSONColumnType<string[], string, never>;
+    changed_at: Generated<Date>;
   };
   ip_restriction_settings: {
     id: number;

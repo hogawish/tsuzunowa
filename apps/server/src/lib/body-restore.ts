@@ -15,9 +15,12 @@ import {
 
 type Blocks = Record<string, Block>;
 
+export const blockText = (block: Block) =>
+  block.content?.map((leaf) => leaf.text ?? '').join('') ?? '';
+
 const summarize = (block: Block) => ({
   type: block.type,
-  text: block.content?.map((leaf) => leaf.text ?? '').join('') ?? '',
+  text: blockText(block),
 });
 
 const sameContent = (a: Block, b: Block) =>

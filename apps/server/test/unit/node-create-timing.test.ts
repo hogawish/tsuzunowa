@@ -15,6 +15,7 @@ import { createNodeTombstonesTable } from '@colanode/server/data/migrations/0000
 import { createNodePathsTable } from '@colanode/server/data/migrations/00010-create-node-paths-table';
 import { coordinateNodePathWrites } from '@colanode/server/data/migrations/00046-coordinate-node-path-writes';
 import { createNodesMetadataIndex } from '@colanode/server/data/migrations/00052-create-nodes-metadata-index';
+import { createDeletedNodes } from '@colanode/server/data/migrations/00100-create-deleted-nodes';
 import {
   NodeCreateTiming,
   nodeTiming,
@@ -64,6 +65,7 @@ beforeAll(async () => {
   await createNodeUpdatesTable.up!(db);
   await createNodePathsTable.up!(db);
   await createNodeTombstonesTable.up!(db);
+  await createDeletedNodes.up!(db);
   await coordinateNodePathWrites.up!(db);
   await createNodesMetadataIndex.up!(db);
   await db
@@ -138,7 +140,7 @@ it('keeps ordered results and writes only once when the successful suffix is rep
   const denied = page(generateId(IdType.Page));
   expect(await post([first, denied, last])).toEqual([
     { id: first.id, status: 201 },
-    { id: denied.id, status: 403 },
+    { id: denied.id, status: 404 },
     { id: last.id, status: 201 },
   ]);
   const replay = page(root);
@@ -166,12 +168,12 @@ it('keeps ordered results and writes only once when the successful suffix is rep
     stages: {
       groupRoles: { count: 1 },
       existing: { count: 3 },
-      writePolicy: { count: 3 },
-      ancestors: { count: 2 },
+      writePolicy: { count: 2 },
+      ancestors: { count: 3 },
       insertUpdate: { count: 2 },
       insertNode: { count: 2 },
       publish: { count: 2 },
-      acquire: { count: 10 },
+      acquire: { count: 11 },
       commit: { count: 2 },
     },
   });

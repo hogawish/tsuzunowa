@@ -172,7 +172,12 @@ it('stays signed in when the server closes the connection', async () => {
   const socket = new AccountSocket({
     id: 'account',
     token: 'token',
-    server: { isAvailable: true, socketBaseUrl: 'wss://example.test', sync },
+    server: {
+      isAvailable: true,
+      retryAt: 0,
+      socketBaseUrl: 'wss://example.test',
+      sync,
+    },
     client: { post: () => ({ json: async () => ({ id: 'ticket' }) }) },
     requireReauthentication,
   } as never);
@@ -194,7 +199,11 @@ it('reports a new connection that does not open', async () => {
   const socket = new AccountSocket({
     id: 'account',
     token: 'token',
-    server: { isAvailable: true, socketBaseUrl: 'wss://example.test' },
+    server: {
+      isAvailable: true,
+      retryAt: 0,
+      socketBaseUrl: 'wss://example.test',
+    },
     client: { post: () => ({ json: async () => ({ id: 'ticket' }) }) },
   } as never);
   expect(await socket.testConnection(200)).toBe(false);

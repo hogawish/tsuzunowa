@@ -121,6 +121,7 @@ const setup = async () => {
   expect(migration.error).toBeUndefined();
 
   const server = createServer();
+  const serverInfo = { isAvailable: true, keepsDeleted: false };
   /** The app as it starts, on what the device holds. */
   const start = () => {
     const workspace = {
@@ -132,7 +133,8 @@ const setup = async () => {
       fetchesNodeStates: true,
       account: {
         token: 'token',
-        server: { isAvailable: true },
+        server: serverInfo,
+        socket: { wake: () => undefined },
         client: {
           post: (url: string, { json }: { json: object }) => ({
             json: async () => server.post(url, json),
@@ -174,6 +176,7 @@ const setup = async () => {
   return {
     database,
     server,
+    serverInfo,
     get nodes() {
       return app.nodes;
     },
@@ -502,21 +505,41 @@ describe('a deletion after an edit that waits', () => {
     expect(device.server.read(id).fields.a).toEqual(text('mine'));
   });
 
-  it('keeps what was written when somebody else deleted the row', async () => {
-    const id = await device.row({ a: text('a') });
-    device.server.isOnline = false;
-    await device.write(id, 'a', text('mine'));
-    await device.nodes.syncServerNodeDelete({
-      id,
-      rootId,
-      workspaceId: 'workspace',
-      deletedBy: 'other',
-      deletedAt: at,
-      revision: '99',
-    } as SyncNodeTombstoneData);
-    expect(await device.queue()).toEqual([]);
-    expect(await device.undone()).toMatchObject([
-      { type: 'node.gone', node: { fields: { a: text('mine') } } },
+  it('comes back with the edit when it is undone, and sends it', async () => {
+    const id = await edited();
+    expect(await device.nodes.undoDelete(id)).toBe(true);
+    expect((await device.read(id))!.fields.a).toEqual(text('mine'));
+    expect(await device.sync()).toBe(true);
+    expect(device.server.read(id).fields.a).toEqual(text('mine'));
+    expect(device.server.received.map(({ type }) => type)).toEqual([
+      'node.update',
     ]);
   });
+
+  it.each([false, true])(
+    'keeps what was written when somebody else deleted the row (%s)',
+    async (keepsDeleted) => {
+      device.serverInfo.keepsDeleted = keepsDeleted;
+      const id = await device.row({ a: text('a') });
+      device.server.isOnline = false;
+      await device.write(id, 'a', text('mine'));
+      await device.nodes.syncServerNodeDelete({
+        id,
+        rootId,
+        workspaceId: 'workspace',
+        deletedBy: 'other',
+        deletedAt: at,
+        revision: '99',
+      } as SyncNodeTombstoneData);
+      expect(await device.queue()).toEqual([]);
+      // It can never be sent, so it is shown at once.
+      const [copy, ...others] = await device.undone();
+      expect(copy).toMatchObject({
+        type: 'node.gone',
+        node: { fields: { a: text('mine') } },
+      });
+      expect(copy).not.toHaveProperty('isWaiting');
+      expect(others).toEqual([]);
+    }
+  );
 });

@@ -16,6 +16,10 @@ import {
   verifyOtpCode,
   withVerifiedEmail,
 } from '@colanode/server/lib/accounts';
+import {
+  holdActiveProvider,
+  requiresProvider,
+} from '@colanode/server/lib/sign-in-provider/settings';
 
 export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
   instance,
@@ -59,7 +63,11 @@ export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
             .$if(manual, (q) => q.where('status', '!=', AccountStatus.Pending))
             .forUpdate()
             .executeTakeFirst();
-          if (!account) return null;
+          if (
+            !account ||
+            (await requiresProvider(account, await holdActiveProvider(tx), tx))
+          )
+            return null;
           await tx
             .updateTable('accounts')
             .set({

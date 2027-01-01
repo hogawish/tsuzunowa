@@ -1,5 +1,5 @@
 // Modified: explicit bulk edit/delete for the rows selected in the current table.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import type { LocalRecordNode } from '@colanode/client/types';
@@ -23,7 +23,7 @@ import {
   bulkEditableField,
   bulkFieldValue,
 } from '@colanode/ui/lib/record-bulk';
-import { restoreNote } from '@colanode/ui/lib/trash';
+import { offerUndo } from '@colanode/ui/lib/trash';
 
 export const TableBulkActions = ({
   records,
@@ -36,7 +36,7 @@ export const TableBulkActions = ({
 }) => {
   const workspace = useWorkspace();
   const database = useDatabase();
-  const days = useServer().attributes?.trashDays;
+  const isKept = !!useServer().attributes?.trashDays;
   const [dialog, setDialog] = useState<'edit' | 'delete' | null>(null);
   const [fieldId, setFieldId] = useState('');
   const [value, setValue] = useState('');
@@ -44,12 +44,6 @@ export const TableBulkActions = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [showExport, setShowExport] = useState(false);
-  useEffect(() => {
-    if (request) {
-      setError('');
-      setDialog(request.action);
-    }
-  }, [request]);
   const fields = database.fields.filter(bulkEditableField);
   const field = fields.find((field) => field.id === fieldId);
   const canEdit = records.every(
@@ -71,11 +65,11 @@ export const TableBulkActions = ({
       )
   );
 
-  const run = async () => {
+  const run = async (action: 'edit' | 'delete') => {
     if (
       busy ||
       records.length === 0 ||
-      (dialog === 'edit' ? !canEdit : !canDelete)
+      (action === 'edit' ? !canEdit : !canDelete)
     )
       return;
     const targets = [...records];
@@ -84,7 +78,7 @@ export const TableBulkActions = ({
     setError('');
     let nextValue;
     try {
-      if (dialog === 'edit') {
+      if (action === 'edit') {
         if (!field) throw new Error('Choose a field.');
         nextValue = bulkFieldValue(field, value, clear);
       }
@@ -96,7 +90,7 @@ export const TableBulkActions = ({
     for (const record of targets) {
       try {
         const result =
-          dialog === 'delete'
+          action === 'delete'
             ? await window.colanode.executeMutation({
                 type: 'node.delete',
                 userId: workspace.userId,
@@ -121,18 +115,47 @@ export const TableBulkActions = ({
     }
     setBusy(false);
     clearSelection(completed);
-    if (failures.length) {
+    const isUndoable = action === 'delete' && isKept;
+    if (isUndoable && completed.size > 0)
+      offerUndo(
+        `Deleted ${completed.size} ${completed.size === 1 ? 'row' : 'rows'}`,
+        workspace.userId,
+        [...completed]
+      );
+    if (failures.length && isUndoable) {
+      toast.error(
+        `${failures.length} row(s) could not be deleted.\n${failures.slice(0, 3).join('\n')}`
+      );
+    } else if (failures.length) {
       setError(
         `${completed.size} succeeded; ${failures.length} failed.\n${failures.join('\n')}`
       );
       toast.error(`${failures.length} row(s) could not be changed.`);
-    } else {
+    } else if (!isUndoable) {
       setDialog(null);
       toast.success(
-        `${completed.size} row(s) ${dialog === 'delete' ? 'deleted' : 'updated'}.`
+        `${completed.size} row(s) ${action === 'delete' ? 'deleted' : 'updated'}.`
       );
     }
   };
+
+  const start = (action: 'edit' | 'delete') => {
+    setError('');
+    // What can be taken back needs no question first.
+    if (action === 'delete' && isKept && canDelete) void run(action);
+    else setDialog(action);
+  };
+  const startRef = useRef(start);
+  useEffect(() => {
+    startRef.current = start;
+  });
+  // One from before this was shown is over.
+  const handled = useRef(request);
+  useEffect(() => {
+    if (!request || request === handled.current) return;
+    handled.current = request;
+    startRef.current(request.action);
+  }, [request]);
 
   if (database.shared || (records.length === 0 && !dialog)) return null;
   return (
@@ -142,15 +165,16 @@ export const TableBulkActions = ({
         role="toolbar"
         aria-label="Selected rows"
       >
-        <span className="text-sm">{records.length} selected</span>
+        <span className="text-sm">
+          {busy && !dialog && !showExport
+            ? 'Deleting…'
+            : `${records.length} selected`}
+        </span>
         <Button
           size="sm"
           variant="outline"
           disabled={busy || !canEdit || fields.length === 0}
-          onClick={() => {
-            setError('');
-            setDialog('edit');
-          }}
+          onClick={() => start('edit')}
         >
           Edit selected
         </Button>
@@ -158,10 +182,7 @@ export const TableBulkActions = ({
           size="sm"
           variant="outline"
           disabled={busy || !canDelete}
-          onClick={() => {
-            setError('');
-            setDialog('delete');
-          }}
+          onClick={() => start('delete')}
         >
           Delete selected
         </Button>
@@ -234,7 +255,7 @@ export const TableBulkActions = ({
             </DialogTitle>
             <DialogDescription>
               {dialog === 'delete'
-                ? `These records and their contents will be deleted. ${days ? restoreNote(days, 'them') : 'This cannot be undone from this table.'}`
+                ? 'These records and their contents will be deleted. This cannot be undone from this table.'
                 : 'Set one field to the same value for every selected row. Other fields and page contents stay as they are.'}
             </DialogDescription>
           </DialogHeader>
@@ -371,7 +392,7 @@ export const TableBulkActions = ({
                 records.length === 0 ||
                 (dialog === 'edit' ? !field || !canEdit : !canDelete)
               }
-              onClick={run}
+              onClick={() => dialog && void run(dialog)}
             >
               {busy
                 ? 'Working…'

@@ -34,6 +34,7 @@ import { DesktopKyselyService } from '@colanode/desktop/main/kysely-service';
 import { DesktopPathService } from '@colanode/desktop/main/path-service';
 import { preservePreviewProfile } from '@colanode/desktop/main/profile';
 import { handleLocalRequest } from '@colanode/desktop/main/protocols';
+import { ProviderSignInService } from '@colanode/desktop/main/provider-sign-in';
 import { createDesktopStartup } from '@colanode/desktop/main/startup';
 
 const appMeta: AppMeta = {
@@ -57,6 +58,18 @@ const openExternalUrl = (address: string) => {
   const url = readOpenableUrl(address);
   if (url) void shell.openExternal(url);
 };
+
+const providerSignIn = new ProviderSignInService(
+  openExternalUrl,
+  (address) =>
+    !!app
+      ?.getServers()
+      .some(
+        (server) =>
+          address === server.server.attributes.signInProvider?.startUrl ||
+          address === `${server.httpBaseUrl}/v1/auth/provider/start`
+      )
+);
 
 electronApp.setName('Tsuzunowa');
 electronApp.setAppUserModelId('com.colanode.desktop');
@@ -359,6 +372,14 @@ ipcMain.handle(
 ipcMain.handle('open-external-url', (_, url: string) => {
   openExternalUrl(url);
 });
+
+ipcMain.handle('provider-sign-in-prepare', () => providerSignIn.prepare());
+ipcMain.handle('provider-sign-in-open', (_, input) =>
+  providerSignIn.open(input)
+);
+ipcMain.handle('provider-sign-in-cancel', (_, id: string) =>
+  providerSignIn.cancel(id)
+);
 
 ipcMain.handle('show-item-in-folder', (_, path: string) => {
   shell.showItemInFolder(path);

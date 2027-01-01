@@ -41,6 +41,12 @@ function awaitingApproval(tx: Transaction<DatabaseSchema>) {
       eb.or([
         eb('password', 'is not', null),
         sql<boolean>`coalesce(attributes->>'googleId', '') <> ''`,
+        eb.exists(
+          eb
+            .selectFrom('account_identities')
+            .select('account_id')
+            .whereRef('account_id', '=', 'accounts.id')
+        ),
       ])
     );
 }
@@ -196,7 +202,14 @@ export const accountApprovalRoutes: FastifyPluginCallbackZod = (
         }
         if (
           target.status !== AccountStatus.Unverified ||
-          (!target.password && !target.attributes?.googleId)
+          (!target.password &&
+            !target.attributes?.googleId &&
+            !(await tx
+              .selectFrom('account_identities')
+              .select('account_id')
+              .where('account_id', '=', accountId)
+              .limit(1)
+              .executeTakeFirst()))
         )
           return { type: 'unavailable' } as const;
         const approvedAt = new Date();
