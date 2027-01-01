@@ -329,27 +329,45 @@ it('shares no read between streams that leave out different things', async () =>
   expect(reads).toHaveBeenCalledTimes(2);
 });
 
-it('reads again when a read failed, and lets the others go on', async () => {
-  const space = await createSpace(2);
-  const devices = [
-    space.connect(0),
-    space.connect(1, { input: { archives: true } }),
-  ];
-  await vi.waitFor(() =>
-    expect(devices.every((device) => device.isCaughtUp())).toBe(true)
-  );
-  await settle(400);
-  vi.spyOn(
-    NodeUpdatesSynchronizer.prototype as unknown as Reads,
-    'readItems'
-  ).mockRejectedValueOnce(new Error('lost'));
-  await space.createPage();
-  await space.publish();
-  expect(devices[1]!.received.at(-1)!.items).toHaveLength(1);
-  // No other event follows.
-  const all = await space.allRevisions();
-  await vi.waitFor(() => expect(devices[0]!.revisions).toEqual(all), 3_000);
-});
+it.each([
+  [0, 1],
+  [1, 0],
+])(
+  'reads again when a read failed for %i, and lets %i go on',
+  async (failing, other) => {
+    const space = await createSpace(2);
+    const devices = [
+      space.connect(0),
+      space.connect(1, { input: { archives: true } }),
+    ];
+    await vi.waitFor(() =>
+      expect(devices.every((device) => device.isCaughtUp())).toBe(true)
+    );
+    await settle(400);
+    // They are read for in the order in which they came to wait, which differs.
+    const reads = NodeUpdatesSynchronizer.prototype as unknown as Reads;
+    const readItems = reads.readItems;
+    let fails = true;
+    vi.spyOn(reads, 'readItems').mockImplementation(async function (
+      this: NodeUpdatesSynchronizer
+    ) {
+      if (fails && this.user.userId === space.members[failing]!.user.id) {
+        fails = false;
+        throw new Error('lost');
+      }
+      return readItems.call(this);
+    });
+    await space.createPage();
+    await space.publish();
+    expect(devices[other]!.received.at(-1)!.items).toHaveLength(1);
+    // No other event follows.
+    const all = await space.allRevisions();
+    await vi.waitFor(
+      () => expect(devices[failing]!.revisions).toEqual(all),
+      3_000
+    );
+  }
+);
 
 it('sends the states with the updates to those who ask for them', async () => {
   const space = await createSpace(3);
