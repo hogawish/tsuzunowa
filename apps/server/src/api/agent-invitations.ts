@@ -16,6 +16,7 @@ import {
 } from '@colanode/server/lib/agent-management';
 import { accountStatusBeforeSuspension } from '@colanode/server/lib/account-suspension';
 import { agentId, recordAgentEvent } from '@colanode/server/lib/agent-keys';
+import { guardAgentRequests } from '@colanode/server/lib/agent-requests';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { getOrCreateInvitationAccount } from '@colanode/server/lib/workspace-invitations';
 import { eventBus } from '@colanode/server/lib/event-bus';
@@ -24,7 +25,6 @@ import {
   publishClearedAccess,
 } from '@colanode/server/lib/member-access';
 import { jobService } from '@colanode/server/services/job-service';
-import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
 
 const workspace = z.object({ workspaceId: agentId });
 const member = workspace.extend({ userId: agentId });
@@ -36,11 +36,7 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
   _,
   done
 ) => {
-  instance.addHook('onRequest', async (request, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    if (await isDeviceApiRateLimited('agent-ip:' + request.ip))
-      return reply.code(429).send({ message: 'Too many Agent API requests.' });
-  });
+  guardAgentRequests(instance);
   instance.get(
     '/workspaces/:workspaceId/invitations',
     { schema: { params: workspace } },

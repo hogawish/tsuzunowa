@@ -52,6 +52,9 @@ flowchart TB
   VK --- V4
 ```
 
+The server counts an agent's requests by API key. Without a key it has confirmed,
+it counts them by address. See [Agent API keys](agent-api-keys.md#number-of-requests).
+
 The cylinders are volumes: data that stays when a container is replaced. `web`
 and `server` share the `gateway` network. `server` reaches `postgres` and
 `valkey` over the default network, which `web` is not on.
@@ -261,6 +264,16 @@ sequenceDiagram
   that time. It is kept in `metadata`, so that another tab or a reload waits as
   well. Signing out stops all tries as it begins. See
   [`account-socket.ts`](../packages/client/src/services/accounts/account-socket.ts).
+- **A device notices when another server answers at the same address.** A server
+  has a random `instanceId`, made with its database and kept in backups of it.
+  `/config` tells it to everyone. The device notes for each account which server
+  last let it in, and signs the account out when that is no longer the one that
+  answers. What was saved is not shown then. It is removed once the person has
+  signed in to the new server, unless something in it was never sent. An answer
+  that is missing, or does not say, changes nothing. See
+  [`previous-server.ts`](../packages/client/src/services/accounts/previous-server.ts).
+  The `identity` volume is for something else: it keeps two servers with a copy
+  of the same database from writing to one external storage.
 - **A device compares once what it has with the server.** This brings back what
   it missed before the server did that. See
   [`sync-repair-service.ts`](../packages/client/src/services/workspaces/sync-repair-service.ts).

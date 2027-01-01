@@ -1,4 +1,5 @@
 import type { AgentScopes } from '@colanode/server/lib/agent-keys';
+import { config } from '@colanode/server/lib/config';
 
 import { buildTestApp } from './app';
 import {
@@ -18,7 +19,8 @@ export const seedAgent = async (
   /** The first two numbers of the addresses that this file sends from. */
   network: string
 ) => {
-  // One address may only send so many requests in a while.
+  // One key and one address may only send so many requests in a while.
+  config.rateLimits.deviceApi = { limit: 10_000, window: 60 };
   let sent = 0;
   const nextAddress = () =>
     `${network}.${Math.floor(++sent / 250)}.${(sent % 250) + 1}`;
@@ -35,7 +37,7 @@ export const seedAgent = async (
   const hidden = await createSpaceNode(place);
   const device = await createDevice({ accountId: account.id });
 
-  const issue = async (scopes: AgentScopes) => {
+  const issueToken = async (scopes: AgentScopes): Promise<string> => {
     const response = await app.inject({
       method: 'POST',
       url: '/client/v1/accounts/agent-keys',
@@ -51,7 +53,10 @@ export const seedAgent = async (
       },
     });
     if (response.statusCode !== 201) throw new Error(response.body);
-    const headers = buildAuthHeader(response.json().token);
+    return response.json().token;
+  };
+  const issue = async (scopes: AgentScopes) => {
+    const headers = buildAuthHeader(await issueToken(scopes));
     return (method: Method, path: string, payload?: object) =>
       app.inject({
         method,
@@ -66,6 +71,7 @@ export const seedAgent = async (
     userId: user.id,
     space,
     hidden,
+    issueToken,
     write: await issue({ [space]: 'write' }),
     read: await issue({ [space]: 'read' }),
     everywhere: await issue({ [space]: 'write', [hidden]: 'write' }),
