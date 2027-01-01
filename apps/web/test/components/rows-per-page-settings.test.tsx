@@ -47,6 +47,7 @@ vi.mock('@colanode/ui/components/databases/view-rename-input', () => ({
   ViewRenameInput: () => null,
 }));
 vi.mock('@colanode/ui/components/nodes/node-delete-dialog', () => ({
+  useNodeDelete: () => () => {},
   NodeDeleteDialog: () => null,
 }));
 vi.mock('@colanode/ui/components/app/app-appearance-breadcrumb', () => ({

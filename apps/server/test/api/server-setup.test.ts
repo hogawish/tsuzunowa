@@ -48,10 +48,10 @@ import {
   announceSetup,
   describeSetupLink,
   prepareSetup,
-  readWebAddress,
   renewSetupToken,
 } from '@colanode/server/lib/server-setup';
 import { isAwaitingSetup } from '@colanode/server/lib/server-setup-state';
+import { readWebAddress } from '@colanode/server/lib/web-address';
 import { jobService } from '@colanode/server/services/job-service';
 
 import { buildTestApp } from '../helpers/app';

@@ -7,7 +7,10 @@ import { SelectDocumentUpdate } from '@colanode/server/data/schema';
 import { JobHandler } from '@colanode/server/jobs';
 import { config } from '@colanode/server/lib/config';
 import { fetchCounter, setCounter } from '@colanode/server/lib/counters';
-import { updatesMergeCutoff } from '@colanode/server/lib/document-history-retention';
+import {
+  updateReceivedAt,
+  updatesMergeCutoff,
+} from '@colanode/server/lib/document-history-retention';
 import { createLogger } from '@colanode/server/lib/logger';
 
 const logger = createLogger('server:job:document-updates-merge');
@@ -44,8 +47,8 @@ export const documentUpdatesMergeHandler: JobHandler<
     .selectFrom('document_updates')
     .select('revision')
     .where('revision', '>', cursor.toString())
-    .where('created_at', '>=', cutoffTime)
-    .where('created_at', '<=', new Date())
+    .where(updateReceivedAt, '>=', cutoffTime)
+    .where(updateReceivedAt, '<=', new Date())
     .orderBy('revision', 'asc')
     .limit(1)
     .executeTakeFirst();
@@ -60,7 +63,7 @@ export const documentUpdatesMergeHandler: JobHandler<
       .selectFrom('document_updates')
       .selectAll()
       .where('revision', '>', currentCursor.toString())
-      .where('created_at', '<', cutoffTime)
+      .where(updateReceivedAt, '<', cutoffTime)
       .$if(!!tooNew, (query) => query.where('revision', '<', tooNew!.revision))
       .orderBy('revision', 'asc')
       .limit(config.jobs.documentUpdatesMerge.batchSize)
@@ -128,7 +131,7 @@ const processDocumentUpdates = async (
     .where('document_id', '=', documentId)
     .where('revision', '<', firstUpdate.revision)
     .where('created_at', '>=', cutoffTime)
-    .where('created_at', '<', mergeBefore)
+    .where(updateReceivedAt, '<', mergeBefore)
     .executeTakeFirst();
 
   const allUpdates = [...documentUpdates];

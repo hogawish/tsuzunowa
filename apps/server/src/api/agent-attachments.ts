@@ -575,7 +575,7 @@ export const agentAttachmentRoutes: FastifyPluginCallbackZod = (
               }
               throw error;
             }
-            publishNodeUpdate(completed);
+            if (completed !== 'deleted') publishNodeUpdate(completed);
             // TUS bookkeeping is not part of the saved attachment. Cleanup
             // failure cannot make a successful database commit appear failed.
             try {

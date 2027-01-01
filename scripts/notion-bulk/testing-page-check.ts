@@ -2,7 +2,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { richTextContentSchema, type PageExportSnapshot } from '@colanode/core';
+import {
+  FileStatus,
+  richTextContentSchema,
+  type PageExportSnapshot,
+} from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 
 import { putMeta, withCheckpoint } from './checkpoint';
@@ -17,7 +21,7 @@ export const target = {
 export const zip = 'a'.repeat(64);
 export const notion = (n: number) => String(n).padStart(32, '0');
 
-type Item = {
+export type Item = {
   key: string;
   type: 'page' | 'database' | 'record';
   path: string;
@@ -26,7 +30,12 @@ type Item = {
   notionId?: string;
   fields?: Record<string, unknown>;
   /** Text of each paragraph, or the key of an item the block shows. */
-  body?: (string | { file: string } | { database: string; inline?: boolean })[];
+  body?: (
+    | string
+    | { text: string; href: string }
+    | { file: string }
+    | { database: string; inline?: boolean }
+  )[];
   files?: string[];
 };
 
@@ -34,7 +43,7 @@ const suffix = { page: 'pg', database: 'db', record: 'rc' };
 export const idOf = (plan: string, type: keyof typeof suffix, key: string) =>
   (plan + key).toLowerCase().replaceAll(' ', '').padEnd(26, '0') + suffix[type];
 
-const fileId = (plan: string, name: string) =>
+export const fileId = (plan: string, name: string) =>
   (plan + name).padEnd(26, '0') + 'fi';
 
 /** Writes a plan as the importer would, with IDs of its own. */
@@ -71,12 +80,33 @@ export async function writePlan(
         }),
         Number(applied)
       );
-      for (const file of item.files ?? [])
+      for (const file of item.files ?? []) {
         db.prepare('INSERT INTO files(id,owner,path,size) VALUES(?,?,?,1)').run(
           fileId(plan, file),
           id,
           'files/' + file
         );
+        db.prepare(
+          'INSERT INTO nodes(id,path,parent_id,attrs,created) VALUES(?,?,?,?,?)'
+        ).run(
+          fileId(plan, file),
+          item.path + '#file-' + file,
+          id,
+          JSON.stringify({
+            type: 'file',
+            parentId: id,
+            subtype: 'other',
+            name: file,
+            originalName: file,
+            mimeType: 'text/plain',
+            extension: '.txt',
+            size: 1,
+            version: '1',
+            status: FileStatus.Pending,
+          }),
+          Number(applied)
+        );
+      }
       if (!item.body) continue;
       const doc = new YDoc();
       doc.update(richTextContentSchema, {
@@ -92,6 +122,21 @@ export async function writePlan(
                   ...base,
                   type: 'paragraph',
                   content: [{ type: 'text', text: line }],
+                },
+              ];
+            if ('text' in line)
+              return [
+                block,
+                {
+                  ...base,
+                  type: 'paragraph',
+                  content: [
+                    {
+                      type: 'text',
+                      text: line.text,
+                      marks: [{ type: 'link', attrs: { href: line.href } }],
+                    },
+                  ],
                 },
               ];
             return [

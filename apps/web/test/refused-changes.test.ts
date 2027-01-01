@@ -11,6 +11,7 @@ import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspa
 import { buildMutationHandlerMap } from '@colanode/client/handlers/mutations';
 import { buildQueryHandlerMap } from '@colanode/client/handlers/queries';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { keepUndoneChange } from '@colanode/client/lib/undone-changes';
 import type { AppService } from '@colanode/client/services/app-service';
 import { DocumentService } from '@colanode/client/services/workspaces/document-service';
 import { KeptValueService } from '@colanode/client/services/workspaces/kept-value-service';
@@ -18,7 +19,7 @@ import { MutationService } from '@colanode/client/services/workspaces/mutation-s
 import { NodeReactionService } from '@colanode/client/services/workspaces/node-reaction-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
-import type { Event } from '@colanode/client/types';
+import type { Event, LocalNode } from '@colanode/client/types';
 import {
   BODY_FORM,
   type Block,
@@ -115,6 +116,7 @@ const setup = async () => {
     fetchesNodeStates: false,
     canReadCachedNode: async () => true,
     account: {
+      socket: { wake: () => undefined },
       id: 'account',
       token: 'token',
       server: { isAvailable: true, takesBodies: true },
@@ -449,6 +451,19 @@ describe('what the server keeps refusing', () => {
     tryAgain();
     await waitFor(async () => expect(await device.kept()).toBe(0));
     expect(await device.readBody(id)).toEqual(written);
+  });
+
+  it('says where a page is that was gone when its deletion was undone', async () => {
+    renderHook(() => useRefusedChanges('member'));
+    const node = { id: 'page', type: 'page', name: 'Minutes' } as LocalNode;
+    await keepUndoneChange(device.database, { type: 'node.undelete', node });
+    eventBus.publish({ type: 'undone.changes.added', userId: 'member' });
+    await waitFor(() =>
+      expect(notice().title).toBe(
+        'Could not undo deleting the page “Minutes”. The server had already deleted it. You can restore it from Trash.'
+      )
+    );
+    await waitFor(async () => expect(await device.kept()).toBe(0));
   });
 
   it('takes a reaction back without a notice', async () => {

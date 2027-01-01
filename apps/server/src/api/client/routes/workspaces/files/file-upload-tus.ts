@@ -18,6 +18,11 @@ import { redis } from '@colanode/server/data/redis';
 import type { CreateUpload } from '@colanode/server/data/schema';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { config } from '@colanode/server/lib/config';
+import {
+  isBeingDeleted,
+  readDeletedFilePath,
+  setDeletedFileReady,
+} from '@colanode/server/lib/deleted-node-edits';
 import { generateUrl } from '@colanode/server/lib/fastify';
 import {
   fetchNodeTree,
@@ -83,16 +88,20 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      const node = await database
-        .selectFrom('nodes')
-        .selectAll()
-        .where('id', '=', fileId)
-        .executeTakeFirst();
+      const live = await fetchNodeTree(fileId);
+      // Deleted while it was being sent, it is kept with all of it.
+      const deleted =
+        live.length === 0
+          ? await readDeletedFilePath(request.workspace, fileId)
+          : null;
+      const nodeTree = deleted?.tree ?? live;
+      const node = nodeTree.at(-1);
 
       if (
         !node ||
+        node.id !== fileId ||
         node.workspace_id !== workspaceId ||
-        !(await canReadChatNode(workspaceId, fileId))
+        (!deleted && !(await canReadChatNode(workspaceId, fileId)))
       ) {
         return reply.code(404).send({
           code: ApiErrorCode.FileNotFound,
@@ -100,9 +109,18 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      const nodeTree = await fetchNodeTree(fileId);
+      if (await isBeingDeleted(live))
+        return reply.code(503).send({
+          code: ApiErrorCode.FileUploadFailed,
+          message: 'This file is being deleted. Try again in a moment.',
+        });
+
       const tree = nodeTree.map(mapNode);
-      const role = extractNodeRole(tree, user.id, user.groupRoles);
+      const role = extractNodeRole(
+        tree,
+        user.id,
+        deleted ? deleted.groupRoles : user.groupRoles
+      );
       const requiredRole =
         tree.at(-2)?.type === 'message' ? 'collaborator' : 'editor';
       if (
@@ -363,7 +381,7 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
                       message: 'File version or upload changed.',
                     }),
                   };
-                publishNodeUpdate(completed);
+                if (completed !== 'deleted') publishNodeUpdate(completed);
               } catch (error) {
                 const pending = await readPersonalUpload(allocation);
                 if (
@@ -400,7 +418,7 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
               };
             }
 
-            const result = await updateNode({
+            let result = await updateNode({
               nodeId: fileId,
               userId: request.workspace.user.id,
               workspaceId: workspaceId,
@@ -413,6 +431,12 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
               },
             });
 
+            if (!result)
+              result = await database
+                .transaction()
+                .execute((trx) =>
+                  setDeletedFileReady(trx, workspaceId, fileId, user.id)
+                );
             if (personal ? !result : result === null) {
               throw {
                 status_code: 500,
