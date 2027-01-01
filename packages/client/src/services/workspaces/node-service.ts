@@ -41,6 +41,7 @@ import { readRetryAfter } from '@colanode/client/lib/retry-after';
 import { RequestPace, SyncWaitError } from '@colanode/client/lib/sync-wait';
 import {
   dropQueuedChanges,
+  hasUnsentWriting,
   keepUndoneChange,
   readDocumentContent,
 } from '@colanode/client/lib/undone-changes';
@@ -126,7 +127,7 @@ type ServerNodeDeletion = {
   deletedCollaborations: SelectCollaboration[];
   // Something written here and not sent was put aside for the user.
   isKept: boolean;
-  // A file that this device goes on sending once it is restored.
+  // A file that this device goes on sending.
   isStillSent: boolean;
 };
 
@@ -1267,7 +1268,7 @@ export class NodeService {
     });
 
     if (deletedNode.type === 'file') {
-      // It is sent once it is back, where it can be restored.
+      // It is sent to the end where it can be restored.
       const isStillSent =
         this.workspace.account.server.keepsDeleted &&
         (await isUploading(this.workspace.database, deletedNode.id));
@@ -2597,23 +2598,26 @@ export class NodeService {
       .where('id', '=', tombstone.id)
       .executeTakeFirst();
 
-    // What was written here and not sent yet goes away with the node, and
-    // the server would only refuse it.
-    // The same goes for values that the person was still to choose, unless they
+    // Where it can be restored, what was written here is still sent, to come
+    // back with it. Anywhere else the server would only refuse it. Values that
+    // the person was still to choose are never sent. They stay if the person
     // deleted it here themselves: they can choose once it is restored.
-    const { keepsDeleted } = this.workspace.account.server;
+    const isSent = this.workspace.account.server.keepsDeleted;
     const values =
-      deletedNode || !keepsDeleted
-        ? await takeKeptValues(trx, tombstone.id)
-        : [];
+      deletedNode || !isSent ? await takeKeptValues(trx, tombstone.id) : [];
     const isKept =
       !!deletedNode &&
-      ((await dropQueuedChanges(trx, tombstone.id)) || values.length > 0);
-    if (isKept) {
+      ((await dropQueuedChanges(trx, tombstone.id, isSent)) ||
+        values.length > 0);
+    if (
+      isKept ||
+      (deletedNode && (await hasUnsentWriting(trx, tombstone.id)))
+    ) {
       await keepUndoneChange(trx, {
         type: 'node.gone',
         node: withKeptValues(mapNode(deletedNode), values),
         content: await readDocumentContent(trx, tombstone.id),
+        ...(!isKept && { isWaiting: true }),
       });
     }
     const isUndone =
@@ -2625,7 +2629,7 @@ export class NodeService {
         type: 'node.undelete',
         node: mapNode(deletedNode),
       });
-    const isStillSent = keepsDeleted && (await isUploading(trx, tombstone.id));
+    const isStillSent = isSent && (await isUploading(trx, tombstone.id));
 
     const deletedCollaborations = await trx
       .deleteFrom('collaborations')

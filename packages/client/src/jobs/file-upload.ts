@@ -15,6 +15,7 @@ import { eventBus, mapNode, mapUpload } from '@colanode/client/lib';
 import { readAddressRefusal } from '@colanode/client/lib/ky';
 import { isNodeSynced } from '@colanode/client/lib/nodes';
 import { readRetryAfter } from '@colanode/client/lib/retry-after';
+import { hasUnsentWriting } from '@colanode/client/lib/undone-changes';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { AppService } from '@colanode/client/services/app-service';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -89,12 +90,11 @@ const isRefusedHere = (error: unknown): boolean =>
     error.originalResponse?.getBody() ?? ''
   );
 
-const isNotFound = (error: unknown): boolean =>
-  error instanceof DetailedError && error.originalResponse?.getStatus() === 404;
+const isRefusedForGood = (error: unknown): boolean =>
+  error instanceof DetailedError &&
+  [400, 403, 404].includes(error.originalResponse?.getStatus() ?? 0);
 
 const UPLOAD_RETRIES_LIMIT = 10;
-// To look again whether a file that was deleted is back.
-const RESTORED_CHECK_DELAY = ms('10 seconds');
 
 export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
   private readonly app: AppService;
@@ -131,6 +131,7 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
     }
 
     const file = await this.fetchNode(workspace, upload.file_id);
+    // One that was deleted is still sent where it can be restored.
     if (!file && !account.server.keepsDeleted) {
       await this.deleteUpload(workspace, upload.file_id);
 
@@ -148,9 +149,6 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
       };
     }
 
-    // It is sent once it is restored.
-    if (!file) return { type: 'retry', delay: RESTORED_CHECK_DELAY };
-
     if (!account.server.isAvailable) {
       return {
         type: 'retry',
@@ -158,21 +156,48 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
       };
     }
 
-    if (!isNodeSynced(file)) {
+    const isOnServer = file
+      ? isNodeSynced(file)
+      : !(await hasUnsentWriting(workspace.database, upload.file_id, [
+          'node.create',
+        ]));
+    if (!isOnServer) {
       return {
         type: 'retry',
         delay: ms('2 seconds'),
       };
     }
 
-    return this.performUpload(account, workspace, upload, file, localFile);
+    const output = await this.performUpload(
+      account,
+      workspace,
+      upload,
+      file,
+      localFile
+    );
+    // Nobody can see it or try it again here any more.
+    if (
+      output.type === 'success' &&
+      !(await this.fetchNode(workspace, upload.file_id))
+    ) {
+      await this.forgetFile(workspace, upload.file_id);
+    }
+    return output;
+  }
+
+  private async forgetFile(
+    workspace: WorkspaceService,
+    fileId: string
+  ): Promise<void> {
+    await this.deleteUpload(workspace, fileId);
+    await workspace.files.forgetSentFile(fileId);
   }
 
   private async performUpload(
     account: AccountService,
     workspace: WorkspaceService,
     upload: SelectUpload,
-    file: LocalFileNode,
+    file: LocalFileNode | undefined,
     localFile: SelectLocalFile
   ): Promise<JobOutput> {
     try {
@@ -190,7 +215,7 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
       const fileStream = await this.app.fs.readStream(localFile.path);
       await new Promise<void>((resolve, reject) => {
         const tusUpload = new Upload(fileStream, {
-          endpoint: `${account.server.httpBaseUrl}/v1/workspaces/${workspace.workspaceId}/files/${file.id}/tus`,
+          endpoint: `${account.server.httpBaseUrl}/v1/workspaces/${workspace.workspaceId}/files/${upload.file_id}/tus`,
           chunkSize: FILE_UPLOAD_PART_SIZE,
           retryDelays: [
             0,
@@ -199,10 +224,10 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
             ms('10 seconds'),
             ms('20 seconds'),
           ],
-          metadata: {
-            filename: file.name,
-            contentType: file.mimeType,
-          },
+          // The server has the name of one that was deleted.
+          metadata: file
+            ? { filename: file.name, contentType: file.mimeType }
+            : {},
           headers: {
             Authorization: `Bearer ${account.token}`,
             [ApiHeader.ClientType]: this.app.meta.type,
@@ -261,8 +286,10 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
         type: 'success',
       };
     } catch (error) {
+      // It can have been deleted or restored since the upload began.
+      const isGone = !(await this.fetchNode(workspace, upload.file_id));
       const quotaError = personalQuotaError(error);
-      if (quotaError) {
+      if (quotaError && !isGone) {
         await this.updateUpload(workspace, upload.file_id, {
           status: UploadStatus.Failed,
           completed_at: new Date().toISOString(),
@@ -286,23 +313,16 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
         return { type: 'retry', delay: wait };
       }
 
-      // The server does not take it while it is deleted, which is no failure.
-      if (
-        account.server.keepsDeleted &&
-        !(await this.fetchNode(workspace, upload.file_id))
-      ) {
-        await this.updateUpload(workspace, upload.file_id, {
-          status: UploadStatus.Pending,
-          started_at: null,
-          error_code: null,
-          error_message: null,
-        });
-        return { type: 'retry', delay: RESTORED_CHECK_DELAY };
+      // It was deleted forever, or it may not be sent any more.
+      if (!file && isGone && isRefusedForGood(error)) {
+        await this.forgetFile(workspace, upload.file_id);
+        return { type: 'cancel' };
       }
 
-      const newRetries = upload.retries + 1;
+      // Nobody would see that a deleted one failed, so it is not given up.
+      const newRetries = upload.retries + (isGone ? 0 : 1);
 
-      if (newRetries >= UPLOAD_RETRIES_LIMIT) {
+      if (!isGone && newRetries >= UPLOAD_RETRIES_LIMIT) {
         await this.updateUpload(workspace, upload.file_id, {
           status: UploadStatus.Failed,
           completed_at: new Date().toISOString(),
@@ -327,8 +347,7 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
 
       return {
         type: 'retry',
-        // The server can have deleted it before this device hears of that.
-        delay: isNotFound(error) ? RESTORED_CHECK_DELAY : ms('1 minute'),
+        delay: ms('1 minute'),
       };
     }
   }

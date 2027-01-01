@@ -17,8 +17,16 @@ export type UndoneChange =
       before: DocumentContent | null;
       after: DocumentContent;
     }
-  /** The node went away with changes that had not reached the server. */
-  | { type: 'node.gone'; node: LocalNode; content: DocumentContent | null }
+  /**
+   * The node went away with changes that had not reached the server. While
+   * those are still being sent, this waits: they may come back with the node.
+   */
+  | {
+      type: 'node.gone';
+      node: LocalNode;
+      content: DocumentContent | null;
+      isWaiting?: true;
+    }
   /** The person took back a deletion that the server had taken already. */
   | { type: 'node.undelete'; node: LocalNode };
 

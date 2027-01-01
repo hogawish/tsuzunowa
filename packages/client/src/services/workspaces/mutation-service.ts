@@ -7,8 +7,10 @@ import { mapMutation, mapNode } from '@colanode/client/lib/mappers';
 import { listNodeEdits } from '@colanode/client/lib/node-edits';
 import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import {
+  dropSentCopies,
   keepUndoneChange,
   readDocumentContent,
+  showRefusedCopies,
 } from '@colanode/client/lib/undone-changes';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import type { UndoneChange } from '@colanode/client/types/undone-changes';
@@ -360,6 +362,17 @@ export class MutationService {
     }
 
     if (revertedIds.length > 0) {
+      await showRefusedCopies(
+        this.workspace.database,
+        new Set(
+          invalidMutations
+            .map(mapMutation)
+            .filter(({ id }) => revertedIds.includes(id))
+            .map(({ data }) =>
+              'documentId' in data ? data.documentId : data.nodeId
+            )
+        )
+      );
       await this.deleteMutations(revertedIds, 'invalid');
       eventBus.publish({
         type: 'undone.changes.added',
@@ -407,6 +420,7 @@ export class MutationService {
       .execute();
     // Not before, or what is still queued would look as if it was never sent.
     for (const id of mutationIds) this.sentMutations.delete(id);
+    await dropSentCopies(this.workspace.database);
 
     const documentIds = new Set<string>();
     const syncedMutationIds: string[] = [];

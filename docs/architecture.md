@@ -378,8 +378,13 @@ lost, the node goes away again when the server says so, and a notice points to
 the Trash.
 
 What was written before the deletion is sent before it, and comes back with the
-node. A file that was not sent completely stays on the device, and the rest of it
-is sent after the restore.
+node. A file that was not sent completely stays on the device until the rest of it
+is sent, also while it is deleted.
+
+An edit that arrives after the deletion is put into what is kept, by the same
+code and checks as any other. It comes back with a restore, and never causes one.
+So a device goes on sending what was written in a page that went away, and keeps
+a hidden copy until the server has all of it. It is shown if the server refuses.
 
 - Server: [`schema.ts`](../apps/server/src/data/schema.ts) lists all tables, and
   [`migrations/`](../apps/server/src/data/migrations/) shows how they came about.
