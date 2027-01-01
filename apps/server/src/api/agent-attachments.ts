@@ -34,6 +34,7 @@ import {
   withAgentKey,
   refuseLockedPage,
 } from '@colanode/server/lib/agent-keys';
+import { guardAgentRequests } from '@colanode/server/lib/agent-requests';
 import { config } from '@colanode/server/lib/config';
 import { effectiveWorkspaceFileSizeLimit } from '@colanode/server/lib/config/workspace';
 import { persistDocumentUpdate } from '@colanode/server/lib/documents';
@@ -52,7 +53,6 @@ import {
   tusError,
   verifyStoredUploadDigest,
 } from '@colanode/server/lib/personal-uploads';
-import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
 import { storage } from '@colanode/server/lib/storage';
 import { askToWaitForRoom } from '@colanode/server/lib/storage/external/room';
 import { RedisLocker } from '@colanode/server/lib/storage/tus/redis-locker';
@@ -180,11 +180,7 @@ export const agentAttachmentRoutes: FastifyPluginCallbackZod = (
   _,
   done
 ) => {
-  instance.addHook('onRequest', async (request, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    if (await isDeviceApiRateLimited('agent-ip:' + request.ip))
-      return reply.code(429).send({ message: 'Too many Agent API requests.' });
-  });
+  guardAgentRequests(instance);
   instance.addContentTypeParser(
     'application/offset+octet-stream',
     (_request, _payload, done) => done(null)

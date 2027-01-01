@@ -3,11 +3,12 @@ import type { Transaction } from 'kysely';
 import { z } from 'zod/v4';
 
 import {
-  clearCell,
+  AGENT_DATABASE_LIMITS,
   AgentInputError,
   agentViewsSchema,
   buildAgentFields,
   buildAgentRecords,
+  buildAgentRecordUpdates,
   buildAgentValues,
   buildAgentView,
   compareString,
@@ -21,27 +22,28 @@ import {
   IdType,
   type NodeAttributes,
   parseAgentInput,
-  type RecordAttributes,
-  recordAttributesSchema,
 } from '@colanode/core';
-import { YDoc } from '@colanode/crdt';
 import type { DatabaseSchema, SelectNode } from '@colanode/server/data/schema';
 import {
+  agentId,
   authorizedAgentTree,
   recordAgentEvent,
   withAgentKey,
 } from '@colanode/server/lib/agent-keys';
 import {
+  changeAgentRecords,
+  readAgentRecords,
+} from '@colanode/server/lib/agent-records';
+import {
   agentNodeParams,
   agentRevision,
   answerAgentInput,
   guardAgentRequests,
+  inTurnOfKey,
 } from '@colanode/server/lib/agent-requests';
 import {
-  fetchNodeUpdates,
   mapNode,
   persistNodeCreation,
-  persistNodeUpdate,
   publishNodeCreation,
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
@@ -55,6 +57,16 @@ const databaseSchema = z.strictObject({
   views: z.unknown().optional(),
 });
 const recordsSchema = z.strictObject({ records: z.unknown().optional() });
+const recordsPage = z.object({
+  after: agentId.optional(),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(AGENT_DATABASE_LIMITS.records)
+    .default(AGENT_DATABASE_LIMITS.records),
+  includeArchived: z.enum(['true', 'false']).optional(),
+});
 const valuesSchema = z.strictObject({
   expectedRevision: agentRevision,
   name: name.optional(),
@@ -303,63 +315,123 @@ export const agentDatabaseRoutes: FastifyPluginCallbackZod = (
               nodeId,
               true
             );
-            if (!tree) return null;
-            const leaf = tree.at(-1)!;
-            const record = mapNode(leaf);
-            const parent = tree.at(-2) && mapNode(tree.at(-2)!);
-            if (record.type !== 'record' || parent?.type !== 'database')
+            const parent = tree?.at(-2) && mapNode(tree.at(-2)!);
+            if (tree?.at(-1)?.type !== 'record' || parent?.type !== 'database')
               return null;
-            if (
-              !getNodeModel('record').canUpdateAttributes({
-                user: { ...workspace.user, workspaceId: workspace.id },
-                tree: tree.map(mapNode),
-                node: record,
-                attributes: record,
-              })
-            )
-              return null;
-            if (leaf.revision !== input.expectedRevision)
-              return 'conflict' as const;
-
-            const fields = { ...record.fields };
-            for (const [id, value] of Object.entries(
-              buildAgentValues(parent.fields, input.values ?? {})
-            )) {
-              if (value) fields[id] = value;
-              else clearCell(fields, id, parent.fields[id]);
-            }
-            const ydoc = new YDoc(
-              (await fetchNodeUpdates(leaf.id, tx)).map(({ data }) => data)
-            );
-            const current = ydoc.getObject<RecordAttributes>();
-            const update = ydoc.update(recordAttributesSchema, {
-              ...current,
-              name: input.name ?? current.name,
-              fields,
-            });
-            if (!update) return { updated: null, revision: leaf.revision };
-            const updated = await persistNodeUpdate(
+            const { outcomes, updates } = await changeAgentRecords(
               tx,
-              leaf,
-              workspace.user.id,
-              ydoc.getObject<RecordAttributes>(),
-              update
+              workspace,
+              tree.slice(0, -1),
+              [
+                {
+                  id: nodeId,
+                  expectedRevision: input.expectedRevision,
+                  name: input.name,
+                  values: buildAgentValues(parent.fields, input.values ?? {}),
+                },
+              ]
             );
-            await recordAgentEvent(
-              tx,
-              keyId,
-              workspace.id,
-              workspace.user.accountId,
-              'record.values.update'
-            );
-            return { updated, revision: updated.updatedNode.revision };
+            const { status, revision } = outcomes[0]!;
+            if (status === 'unavailable') return null;
+            if (!revision) return 'conflict' as const;
+            if (updates.length > 0)
+              await recordAgentEvent(
+                tx,
+                keyId,
+                workspace.id,
+                workspace.user.accountId,
+                'record.values.update'
+              );
+            return { updates, revision };
           }
         );
         if (result === 'conflict')
           return reply.code(409).send({ message: 'Record revision changed.' });
         if (!result) return reply.code(403).send(denied);
-        if (result.updated) publishNodeUpdate(result.updated);
+        result.updates.forEach(publishNodeUpdate);
         return { revision: result.revision };
+      })
+  );
+
+  instance.get(
+    '/workspaces/:workspaceId/nodes/:nodeId/records',
+    { schema: { ...schema, querystring: recordsPage } },
+    async (request, reply) => {
+      const { workspaceId, nodeId } = request.params;
+      const { after, limit, includeArchived } = request.query;
+      const { authorization } = request.headers;
+      const result = await inTurnOfKey(authorization, () =>
+        withAgentKey(
+          authorization,
+          workspaceId,
+          async (tx, workspace, scopes) => {
+            const tree = await authorizedAgentTree(
+              tx,
+              workspace,
+              scopes,
+              nodeId
+            );
+            if (tree?.at(-1)?.type !== 'database') return null;
+            return readAgentRecords(
+              tx,
+              workspace,
+              tree,
+              { after, limit, includeArchived: includeArchived === 'true' },
+              async (id) =>
+                (await authorizedAgentTree(tx, workspace, scopes, id)) !== null
+            );
+          }
+        )
+      );
+      return (
+        result ?? reply.code(404).send({ message: 'Agent access unavailable.' })
+      );
+    }
+  );
+
+  instance.patch(
+    '/workspaces/:workspaceId/nodes/:nodeId/records',
+    { schema },
+    (request, reply) =>
+      answerAgentInput(reply, async () => {
+        const { workspaceId, nodeId } = request.params;
+        const { authorization } = request.headers;
+        const result = await inTurnOfKey(authorization, () =>
+          withAgentKey(
+            authorization,
+            workspaceId,
+            async (tx, workspace, scopes, keyId) => {
+              const input = parseAgentInput(recordsSchema, request.body, '');
+              const tree = await authorizedAgentTree(
+                tx,
+                workspace,
+                scopes,
+                nodeId,
+                true
+              );
+              const parent = tree && mapNode(tree.at(-1)!);
+              if (!tree || parent?.type !== 'database') return null;
+              const changed = await changeAgentRecords(
+                tx,
+                workspace,
+                tree,
+                buildAgentRecordUpdates(parent.fields, input.records)
+              );
+              if (changed.updates.length > 0)
+                await recordAgentEvent(
+                  tx,
+                  keyId,
+                  workspace.id,
+                  workspace.user.accountId,
+                  'records.update'
+                );
+              return changed;
+            }
+          )
+        );
+        if (!result) return reply.code(403).send(denied);
+        result.updates.forEach(publishNodeUpdate);
+        return { records: result.outcomes };
       })
   );
 

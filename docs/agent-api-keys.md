@@ -221,6 +221,8 @@ it each count), 200,000 characters and 10 levels, and a body can grow to 4 MiB.
   `values`, and stores all of them or none.
 - `PATCH …/nodes/{recordId}/values` takes `expectedRevision`, `values` and an
   optional `name`. A null value empties a cell.
+- `GET …/nodes/{databaseId}/records` and `PATCH …/nodes/{databaseId}/records`
+  read and change up to 100 rows at once. See [Many rows](#many-rows).
 - `GET …/nodes/{databaseId}/views` lists views. `POST` adds the `view` it is
   given, unless the database is locked.
 
@@ -254,6 +256,81 @@ in filters and sorts. The layouts are `table`, `list`, `gallery`, `board` (with
 optionally `endField`, `scale` and `groupBy`). Computed, relation, person and
 file columns, new columns in an existing database, and changes to an existing
 view are not supported.
+
+### Many rows
+
+To change many rows, read them in pages and send the changes in batches. 5,000
+rows take 50 requests to read and 50 to change.
+
+`GET …/nodes/{databaseId}/records` answers with `items` and `nextCursor`. Each
+item has the `id`, `name`, `revision`, `fields` and `rollups` that reading the
+row by itself has. Send `nextCursor` as `after` until it is null.
+
+- `limit` is 1 to 100, and 100 without it.
+- A page ends early at about 1 MiB. One row that is larger comes by itself.
+- Archived rows are left out unless `includeArchived=true`.
+- Rows come in the order of their IDs. A row that is added while you read is on
+  a later page.
+
+`PATCH …/nodes/{databaseId}/records` takes 1 to 100 changes to rows of that
+database. `name` and `values` are as for one row, and both are optional.
+
+```json
+{
+  "records": [
+    { "id": "…", "expectedRevision": "12", "values": { "Status": "Done" } },
+    { "id": "…", "expectedRevision": "15", "values": { "Due": null } }
+  ]
+}
+```
+
+The answer has one entry for each change, in the same order:
+
+```json
+{
+  "records": [
+    { "id": "…", "status": "updated", "revision": "31" },
+    { "id": "…", "status": "conflict" }
+  ]
+}
+```
+
+| `status` | Meaning | Written |
+| --- | --- | --- |
+| `updated` | `revision` is the new one | Yes |
+| `unchanged` | The row already has these values | No |
+| `conflict` | Somebody changed the row after it was read. Read it again | No |
+| `archived` | Someone has to restore it in the app first | No |
+| `unavailable` | It is not a row of this database, or the key cannot change it | No |
+
+**A row that cannot be written does not stop the others.** Rows do not depend on
+each other, and each is only written over the revision that was read, so an
+edit by somebody else is never overwritten. A request with a wrong column,
+option or value, or with the same row twice, gets status 422, and none of it is
+written.
+
+If the answer is lost, send the same request again. Nothing is written twice,
+and rows that the first request wrote are `unchanged`. `unchanged` comes without
+a `revision` when the row was written after the revision you sent. Read the row
+before you change it further, as somebody may have changed other cells.
+
+The server works on one of these requests at a time for each key, and on three at
+a time for all keys together. The others wait for their turn. Sending them side
+by side is possible, but not faster.
+
+### Number of requests
+
+Each key can make 100 requests in 60 seconds, wherever they come from. The
+server operator sets this with `rateLimits.deviceApi`. One batch counts as one
+request. Other keys are not affected, even at the same address or behind the
+same Bridge.
+
+Requests without a key or with a wrong one are counted by address, with the
+same limit. So is the first request of a key, or the first after an hour without
+any.
+
+Above the limit the status is 429, and `Retry-After` says how many seconds to
+wait.
 
 ### Refused content
 

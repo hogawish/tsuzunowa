@@ -130,6 +130,16 @@ page, database or file that somebody added to the text stays, at the end.
 A page somebody put back by hand is not added a second time: a child with the
 same name is reported instead.
 
+### Pages that people removed
+
+What somebody put in the trash stays there: a page, a database, a row or an
+attachment, whether it came with the import or was added by this command. It is
+listed as removed, and the rest is brought over.
+
+Text that still has a place for it keeps that place, so that it shows again when
+it is taken out of the trash. Text that has no place for it does not get one.
+Links to it in a sentence are kept.
+
 ### Afterwards
 
 The command reads everything again and says whether anything is left. What was
