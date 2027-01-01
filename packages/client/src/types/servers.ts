@@ -14,6 +14,8 @@ export type ServerAccountAttributes = {
 };
 
 export type ServerAttributes = {
+  /** Which server answers at this address. Older ones do not say. */
+  instanceId?: string;
   appearance?: ServerAppearance;
   browserStorage?: ServerBrowserStorage;
   notice?: ServerNotice;
