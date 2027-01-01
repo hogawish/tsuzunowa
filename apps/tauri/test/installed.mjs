@@ -189,6 +189,7 @@ const isConnected = async () => {
     servers.map((server) => [server.id, server.origin]),
     [['a', origin]]
   );
+  app.keepFromServers();
   await app.evaluate(
     `window.__TAURI__.core.invoke('server_open', { id: 'a' })`
   );

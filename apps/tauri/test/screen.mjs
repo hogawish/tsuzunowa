@@ -112,8 +112,6 @@ export const startApp = async (
       ({ type, url }) => type === 'page' && !isOther(url)
     )?.webSocketDebuggerUrl;
   }
-  // It would also apply to the web view of a server that is opened later.
-  if (hasPolicy) policy('delete');
 
   const socket = new WebSocket(address);
   await new Promise((done) => socket.addEventListener('open', done));
@@ -258,8 +256,17 @@ export const startApp = async (
     await click('.workspace-sidebar button', letter);
     await pickOpen(name);
   };
+  /**
+   * Keeps the arguments from the web view of a server, which would share the
+   * port and the record. The list of the app needs them to open, and no longer
+   * opens after this.
+   */
+  const keepFromServers = () => {
+    if (hasPolicy) policy('delete');
+  };
   return {
     child,
+    keepFromServers,
     inWindow,
     pick,
     pickOpen,

@@ -41,6 +41,7 @@ const app = await startApp(folder, {
 });
 // Once the page is there.
 await app.until('!!window.__TAURI__?.core');
+app.keepFromServers();
 await app.evaluate(`window.__TAURI__.core.invoke('server_open', { id: 'a' })`);
 // The record says little unless the app was started as people start it.
 const started = execFileSync(
