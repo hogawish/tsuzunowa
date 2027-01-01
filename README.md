@@ -202,6 +202,9 @@ This is content migration, not continuous synchronization or a complete backup:
 See [the import/export guide](docs/page-export.md) for supported content,
 file limits, setup, and validation evidence.
 
+To migrate from OneNote, [convert a OneDrive ZIP or a Windows notebook copy](docs/onenote-import.md)
+and import the result into a page or space.
+
 For an existing imported database, use **Database settings → Supplement from
 Notion / migration records** to preview People, select/status and saved-view
 supplementation through an administrator-registered read-only connection.
