@@ -5,6 +5,7 @@ import type { SpaceAttributes } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { countSpacesWithoutOtherAdmin } from '@colanode/server/lib/active-space-admins';
+import { clearTrashAccess } from '@colanode/server/lib/deleted-nodes';
 import {
   fetchNodeUpdates,
   persistNodeUpdate,
@@ -103,6 +104,7 @@ export const clearMemberAccess = async (
         .where('workspace_id', '=', workspaceId)
     )
     .execute();
+  await clearTrashAccess(tx, { workspaceId, userId, actorUserId });
   await tx
     .deleteFrom('workspace_group_members')
     .where('workspace_id', '=', workspaceId)

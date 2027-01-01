@@ -1,5 +1,7 @@
 import { z } from 'zod/v4';
 
+import { serverSignInProviderSchema } from '@colanode/core/types/sign-in-provider';
+
 // These URLs are public connection information, never credential containers.
 export const bridgeBaseUrlSchema = z
   .string()
@@ -37,6 +39,8 @@ export const serverGoogleConfigSchema = z.discriminatedUnion('enabled', [
 
 export const serverAccountConfigSchema = z.object({
   google: serverGoogleConfigSchema,
+  /** Left out on a server without a sign-in provider. */
+  provider: serverSignInProviderSchema.optional(),
 });
 
 export const serverAppearanceSchema = z.object({
@@ -115,6 +119,10 @@ export const serverConfigSchema = z.object({
   filesOnOpen: z.boolean().optional(),
   /** What is archived is left out of the sync, and handed over on request. */
   archives: z.boolean().optional(),
+  /** For how long what is deleted can be restored. Not at all if left out. */
+  trashDays: z.number().optional(),
+  /** Which form of bodies the server can work with. See `BODY_FORM`. */
+  bodyForm: z.number().optional(),
   /**
    * A stream does not pass a change that is still being written, and a device
    * can compare what it holds with what the server has.

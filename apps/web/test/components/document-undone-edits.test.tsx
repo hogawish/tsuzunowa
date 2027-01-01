@@ -52,9 +52,39 @@ const content = (text: string): RichTextContent => ({
   },
 });
 
-const openEditor = async () => {
+/** What someone else makes of the page that is stored. */
+const byOther = (state: string, change: (blocks: Blocks) => void) => {
+  const doc = new YDoc(state);
+  const body = structuredClone(doc.getObject<RichTextContent>());
+  change(body.blocks);
+  return {
+    id: 'by-other',
+    documentId: 'page',
+    data: encodeState(doc.update(richTextContentSchema, body)!),
+  } as DocumentUpdate;
+};
+type Blocks = RichTextContent['blocks'];
+
+const line = (id: string, index: string, text: string): Blocks[string] => ({
+  id,
+  type: 'paragraph',
+  parentId: 'page',
+  index,
+  content: [{ type: 'text', text }],
+});
+
+const textsOf = (doc: YDoc) =>
+  Object.values(doc.getObject<RichTextContent>().blocks)
+    .sort((a, b) => (a.index < b.index ? -1 : 1))
+    .map((block) => (block.content ?? []).map(({ text }) => text).join(''));
+
+const openEditor = async (more: Blocks = {}) => {
   const saved = new YDoc();
-  saved.update(richTextContentSchema, content('Saved'));
+  const withMore = (text: string): RichTextContent => ({
+    type: 'rich_text',
+    blocks: { ...content(text).blocks, ...more },
+  });
+  saved.update(richTextContentSchema, withMore('Saved'));
   const state = {
     id: 'page',
     revision: '1',
@@ -65,7 +95,7 @@ const openEditor = async () => {
     id: 'refused-update',
     documentId: 'page',
     data: encodeState(
-      typed.update(richTextContentSchema, content('Saved and refused'))!
+      typed.update(richTextContentSchema, withMore('Saved and refused'))!
     ),
   };
   const executeMutation = vi.fn(async (_: { update: string }) => ({
@@ -110,9 +140,27 @@ const openEditor = async () => {
   });
   expect(editor.getText()).toContain('Saved and refused');
   vi.useFakeTimers();
+  let others: DocumentUpdate[] = [];
   return {
     editor,
     state,
+    /** Comes in while the refused edit is still in the list. */
+    arrive: (updates: DocumentUpdate[]) => {
+      others = updates;
+      rendered.rerender(view([...others, update]));
+    },
+    /** What everyone has once the edits of this editor have reached them. */
+    stored: () => {
+      const doc = new YDoc(state.state);
+      for (const { data } of others) doc.applyUpdate(data);
+      for (const [{ update }] of executeMutation.mock.calls)
+        doc.applyUpdate(update);
+      return textsOf(doc);
+    },
+    shown: () =>
+      editor.state.doc.children
+        .map((node) => node.textContent)
+        .filter((text) => text !== ''),
     executeMutation,
     type: (text: string) =>
       act(() => {
@@ -130,7 +178,7 @@ const openEditor = async () => {
         })
       );
       await between?.();
-      rendered.rerender(view([]));
+      rendered.rerender(view(others));
     },
   };
 };
@@ -171,6 +219,88 @@ it('keeps what is being typed while an edit is taken out', async () => {
   expect(server.getObject<RichTextContent>().blocks.one!.content).toEqual([
     { type: 'text', text: 'New. Saved and refused' },
   ]);
+});
+
+it('keeps what others wrote meanwhile when an edit is taken out while typing', async () => {
+  const { editor, state, arrive, type, undo, stored, shown } = await openEditor(
+    { two: line('two', 'a1', 'Second'), three: line('three', 'a2', 'Third') }
+  );
+  type('New. ');
+  arrive([
+    byOther(state.state, (blocks) => {
+      blocks.two = line('two', 'a1', 'Second by other');
+      delete blocks.three;
+      blocks.four = line('four', 'a3', 'Fourth');
+    }),
+  ]);
+  await undo();
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  const all = ['New. Saved and refused', 'Second by other', 'Fourth'];
+  expect(stored()).toEqual(all);
+  expect(shown()).toEqual(all);
+  // The caret stays after what was typed, and typing goes on from there.
+  expect(editor.state.selection.from).toBe(6);
+  type('Yes. ');
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(stored()).toEqual(['Yes. ' + all[0], all[1], all[2]]);
+});
+
+it('keeps what others wrote in the line that is being typed in', async () => {
+  const { state, arrive, type, undo, stored, shown } = await openEditor();
+  type('New. ');
+  arrive([
+    byOther(state.state, (blocks) => {
+      blocks.one = line('one', 'a0', 'Saved by other');
+    }),
+  ]);
+  await undo();
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  const [text] = stored();
+  expect(text).toMatch(/^New\. Saved/);
+  expect(text).toContain(' by other');
+  expect(text).toContain(' and refused');
+  expect(text).toHaveLength('New. Saved by other and refused'.length);
+  expect(shown()).toEqual([text]);
+});
+
+it('does not write an earlier edit of its own a second time', async () => {
+  const { arrive, type, undo, stored, shown, executeMutation } =
+    await openEditor();
+  type('New. ');
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  // This one was accepted, and comes back from the server.
+  const { update } = executeMutation.mock.calls[0]![0];
+  arrive([{ id: 'own', documentId: 'page', data: update } as DocumentUpdate]);
+  type('More. ');
+  await undo();
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(stored()).toEqual(['More. New. Saved and refused']);
+  expect(shown()).toEqual(stored());
+});
+
+it('leaves a word that is being composed alone until it is finished', async () => {
+  const { editor, state, arrive, type, undo, stored, shown, executeMutation } =
+    await openEditor({ two: line('two', 'a1', 'Second') });
+  type('New. ');
+  const composing = vi.spyOn(editor.view, 'composing', 'get');
+  composing.mockReturnValue(true);
+  arrive([
+    byOther(state.state, (blocks) => {
+      blocks.two = line('two', 'a1', 'Second by other');
+    }),
+  ]);
+  await undo();
+  await act(() => vi.advanceTimersByTimeAsync(5000));
+  expect(executeMutation).not.toHaveBeenCalled();
+  expect(shown()).toEqual(['New. Saved and refused', 'Second']);
+
+  type('Word. ');
+  composing.mockReturnValue(false);
+  fireEvent.compositionEnd(editor.view.dom);
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  const all = ['Word. New. Saved and refused', 'Second by other'];
+  expect(stored()).toEqual(all);
+  expect(shown()).toEqual(all);
 });
 
 it('does not drop what is being typed when undo is pressed meanwhile', async () => {

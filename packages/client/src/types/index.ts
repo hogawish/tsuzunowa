@@ -14,5 +14,6 @@ export * from './servers';
 export * from './storage';
 export * from './themes';
 export * from './undone-changes';
+export * from './kept-values';
 export * from './users';
 export * from './workspaces';

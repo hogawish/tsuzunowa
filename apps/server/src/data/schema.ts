@@ -15,11 +15,14 @@ import type {
   AccessState,
   AccessSubjectType,
   AccessTargetType,
+  Block,
   BrowserStoragePolicy,
   ContentReviewStatus,
   IpRange,
   IpRestrictionAction,
   IpRestrictionState,
+  ProviderChangeAction,
+  SignInProviderSettings,
   SpaceDownloads,
   StoredResults,
 } from '@colanode/core';
@@ -36,7 +39,10 @@ import {
 } from '@colanode/core';
 import type { AccountVerificationType } from '@colanode/server/lib/config/account';
 import type { ReviewSnapshot } from '@colanode/server/lib/content-review';
-import { AccountAttributes } from '@colanode/server/types/accounts';
+import {
+  AccountAttributes,
+  type SignInMethod,
+} from '@colanode/server/types/accounts';
 
 interface AccountTable {
   id: ColumnType<string, string, never>;
@@ -72,6 +78,20 @@ interface DeviceTable {
   ip: ColumnType<string | null, string | null, string | null>;
   created_at: ColumnType<Date, Date, never>;
   synced_at: ColumnType<Date | null, Date | null, Date>;
+  /** How this session began. Null for sessions older than this column. */
+  sign_in_method: ColumnType<
+    SignInMethod | null,
+    SignInMethod | null | undefined,
+    never
+  >;
+  /** The connection to the provider that this session was confirmed with. */
+  provider_connection_id: ColumnType<
+    string | null,
+    string | null | undefined,
+    string
+  >;
+  provider_confirmed_at: ColumnType<Date | null, Date | null | undefined, Date>;
+  expires_at: ColumnType<Date | null, Date | null | undefined, never>;
 }
 
 export type SelectDevice = Selectable<DeviceTable>;
@@ -155,6 +175,7 @@ interface NodeUpdateTable {
   revision: ColumnType<string, never, never>;
   data: ColumnType<Uint8Array, Uint8Array, Uint8Array>;
   created_at: ColumnType<Date, Date, never>;
+  received_at: ColumnType<Date | null, never, never>;
   created_by: ColumnType<string, string, never>;
   merged_updates: ColumnType<
     UpdateMergeMetadata[] | null,
@@ -211,6 +232,50 @@ interface NodeTombstoneTable {
 export type SelectNodeTombstone = Selectable<NodeTombstoneTable>;
 export type CreateNodeTombstone = Insertable<NodeTombstoneTable>;
 export type UpdateNodeTombstone = Updateable<NodeTombstoneTable>;
+
+/** A deletion that can be undone. See migration 00100. */
+interface NodeDeletionTable {
+  node_id: ColumnType<string, string, never>;
+  workspace_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, string>;
+  parent_id: ColumnType<string | null, string | null, string | null>;
+  ancestor_ids: ColumnType<string[], string[], string[]>;
+  deleted_at: ColumnType<Date, Date | undefined, Date>;
+  deleted_by: ColumnType<string, string, string>;
+  block: ColumnType<Block | null, string | null | undefined, string | null>;
+  collected_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  purging_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  restored_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  restored_by: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
+}
+
+export type SelectNodeDeletion = Selectable<NodeDeletionTable>;
+
+type KeptRows<Row> = ColumnType<Row[] | null, string | null, string | null>;
+
+interface DeletedNodeTable {
+  id: ColumnType<string, string, never>;
+  deletion_id: ColumnType<string, string, never>;
+  workspace_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, never>;
+  parent_id: ColumnType<string | null, never, never>;
+  revision: ColumnType<string, string, string>;
+  attributes: JSONColumnType<NodeAttributes, string, string>;
+  created_at: ColumnType<Date, Date, never>;
+  created_by: ColumnType<string, string, never>;
+  updated_at: ColumnType<Date | null, Date | null, Date | null>;
+  updated_by: ColumnType<string | null, string | null, string | null>;
+  page_shares: KeptRows<{ viewer_id: string; role: 'viewer' | 'editor' }>;
+  group_grants: KeptRows<{ group_id: string; role: 'viewer' | 'editor' }>;
+  content_reviews: KeptRows<{ id: string }>;
+  download_limit: ColumnType<object | null, string | null, string | null>;
+}
+
+export type SelectDeletedNode = Selectable<DeletedNodeTable>;
 
 interface NodeArchiveTable {
   node_id: ColumnType<string, string, never>;
@@ -302,6 +367,7 @@ interface DocumentUpdateTable {
   revision: ColumnType<string, never, never>;
   data: ColumnType<Uint8Array, Uint8Array, Uint8Array>;
   created_at: ColumnType<Date, Date, never>;
+  received_at: ColumnType<Date | null, never, never>;
   created_by: ColumnType<string, string, never>;
   merged_updates: ColumnType<
     UpdateMergeMetadata[] | null,
@@ -739,6 +805,63 @@ export interface DatabaseSchema {
     policy: JSONColumnType<BrowserStoragePolicy, string, string>;
     version: number;
   };
+  sign_in_provider: {
+    id: ColumnType<number, never, never>;
+    version: ColumnType<number, never, number>;
+    active: JSONColumnType<
+      SignInProviderSettings | null,
+      string | null,
+      string | null
+    >;
+    /** Changes whenever earlier sign-ins no longer say enough. */
+    connection_id: string | null;
+    secret: string | null;
+    secret_set_at: Date | null;
+    draft: JSONColumnType<
+      SignInProviderSettings | null,
+      string | null,
+      string | null
+    >;
+    draft_secret: string | null;
+    draft_version: ColumnType<number, never, number>;
+  };
+  account_identities: {
+    account_id: string;
+    issuer: string;
+    subject: string;
+    /** The number other parts of the provider know this person by. */
+    stable_id: string;
+    linked_at: Date;
+    linked_by: string | null;
+    last_sign_in_at: Date;
+    last_connection_id: string;
+  };
+  account_link_requests: {
+    id: string;
+    issuer: string;
+    subject: string;
+    stable_id: string;
+    name: string | null;
+    email: string;
+    /** Whether the settings rely on addresses like this one. */
+    email_trusted: boolean;
+    connection_id: string;
+    requested_at: Date;
+  };
+  operator_sign_in_links: {
+    account_id: string;
+    token_hash: string;
+    created_at: Date;
+    expires_at: Date;
+  };
+  sign_in_provider_audit: {
+    sequence: GeneratedAlways<number>;
+    action: ProviderChangeAction;
+    actor_account_id: string | null;
+    subject_account_id: string | null;
+    fields: JSONColumnType<string[], string, never>;
+    changed_at: Generated<Date>;
+  };
   ip_restriction_settings: {
     id: number;
     version: number;
@@ -968,6 +1091,8 @@ export interface DatabaseSchema {
   node_interactions: NodeInteractionTable;
   node_reactions: NodeReactionTable;
   node_archives: NodeArchiveTable;
+  node_deletions: NodeDeletionTable;
+  deleted_nodes: DeletedNodeTable;
   node_paths: NodePathTable;
   node_tombstones: NodeTombstoneTable;
   record_results: RecordResultTable;

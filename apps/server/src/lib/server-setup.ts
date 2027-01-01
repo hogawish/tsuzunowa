@@ -7,12 +7,12 @@ import { database } from '@colanode/server/data/database';
 import type { SelectAccount } from '@colanode/server/data/schema';
 import { generatePasswordHash } from '@colanode/server/lib/accounts';
 import { setTransactionActor } from '@colanode/server/lib/change-actor';
-import { config } from '@colanode/server/lib/config';
 import {
   isAwaitingSetup,
   readWaiting,
   setupLinkEnabled,
 } from '@colanode/server/lib/server-setup-state';
+import { readWebAddress } from '@colanode/server/lib/web-address';
 
 const hashToken = (token: string) =>
   createHash('sha256').update(token).digest('hex');
@@ -116,32 +116,6 @@ export const completeSetup = async (input: {
       .execute();
     return account;
   });
-};
-
-/**
- * Where people open the app. Without `web` in the configuration this comes from
- * the gateway settings that hosting/docker/release.yaml hands to the server.
- */
-export const readWebAddress = (
-  web: { protocol: string; domain: string } | undefined = config.web,
-  env: NodeJS.ProcessEnv = process.env
-): string => {
-  if (web) return `${web.protocol}://${web.domain}`;
-  // Several names are separated by a comma, spaces or both.
-  const [site = ''] = (env.TSUZUNOWA_SITE_ADDRESS ?? '')
-    .split(/[\s,]+/)
-    .filter(Boolean);
-  const plain = site.startsWith('http://');
-  const name = site.replace(/^https?:\/\//, '').replace(/\/+$/, '');
-  if (!name || name.startsWith(':') || name.includes('*'))
-    return `http://localhost:${env.TSUZUNOWA_HTTP_PORT || '4000'}`;
-  // An address with a port of its own already says everything.
-  if (/:\d+$/.test(name)) return `${plain ? 'http' : 'https'}://${name}`;
-  const port = plain ? env.TSUZUNOWA_HTTP_PORT : env.TSUZUNOWA_HTTPS_PORT;
-  const usual = plain ? '80' : '443';
-  return `${plain ? 'http' : 'https'}://${name}${
-    port && port !== usual ? `:${port}` : ''
-  }`;
 };
 
 const RENEW = 'node apps/server/dist/setup-link.js';

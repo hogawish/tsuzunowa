@@ -2,6 +2,7 @@ import { createRouter } from '@tanstack/react-router';
 
 import { authRoute } from '@colanode/ui/routes/auth';
 import { loginRoute } from '@colanode/ui/routes/auth/login';
+import { operatorLinkRoute } from '@colanode/ui/routes/auth/operator';
 import { registerRoute } from '@colanode/ui/routes/auth/register';
 import { resetRoute } from '@colanode/ui/routes/auth/reset';
 import { workspaceCreateRoute } from '@colanode/ui/routes/create';
@@ -74,6 +75,10 @@ import {
   browserStorageRoute,
 } from '@colanode/ui/routes/workspace/storage';
 import {
+  workspaceTrashMaskRoute,
+  workspaceTrashRoute,
+} from '@colanode/ui/routes/workspace/trash';
+import {
   workspaceUploadsMaskRoute,
   workspaceUploadsRoute,
 } from '@colanode/ui/routes/workspace/uploads';
@@ -87,6 +92,7 @@ export const routeTree = rootRoute.addChildren([
   pageInviteRoute,
   spaceInviteRoute,
   setupRoute,
+  operatorLinkRoute,
   authRoute.addChildren([loginRoute, registerRoute, resetRoute]),
   workspaceCreateRoute,
   workspaceRoute.addChildren([
@@ -96,6 +102,7 @@ export const routeTree = rootRoute.addChildren([
     sharedPageRoute,
     sharedDatabaseRoute,
     workspaceDownloadsRoute,
+    workspaceTrashRoute,
     workspaceUploadsRoute,
     workspaceUsersRoute,
     workspaceGroupsRoute,
@@ -120,6 +127,7 @@ export const routeTree = rootRoute.addChildren([
     workspaceGroupsMaskRoute,
     workspaceUploadsMaskRoute,
     workspaceDownloadsMaskRoute,
+    workspaceTrashMaskRoute,
     accountSettingsMaskRoute,
     serverAdministrationMaskRoute,
     serverAdministrationSectionMaskRoute,

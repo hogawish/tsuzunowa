@@ -1,6 +1,10 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
+
+vi.mock('@colanode/client/lib/older-edits', () => ({
+  renewOlderEdits: async () => undefined,
+}));
 
 it('finishes earlier removals before it starts to receive changes', async () => {
   const order: string[] = [];
@@ -18,6 +22,7 @@ it('finishes earlier removals before it starts to receive changes', async () => 
       init: step('access'),
       finishRevocations: step('removals'),
     },
+    keptValues: { init: async () => {} },
     archives: { init: step('archives') },
     synchronizer: { init: step('sync') },
     radar: { init: step('radar') },

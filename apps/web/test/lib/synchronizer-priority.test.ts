@@ -159,6 +159,9 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     database
   );
   const metadata = new MetadataService({ database } as never);
+  Object.assign(workspace.account, {
+    server: { takesBodies: true, server: { attributes: {} } },
+  });
   Object.assign(workspace.account.app, {
     metadata,
     database,

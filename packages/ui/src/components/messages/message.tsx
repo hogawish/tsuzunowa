@@ -136,7 +136,7 @@ export const Message = ({ message, previousMessage }: MessageProps) => {
           <NodeDeleteDialog
             id={message.id}
             title="Are you sure you want delete this message?"
-            description="This action cannot be undone. This message will no longer be accessible by you or others you've shared it with."
+            description="This message will no longer be accessible by you or others you've shared it with."
             open={openDeleteDialog}
             onOpenChange={setOpenDeleteDialog}
           />

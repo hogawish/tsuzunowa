@@ -28,9 +28,13 @@ vi.mock('@colanode/server/lib/config', () => ({
     chat: { enabled: true },
     account: { google: { enabled: false } },
     scopedDocumentSync: false,
+    trash: { days: 0 },
   },
 }));
 vi.mock('@colanode/server/lib/agent-keys', () => ({}));
+vi.mock('@colanode/server/lib/sign-in-provider/settings', () => ({
+  readActiveProvider: async () => null,
+}));
 
 const app = Fastify();
 afterAll(async () => {

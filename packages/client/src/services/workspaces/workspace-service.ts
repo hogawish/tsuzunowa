@@ -9,6 +9,7 @@ import {
 import { cachedNodeOutsideChat } from '@colanode/client/lib/chat-policy';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMetadata } from '@colanode/client/lib/mappers';
+import { renewOlderEdits } from '@colanode/client/lib/older-edits';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { ArchiveService } from '@colanode/client/services/workspaces/archive-service';
 import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
@@ -17,6 +18,7 @@ import { DatabaseAheadService } from '@colanode/client/services/workspaces/datab
 import { DocumentService } from '@colanode/client/services/workspaces/document-service';
 import { FileAheadService } from '@colanode/client/services/workspaces/file-ahead-service';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
+import { KeptValueService } from '@colanode/client/services/workspaces/kept-value-service';
 import { MutationService } from '@colanode/client/services/workspaces/mutation-service';
 import { NodeAheadService } from '@colanode/client/services/workspaces/node-ahead-service';
 import { NodeCountersService } from '@colanode/client/services/workspaces/node-counters-service';
@@ -45,6 +47,7 @@ export class WorkspaceService {
   public readonly nodeReactions: NodeReactionService;
   public readonly files: FileService;
   public readonly mutations: MutationService;
+  public readonly keptValues: KeptValueService;
   public readonly users: UserService;
   public readonly collaborations: CollaborationService;
   public readonly synchronizer: SyncService;
@@ -87,6 +90,7 @@ export class WorkspaceService {
     this.documents = new DocumentService(this);
     this.files = new FileService(this);
     this.mutations = new MutationService(this);
+    this.keptValues = new KeptValueService(this);
     this.users = new UserService(this);
     this.collaborations = new CollaborationService(this);
     this.synchronizer = new SyncService(this);
@@ -187,6 +191,9 @@ export class WorkspaceService {
     await this.migrate();
     await this.applyRole();
     await this.pruneNodeStates();
+    // Before anything newer arrives, which they were not made in.
+    await renewOlderEdits(this);
+    await this.keptValues.init();
     // Account sign-in and workspace settings still use the existing client.
     // Workspace content arrives only through the page and list requests.
     if (this.readOnDemand) {
@@ -265,6 +272,7 @@ export class WorkspaceService {
   // Close only this local service. Retain saved data and unsent changes.
   public async dispose(): Promise<void> {
     if (this.disposed) return;
+    this.keptValues.destroy();
     try {
       this.synchronizer.destroy();
     } finally {

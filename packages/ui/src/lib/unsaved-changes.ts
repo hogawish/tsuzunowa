@@ -48,22 +48,12 @@ let notices = 0;
 const stored = (node: LocalNode) =>
   omitBy(node, (_, key) => key.startsWith('$')) as LocalNode;
 
-const describe = (
-  undone: Pick<Undone, 'name' | 'isNew'>[],
-  isUnknown: boolean
-) => {
+const describe = (undone: Pick<Undone, 'name' | 'isNew'>[]) => {
   const [only, ...others] = undone;
   if (!only || others.length > 0)
-    return isUnknown
-      ? 'Could not confirm that some changes were saved.'
-      : 'Some changes could not be saved and were undone.';
-  if (only.isNew)
-    return isUnknown
-      ? `Could not confirm that ${only.name} was created.`
-      : `Could not create ${only.name}.`;
-  return isUnknown
-    ? `Could not confirm that the change to ${only.name} was saved.`
-    : `The change to ${only.name} could not be saved and was undone.`;
+    return 'Some changes could not be saved and were undone.';
+  if (only.isNew) return `Could not create ${only.name}.`;
+  return `The change to ${only.name} could not be saved and was undone.`;
 };
 
 const tryUndoneAgain = (undone: Undone[]) => {
@@ -128,7 +118,7 @@ const tryAgain = async (undone: Undone[], refused: RefusedChange[]) => {
   if (failed.length > 0) {
     const { refused } = (notice ??= openNotice());
     for (const change of failed) refused.set(change.node.id, change);
-    showNotice(false);
+    showNotice();
   }
 };
 
@@ -139,7 +129,7 @@ const openNotice = () => ({
   refused: new Map<string, RefusedChange>(),
 });
 
-const showNotice = (isUnknown: boolean) => {
+const showNotice = () => {
   if (!notice) return;
   const { id } = notice;
   const undone = [...notice.undone.values()];
@@ -153,7 +143,7 @@ const showNotice = (isUnknown: boolean) => {
   toast.error(
     isOnlyGone && first && refused.length === 1
       ? `Your changes to ${first.name} could not be saved. It was deleted, or you no longer have access to it.`
-      : describe([...undone, ...refused], isUnknown),
+      : describe([...undone, ...refused]),
     {
       id,
       // It holds what someone wrote, so it stays until they have decided.
@@ -200,7 +190,7 @@ export const reportRefused = (userId: string, stored: StoredUndoneChange[]) => {
   if (!addRefusedChanges(refused, userId, stored)) return;
   notice ??= openNotice();
   notice.refused = refused;
-  showNotice(false);
+  showNotice();
 };
 
 /**
@@ -211,8 +201,7 @@ export const reportRefused = (userId: string, stored: StoredUndoneChange[]) => {
  */
 export const reportUndone = (
   nodes: Nodes,
-  writes: { before?: LocalNode; after: LocalNode }[],
-  isUnknown: boolean
+  writes: { before?: LocalNode; after: LocalNode }[]
 ) => {
   const { undone } = (notice ??= openNotice());
   for (const { before, after } of writes) {
@@ -234,5 +223,5 @@ export const reportUndone = (
       changes,
     });
   }
-  showNotice(isUnknown);
+  showNotice();
 };

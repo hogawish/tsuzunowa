@@ -21,6 +21,7 @@ const repeats: Partial<Record<MutationInput['type'], Repeat>> = {
   'file.ahead.fetch': 'freely',
   'file.download': 'freely',
   'invitee.search': 'freely',
+  'kept.value.forget': 'freely',
   'metadata.delete': 'freely',
   'metadata.update': 'freely',
   'node.ahead.fetch': 'freely',

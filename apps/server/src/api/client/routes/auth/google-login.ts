@@ -17,11 +17,17 @@ import {
   buildLoginSuccessOutput,
   buildLoginVerifyOutput,
   isPasswordConfirmed,
+  providerRequiredError,
   publishDevicesSignedOut,
 } from '@colanode/server/lib/accounts';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import { saveAvatar } from '@colanode/server/lib/avatars';
 import { config } from '@colanode/server/lib/config';
+import {
+  holdActiveProvider,
+  isAddressRequired,
+  requiresProvider,
+} from '@colanode/server/lib/sign-in-provider/settings';
 import { AccountAttributes } from '@colanode/server/types/accounts';
 
 const GoogleUserInfoUrl = 'https://www.googleapis.com/oauth2/v1/userinfo';
@@ -175,6 +181,15 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
           .forUpdate()
           .executeTakeFirst();
 
+        // Before the account is touched: nothing may change this way.
+        const provider = await holdActiveProvider(tx);
+        if (
+          existingAccount
+            ? await requiresProvider(existingAccount, provider, tx)
+            : isAddressRequired(provider, email)
+        )
+          return { error: 'elsewhere' } as const;
+
         if (existingAccount) {
           const existingGoogleId = existingAccount.attributes?.googleId;
           if (existingGoogleId && existingGoogleId !== googleUser.id)
@@ -254,6 +269,8 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
       });
       if ('error' in result && result.error === 'suspended')
         return reply.code(400).send(accountSuspendedError);
+      if ('error' in result && result.error === 'elsewhere')
+        return reply.code(400).send(providerRequiredError);
       if ('error' in result)
         return reply.code(400).send({
           code: ApiErrorCode.GoogleAuthFailed,
@@ -294,7 +311,9 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      const output = await buildLoginSuccessOutput(newAccount, request.client);
+      const output = await buildLoginSuccessOutput(newAccount, request.client, {
+        method: 'google',
+      });
       if (!output)
         return reply.code(400).send({
           code: ApiErrorCode.AccountPendingVerification,

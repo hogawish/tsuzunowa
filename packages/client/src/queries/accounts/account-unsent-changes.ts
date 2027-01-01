@@ -6,6 +6,8 @@ export type AccountUnsentChangesQueryInput = {
 export type AccountUnsentChanges = {
   edits: number;
   files: number;
+  /** Values the person has yet to choose or give up. */
+  values: number;
 };
 
 declare module '@colanode/client/queries' {

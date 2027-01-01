@@ -26,8 +26,25 @@ const toClientId = (text: string) => {
   return 2 ** 32 + Number((hash ^ (hash >> 52n)) & 0xfffffffffffffn);
 };
 
-const place = (item: Y.Item | null | undefined) =>
+export const place = (item: Y.Item | null | undefined) =>
   item ? [item.lastId.client, item.lastId.clock] : null;
+
+/**
+ * Writes under an id made of `from`, and not under that of the device. Done by
+ * two devices at once it is the same change, which Yjs takes in once. So `from`
+ * has to hold all that decides what is written.
+ */
+export const writeAlike = (doc: Y.Doc, from: unknown[], write: () => void) => {
+  const own = doc.clientID;
+  const id = toClientId(JSON.stringify(from));
+  // Never taken, unless two of them come to the same number.
+  if (Y.getState(doc.store, id) === 0) doc.clientID = id;
+  try {
+    write();
+  } finally {
+    doc.clientID = own;
+  }
+};
 
 /**
  * Puts an empty container under a key, in the same way on every device.
@@ -48,20 +65,9 @@ export const makeContainer = (
   key: string,
   kind: Container
 ) => {
-  const own = doc.clientID;
-  const id = toClientId(
-    JSON.stringify([
-      kind,
-      place(parent._item),
-      key,
-      place(parent._map.get(key)),
-    ])
+  writeAlike(
+    doc,
+    [kind, place(parent._item), key, place(parent._map.get(key))],
+    () => parent.set(key, make[kind]())
   );
-  // Never taken, unless two places come to the same number.
-  if (Y.getState(doc.store, id) === 0) doc.clientID = id;
-  try {
-    parent.set(key, make[kind]());
-  } finally {
-    doc.clientID = own;
-  }
 };

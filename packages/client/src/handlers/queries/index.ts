@@ -32,11 +32,17 @@ import {
   ServerUsageQueryHandler,
   ServerUsageSeriesQueryHandler,
 } from './accounts/server-usage';
+import {
+  OwnSignInProviderQueryHandler,
+  SignInProviderPreviewQueryHandler,
+  SignInProviderQueryHandler,
+} from './accounts/sign-in-provider';
 import { WorkspaceCreationGrantsQueryHandler } from './accounts/workspace-creation-grants';
 import { BrowserStorageUsageQueryHandler } from './apps/browser-storage-usage';
 import { MetadataListQueryHandler } from './apps/metadata-list';
 import { TabsListQueryHandler } from './apps/tabs-list';
 import { AvatarGetQueryHandler } from './avatars/avatar-get';
+import { KeptValuesListQueryHandler } from './changes/kept-values-list';
 import { UndoneChangesListQueryHandler } from './changes/undone-changes-list';
 import { BodySearchQueryHandler } from './documents/body-search';
 import {
@@ -119,6 +125,9 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'account.verification-settings': new AccountVerificationQueryHandler(app),
     'ip-restriction.get': new IpRestrictionQueryHandler(app),
     'server-operators.get': new ServerOperatorsQueryHandler(app),
+    'sign-in-provider.get': new SignInProviderQueryHandler(app),
+    'sign-in-provider.own': new OwnSignInProviderQueryHandler(app),
+    'sign-in-provider.preview': new SignInProviderPreviewQueryHandler(app),
     'ip-restriction.preview': new IpRestrictionPreviewQueryHandler(app),
     'agent.keys': new AgentKeysQueryHandler(app),
     'server.storage': new ServerStorageQueryHandler(app),
@@ -169,6 +178,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'change.history.body': new ChangeHistoryBodyQueryHandler(app),
     'document.state.get': new DocumentStateGetQueryHandler(app),
     'document.outbox.get': new DocumentOutboxGetQueryHandler(app),
+    'kept.values.list': new KeptValuesListQueryHandler(app),
     'undone.changes.list': new UndoneChangesListQueryHandler(app),
     'document.updates.list': new DocumentUpdatesListQueryHandler(app),
     'upload.list': new UploadListQueryHandler(app),

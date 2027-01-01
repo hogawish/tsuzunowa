@@ -20,7 +20,10 @@ import { toast } from 'sonner';
 import { LocalPageNode } from '@colanode/client/types';
 import { NodeRole, hasNodeRole } from '@colanode/core';
 import { NodeCollaboratorAudit } from '@colanode/ui/components/collaborators/node-collaborator-audit';
-import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  NodeDeleteDialog,
+  useNodeDelete,
+} from '@colanode/ui/components/nodes/node-delete-dialog';
 import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
 import { NodeMoveLabel } from '@colanode/ui/components/nodes/node-move-label';
 import { NotionImportDialog } from '@colanode/ui/components/pages/notion-import-dialog';
@@ -53,6 +56,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteModal] = useState(false);
+  const deleteNode = useNodeDelete();
 
   const [shareScope, setShareScope] = useState<string | null>(null);
   const [showUnusedImages, setShowUnusedImages] = useState(false);
@@ -213,7 +217,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
                   return;
                 }
 
-                setShowDeleteModal(true);
+                deleteNode(page.id, () => setShowDeleteModal(true));
               }}
               disabled={!canDelete}
             >
@@ -284,7 +288,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
       <NodeDeleteDialog
         id={page.id}
         title="Are you sure you want delete this page?"
-        description="This action cannot be undone. This page will no longer be accessible by you or others you've shared it with."
+        description="This page will no longer be accessible by you or others you've shared it with."
         open={showDeleteDialog}
         onOpenChange={setShowDeleteModal}
       />

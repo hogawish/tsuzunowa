@@ -5,7 +5,10 @@ import { LocalChannelNode } from '@colanode/client/types';
 import { NodeRole, hasNodeRole } from '@colanode/core';
 import { ChannelUpdateDialog } from '@colanode/ui/components/channels/channel-update-dialog';
 import { NodeCollaboratorAudit } from '@colanode/ui/components/collaborators/node-collaborator-audit';
-import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  NodeDeleteDialog,
+  useNodeDelete,
+} from '@colanode/ui/components/nodes/node-delete-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -23,6 +26,7 @@ interface ChannelSettingsProps {
 export const ChannelSettings = ({ channel, role }: ChannelSettingsProps) => {
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteModal] = useState(false);
+  const deleteNode = useNodeDelete();
 
   const canEdit = hasNodeRole(role, 'editor');
   const canDelete = hasNodeRole(role, 'editor');
@@ -78,7 +82,7 @@ export const ChannelSettings = ({ channel, role }: ChannelSettingsProps) => {
                 return;
               }
 
-              setShowDeleteModal(true);
+              deleteNode(channel.id, () => setShowDeleteModal(true));
             }}
             disabled={!canDelete}
           >
@@ -110,7 +114,7 @@ export const ChannelSettings = ({ channel, role }: ChannelSettingsProps) => {
       <NodeDeleteDialog
         id={channel.id}
         title="Are you sure you want delete this channel?"
-        description="This action cannot be undone. This channel will no longer be accessible by you or others you've shared it with."
+        description="This channel will no longer be accessible by you or others you've shared it with."
         open={showDeleteDialog}
         onOpenChange={setShowDeleteModal}
       />
