@@ -1,9 +1,12 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import type { LocalNode } from '@colanode/client/types';
 import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
+import { createSharedRows } from '@colanode/ui/lib/shared-rows';
 
 const state = vi.hoisted(() => ({
+  nodes: null as unknown,
   record: {
     id: 'record',
     type: 'record',
@@ -18,7 +21,7 @@ vi.mock('@colanode/ui/contexts/database', () => ({
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({
     userId: 'guest',
-    collections: { nodes: { get: () => state.record } },
+    collections: { nodes: state.nodes },
   }),
 }));
 vi.mock('@colanode/ui/components/records/record-attributes', () => ({
@@ -32,6 +35,13 @@ vi.mock('@colanode/ui/components/pages/shared-page-document', () => ({
     <p>{JSON.stringify(content)}</p>
   ),
 }));
+
+const setRows = () => {
+  state.nodes = createSharedRows([
+    { ...state.record } as unknown as LocalNode,
+  ]).nodes;
+};
+beforeEach(setRows);
 
 afterEach(() => {
   state.record.parentId = 'database';
@@ -87,6 +97,7 @@ it('does not show a response for another record or an unavailable export', async
 
 it('does not request a record outside the current shared database', async () => {
   state.record.parentId = 'another-database';
+  setRows();
   const executeMutation = vi.fn();
   Object.assign(window, { colanode: { executeMutation } });
   render(<SharedRecordDialog recordId="record">Open card</SharedRecordDialog>);
@@ -109,6 +120,7 @@ it('opens a deep-linked record only inside the authorized database snapshot', as
   view.unmount();
   executeMutation.mockClear();
   state.record.parentId = 'another-database';
+  setRows();
   render(
     <SharedRecordDialog recordId="record" initialOpen>
       Linked record

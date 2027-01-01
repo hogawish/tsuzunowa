@@ -2,12 +2,14 @@ import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
 import {
+  AccountStatus,
   ApiErrorCode,
   type Block,
   canSeeEmailAddresses,
   extractNodeName,
   extractNodeRole,
   FileStatus,
+  fieldValueSchema,
   type FileSubtype,
   getBlockIndent,
   hasNodeRole,
@@ -22,6 +24,7 @@ import {
 import { database } from '@colanode/server/data/database';
 import type { SelectNode } from '@colanode/server/data/schema';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
+import { config } from '@colanode/server/lib/config';
 import {
   allowsWorkspaceInvitations,
   directGuestUnavailable,
@@ -51,6 +54,7 @@ import {
 } from '@colanode/server/lib/page-share-folder-scope';
 import {
   canReachEverything,
+  readPartialShareRoot,
   reachRefusals,
   readSpaceReaders,
   setPageReach,
@@ -63,6 +67,11 @@ import {
   mergeSharedPageBody,
   sharedPageBody,
 } from '@colanode/server/lib/page-shares';
+import {
+  savePartialPageBody,
+  savePartialRecord,
+} from '@colanode/server/lib/partial-share-edits';
+import { getPartialSyncScope } from '@colanode/server/lib/partial-sync';
 import { readResults } from '@colanode/server/lib/record-results';
 import { readAsPerson } from '@colanode/server/lib/static-site/access';
 import {
@@ -83,6 +92,23 @@ import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
 import { includesSuspendedMember } from '@colanode/server/lib/suspended-members';
 
 const params = z.object({ workspaceId: z.string(), pageId: z.string() });
+
+const partialFolderDatabaseIds = (
+  nodes: { id: string; parent_id: string | null; type: string }[],
+  pageId: string
+) => {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return nodes
+    .filter(({ type, parent_id }) => {
+      if (type !== 'database') return false;
+      let parent = parent_id ? byId.get(parent_id) : undefined;
+      while (parent?.type === 'folder') {
+        parent = parent.parent_id ? byId.get(parent.parent_id) : undefined;
+      }
+      return parent?.id === pageId;
+    })
+    .map(({ id }) => id);
+};
 
 const getPageLocation = (
   tree: Node[],
@@ -137,7 +163,11 @@ const placeFile = (id: string, block: Block) => {
   };
 };
 
-const readDatabase = async (db: SelectNode, userId: string) => {
+const readDatabase = async (
+  db: SelectNode,
+  userId: string,
+  partialIds?: Set<string>
+) => {
   const children = await database
     .selectFrom('nodes')
     .selectAll()
@@ -146,6 +176,7 @@ const readDatabase = async (db: SelectNode, userId: string) => {
     .where('type', 'in', ['database_view', 'record'])
     .execute();
   const nodes = children
+    .filter(({ id }) => !partialIds || partialIds.has(id))
     .filter(
       ({ attributes }) =>
         attributes.type === 'database_view' ||
@@ -187,6 +218,7 @@ const readDatabase = async (db: SelectNode, userId: string) => {
     for (const row of rows) {
       const file = mapNode(row);
       if (
+        (!partialIds || partialIds.has(file.id)) &&
         file.type === 'file' &&
         file.subtype === 'image' &&
         file.status === FileStatus.Ready &&
@@ -198,7 +230,16 @@ const readDatabase = async (db: SelectNode, userId: string) => {
   }
   const node = mapNode(db);
   const items = [...nodes, ...selectedFiles];
-  if (node.type !== 'database') return { database: node, nodes: items };
+  if (partialIds || node.type !== 'database')
+    return {
+      database: node,
+      nodes: items,
+      recordRevisions: Object.fromEntries(
+        children
+          .filter(({ id, type }) => type === 'record' && partialIds?.has(id))
+          .map(({ id, revision }) => [id, revision])
+      ),
+    };
   const { fields, results } = await readResults(
     database,
     node,
@@ -288,7 +329,11 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       ) {
         continue;
       }
-      pages.push({ id, name: attributes.name });
+      pages.push({
+        id,
+        name: attributes.name,
+        ...(config.partialPageSync && { partialSync: true as const }),
+      });
     }
     pages.sort(
       (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)
@@ -356,12 +401,19 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     const { role, directShares, folderShares, shareRole } =
       await readPageAccess(tree, user.id, user.groupRoles);
     const shares = [...directShares, ...folderShares];
-    const folderOnly = !role && !directShares.length && folderShares.length > 0;
-    if (page?.type !== 'page' || (!role && !shareRole)) {
-      return reply
+    const unavailable = () =>
+      reply
         .code(404)
         .send({ code: ApiErrorCode.NotFound, message: 'Page is unavailable.' });
-    }
+    if (page?.type !== 'page') return unavailable();
+    const scope = role
+      ? null
+      : await getPartialSyncScope(request.workspace, page.rootId);
+    const partial = scope?.nodes.some(({ id }) => id === pageId) ? scope : null;
+    const partialIds = partial && new Set(partial.nodes.map(({ id }) => id));
+    const folderOnly =
+      !partial && !role && !directShares.length && folderShares.length > 0;
+    if (!role && !shareRole && !partial) return unavailable();
 
     const [document, children] = await Promise.all([
       database
@@ -401,6 +453,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     const folderPaths: Record<string, { id: string; name: string }[]> = {};
     const content = richTextContentSchema.safeParse(document?.content);
     for (const { id, attributes, created_by } of children) {
+      if (partialIds && !partialIds.has(id)) continue;
       if (attributes.type === 'page') {
         const { name, avatar } = attributes;
         pages.push({ id, name, ...(avatar ? { avatar } : {}) });
@@ -420,7 +473,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         files.push({ id, name, mimeType, subtype, canDownload });
       }
     }
-    if (shares.some((share) => share.include_folder_descendants)) {
+    if (partial || shares.some((share) => share.include_folder_descendants)) {
       const scope = await readFolderScopePages(
         workspaceId,
         pageId,
@@ -431,7 +484,10 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       for (const child of scope.pages) {
         if (
           !child.path.length ||
-          child.path.some((node) => node.type !== 'folder')
+          child.path.some((node) => node.type !== 'folder') ||
+          (partialIds &&
+            (!partialIds.has(child.id) ||
+              child.path.some(({ id }) => !partialIds.has(id))))
         )
           continue;
         pages.push({ id: child.id, name: child.name });
@@ -439,6 +495,28 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           id,
           name,
         }));
+      }
+    }
+    if (partial) {
+      const listed = new Set(databases.map(({ id }) => id));
+      const ids = partialFolderDatabaseIds(partial.nodes, pageId).filter(
+        (id) => !listed.has(id)
+      );
+      if (ids.length) {
+        const additional = await database
+          .selectFrom('nodes')
+          .select(['id', 'attributes'])
+          .where('workspace_id', '=', workspaceId)
+          .where('root_id', '=', page.rootId)
+          .where('id', 'in', ids)
+          .where('type', '=', 'database')
+          .orderBy('id')
+          .execute();
+        for (const { id, attributes } of additional) {
+          if (attributes.type !== 'database') continue;
+          const { name, avatar } = attributes;
+          databases.push({ id, name, ...(avatar ? { avatar } : {}) });
+        }
       }
     }
     const body = content.data ? sharedPageBody(content.data) : null;
@@ -484,9 +562,29 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
               : []
           )
         : [];
-    return {
+    const partialEditor =
+      partial &&
+      hasNodeRole(
+        extractNodeRole(tree, user.id, partial.roles) ?? 'viewer',
+        'editor'
+      );
+    const response = {
       name: page.name,
-      location: getPageLocation(tree, user.id, shares, user.groupRoles),
+      ...(partial && { partialSync: true as const }),
+      ...(partialEditor && { editRootId: page.rootId }),
+      location: partialIds
+        ? {
+            spaceName: null,
+            ancestorNames: tree
+              .slice(0, -1)
+              .flatMap((node) =>
+                partialIds.has(node.id) &&
+                (node.type === 'page' || node.type === 'folder')
+                  ? [node.name]
+                  : []
+              ),
+          }
+        : getPageLocation(tree, user.id, shares, user.groupRoles),
       groupSources: (await getUserGroupGrants(workspaceId, user.id))
         .filter(
           (grant) =>
@@ -513,7 +611,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       revision: document?.revision ?? null,
       canEdit:
         !page.locked &&
-        (shareRole === 'editor' ||
+        (Boolean(partialEditor) ||
+          shareRole === 'editor' ||
           Boolean(role && hasNodeRole(role, 'editor'))),
       ...(page.locked && { locked: true }),
       pages,
@@ -525,6 +624,14 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       filePlacements,
       files,
     };
+    if (
+      partial &&
+      (await getPartialSyncScope(request.workspace, page.rootId))
+        ?.generation !== partial.generation
+    ) {
+      return unavailable();
+    }
+    return response;
   });
 
   instance.post(
@@ -846,7 +953,23 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           code: ApiErrorCode.NotFound,
           message: 'Database is unavailable.',
         });
-      if (!role && !shareRole) return unavailable();
+      const page = tree.at(-1);
+      const scope =
+        !role && page?.type === 'page'
+          ? await getPartialSyncScope(request.workspace, page.rootId)
+          : null;
+      const partial = scope?.nodes.some(({ id }) => id === pageId)
+        ? scope
+        : null;
+      const ids = partial
+        ? new Set(partial.nodes.map(({ id }) => id))
+        : undefined;
+      if (
+        (!role && !shareRole && !partial) ||
+        (partial &&
+          !partialFolderDatabaseIds(partial.nodes, pageId).includes(databaseId))
+      )
+        return unavailable();
 
       const ownedNodes = database
         .selectFrom('nodes')
@@ -854,12 +977,36 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         .where('workspace_id', '=', workspaceId);
       const db = await ownedNodes
         .where('id', '=', databaseId)
-        .where('parent_id', '=', pageId)
+        .$if(!partial, (query) => query.where('parent_id', '=', pageId))
         .where('type', '=', 'database')
         .executeTakeFirst();
       if (!db || db.attributes.type !== 'database') return unavailable();
 
-      return readDatabase(db, user.id);
+      const snapshot = await readDatabase(db, user.id, ids);
+      const dbPath = partial
+        ? (await fetchNodeTree(databaseId)).map(mapNode)
+        : [];
+      const partialEditor =
+        partial &&
+        hasNodeRole(
+          extractNodeRole(dbPath, user.id, partial.roles) ?? 'viewer',
+          'editor'
+        );
+      if (
+        partial &&
+        page &&
+        (await getPartialSyncScope(request.workspace, page.rootId))
+          ?.generation !== partial.generation
+      ) {
+        return unavailable();
+      }
+      return partial
+        ? {
+            ...snapshot,
+            partialSync: true as const,
+            ...(partialEditor && { editRootId: db.root_id }),
+          }
+        : snapshot;
     }
   );
 
@@ -935,11 +1082,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       reply.header('Cache-Control', 'private, no-store');
       const { pageId } = request.params;
       const { id: workspaceId, user } = request.workspace;
-      const role = extractNodeRole(
-        await getPageTree(workspaceId, pageId),
-        user.id,
-        user.groupRoles
-      );
+      const tree = await getPageTree(workspaceId, pageId);
+      const role = extractNodeRole(tree, user.id, user.groupRoles);
       if (!role || !hasNodeRole(role, 'admin')) {
         return reply.code(404).send({
           code: ApiErrorCode.NotFound,
@@ -957,16 +1101,21 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           'page_shares.role',
           'page_shares.include_folder_descendants as includeFolderDescendants',
           'page_shares.include_everything as includeEverything',
+          'page_shares.partial_sync_root_id as partialSyncRootId',
         ])
         .where('page_shares.page_id', '=', pageId)
         .where('users.workspace_id', '=', workspaceId)
         .orderBy('users.name')
         .execute();
       const readers = await readSpaceReaders(workspaceId, pageId);
-      const listed = viewers.map((viewer) => ({
+      const listed = viewers.map(({ partialSyncRootId, ...viewer }) => ({
         ...viewer,
         /** Only for them can a share reach everything below the page. */
         seesSpace: readers.has(viewer.id),
+        ...(config.partialPageSync && {
+          partialSync:
+            partialSyncRootId !== null && partialSyncRootId === tree[0]?.id,
+        }),
       }));
       const invitations = await database
         .selectFrom('page_invitations')
@@ -1007,6 +1156,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
              * it can. Alone it changes a share, or tells why it cannot.
              */
             includeEverything: z.boolean().optional(),
+            confirmPartialSync: z.enum(['viewer', 'editor']).optional(),
             previewToken: z.string().min(1).max(256).optional(),
           })
           .refine(
@@ -1024,6 +1174,52 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       const { viewerId, enabled, role: pageRole } = request.body;
       const { includeEverything } = request.body;
       const { id: workspaceId, user } = request.workspace;
+      const confirmedRole = request.body.confirmPartialSync;
+      if (confirmedRole !== undefined) {
+        const applied =
+          config.partialPageSync &&
+          enabled &&
+          includeEverything === true &&
+          request.body.includeFolderDescendants === undefined &&
+          pageRole === undefined &&
+          (await database.transaction().execute(async (trx) => {
+            const rootId = await readPartialShareRoot(
+              trx,
+              workspaceId,
+              request.account,
+              pageId
+            );
+            if (!rootId) return false;
+            const recipient = await trx
+              .selectFrom('users')
+              .innerJoin('accounts', 'accounts.id', 'users.account_id')
+              .select('users.id')
+              .where('users.id', '=', viewerId)
+              .where('users.workspace_id', '=', workspaceId)
+              .where('users.role', '!=', 'none')
+              .where('users.status', '=', UserStatus.Active)
+              .where('accounts.status', '=', AccountStatus.Active)
+              .executeTakeFirst();
+            if (!recipient) return false;
+            const changed = await trx
+              .updateTable('page_shares')
+              .set({ partial_sync_root_id: rootId })
+              .where('page_id', '=', pageId)
+              .where('viewer_id', '=', viewerId)
+              .where('role', '=', confirmedRole)
+              .returning('page_id')
+              .executeTakeFirst();
+            return !!changed;
+          }));
+        if (!applied)
+          return reply.code(404).send({
+            code: ApiErrorCode.NotFound,
+            message:
+              'Page sharing is unavailable or the recipient’s role has changed.',
+          });
+        eventBus.publish({ type: 'workspace.updated', workspaceId });
+        return {};
+      }
       if (request.body.includeFolderDescendants !== undefined) {
         try {
           await setPageFolderScope(
@@ -1261,12 +1457,39 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         body: z.object({
           revision: z.string().nullable(),
           content: richTextContentSchema,
+          rootId: z.string().min(1).max(30).optional(),
         }),
       },
     },
     async (request, reply) => {
       const { id: workspaceId, user } = request.workspace;
       const { pageId } = request.params;
+      if (request.body.rootId) {
+        const saved = await savePartialPageBody(
+          {
+            workspaceId,
+            account: request.account,
+            rootId: request.body.rootId,
+            nodeId: pageId,
+          },
+          request.body.revision,
+          request.body.content
+        );
+        if (saved === 'denied')
+          return reply.code(403).send({
+            code: ApiErrorCode.Forbidden,
+            message: 'You cannot edit this page.',
+          });
+        if (saved === 'conflict')
+          return reply.code(409).send({
+            code: ApiErrorCode.BadRequest,
+            message: 'The page changed. Copy your changes and reload.',
+          });
+        return {
+          revision: saved.revision,
+          ...(saved.locked && { locked: true }),
+        };
+      }
       const tree = await getPageTree(workspaceId, pageId);
       const role = extractNodeRole(tree, user.id, user.groupRoles);
       const shareRole = await getSharedPageRole(tree, user.id);
@@ -1298,6 +1521,155 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         ...(saved?.attributes.type === 'page' &&
           saved.attributes.locked && { locked: true }),
       };
+    }
+  );
+
+  instance.get(
+    '/:pageId/shared-record',
+    {
+      schema: {
+        params,
+        querystring: z.object({
+          rootId: z.string().min(1).max(30),
+          databaseId: z.string().min(1).max(30),
+        }),
+      },
+    },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const {
+        workspace,
+        params: { pageId },
+        query: { rootId, databaseId },
+      } = request;
+      const unavailable = () =>
+        reply.code(404).send({
+          code: ApiErrorCode.NotFound,
+          message: 'Record is unavailable.',
+        });
+      const scope = await getPartialSyncScope(workspace, rootId);
+      if (
+        !scope?.nodes.some(
+          ({ id, type, parent_id }) =>
+            id === pageId && type === 'record' && parent_id === databaseId
+        ) ||
+        !scope.nodes.some(
+          ({ id, type }) => id === databaseId && type === 'database'
+        )
+      )
+        return unavailable();
+      const [row, document] = await Promise.all([
+        database
+          .selectFrom('nodes')
+          .select('attributes')
+          .where('id', '=', pageId)
+          .where('workspace_id', '=', workspace.id)
+          .where('root_id', '=', rootId)
+          .executeTakeFirst(),
+        database
+          .selectFrom('documents')
+          .select('content')
+          .where('id', '=', pageId)
+          .where('workspace_id', '=', workspace.id)
+          .executeTakeFirst(),
+      ]);
+      if (
+        row?.attributes.type !== 'record' ||
+        row.attributes.databaseId !== databaseId
+      )
+        return unavailable();
+      const ids = scope.nodes
+        .filter(
+          ({ type, parent_id }) =>
+            (type === 'page' || type === 'file') && parent_id === pageId
+        )
+        .map(({ id }) => id);
+      const pages = ids.length
+        ? await database
+            .selectFrom('nodes')
+            .select(['id', 'attributes'])
+            .where('workspace_id', '=', workspace.id)
+            .where('root_id', '=', rootId)
+            .where('id', 'in', ids)
+            .where('parent_id', '=', pageId)
+            .execute()
+        : [];
+      const body = richTextContentSchema.safeParse(document?.content);
+      const canDownload = allowsDownload(
+        await readSpaceDownloads(rootId),
+        null
+      );
+      if (
+        (await getPartialSyncScope(workspace, rootId))?.generation !==
+        scope.generation
+      )
+        return unavailable();
+      return {
+        content: body.success ? sharedPageBody(body.data) : null,
+        pages: pages.flatMap(({ id, attributes }) =>
+          attributes.type === 'page' ? [{ id, name: attributes.name }] : []
+        ),
+        files: pages.flatMap(({ id, attributes }) =>
+          attributes.type === 'file' &&
+          attributes.status === FileStatus.Ready &&
+          body.success &&
+          isSharedFileBlock(body.data, pageId, id)
+            ? [
+                {
+                  id,
+                  name: attributes.name,
+                  mimeType: attributes.mimeType,
+                  subtype: attributes.subtype,
+                  canDownload,
+                },
+              ]
+            : []
+        ),
+      };
+    }
+  );
+
+  instance.patch(
+    '/:pageId/shared-record',
+    {
+      schema: {
+        params,
+        body: z.object({
+          rootId: z.string().min(1).max(30),
+          databaseId: z.string().min(1).max(30),
+          expectedRevision: z.string().regex(/^\d{1,19}$/),
+          name: z.string().max(10000).optional(),
+          fields: z.record(z.string(), fieldValueSchema.nullable()),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const result = await savePartialRecord(
+        {
+          workspaceId: request.workspace.id,
+          account: request.account,
+          rootId: request.body.rootId,
+          nodeId: request.params.pageId,
+        },
+        request.body
+      );
+      if (result === 'denied')
+        return reply.code(403).send({
+          code: ApiErrorCode.Forbidden,
+          message: 'You cannot edit this record.',
+        });
+      if (result === 'conflict')
+        return reply.code(409).send({
+          code: ApiErrorCode.BadRequest,
+          message:
+            'Someone else changed this row first. Your last change was not saved.',
+        });
+      if (result === 'invalid')
+        return reply.code(400).send({
+          code: ApiErrorCode.BadRequest,
+          message: 'Choose a supported field in this database.',
+        });
+      return result;
     }
   );
 

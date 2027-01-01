@@ -336,11 +336,15 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
                     <X className="size-4" />
                   </Button>
                 </div>
-                {viewer.seesSpace ? (
+                {viewer.seesSpace || viewer.partialSync !== undefined ? (
                   <EverythingBelowAccess
                     name={viewer.email || viewer.name}
+                    outsidePageId={viewer.seesSpace ? undefined : pageId}
                     role={viewer.role}
-                    enabled={viewer.includeEverything === true}
+                    enabled={
+                      (viewer.seesSpace && viewer.includeEverything === true) ||
+                      viewer.partialSync === true
+                    }
                     disabled={busy}
                     save={(includeEverything) =>
                       void submit({
@@ -351,6 +355,10 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
                         viewerId: viewer.id,
                         enabled: true,
                         includeEverything,
+                        ...(!viewer.seesSpace &&
+                          includeEverything && {
+                            confirmPartialSync: viewer.role,
+                          }),
                       })
                     }
                   />

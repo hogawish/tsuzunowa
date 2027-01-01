@@ -109,7 +109,8 @@ export const readUserGrants = async (
   workspaceId: string,
   userId: string,
   db: Kysely<DatabaseSchema> = database,
-  lock = false
+  lock = false,
+  partialRootId?: string
 ): Promise<{ spaceRoles: GroupRoles; pages: ReachingGrant[] }> => {
   const grants = await getUserGroupGrants(workspaceId, userId, db, lock);
   const spaceRoles: GroupRoles = {};
@@ -120,21 +121,52 @@ export const readUserGrants = async (
         grant.role
       ) as GroupRole;
 
-  const shares = db
+  let shares = db
     .selectFrom('page_shares as share')
     .innerJoin('users as user', 'user.id', 'share.viewer_id')
     .innerJoin('workspaces as workspace', 'workspace.id', 'user.workspace_id')
     .select(['share.page_id', 'share.role'])
     .where('share.viewer_id', '=', userId)
-    .where('share.include_everything', '=', true)
     .where('user.workspace_id', '=', workspaceId)
     .where('user.status', '=', UserStatus.Active)
     .where('user.role', '!=', 'none')
     .where('workspace.status', '=', WorkspaceStatus.Active);
+
+  // Only explicitly scoped endpoints opt in. Ordinary mutation contexts do
+  // not acquire the additional page roles.
+  let confirmedGroupPages: Set<string> | undefined;
+  if (partialRootId) {
+    shares = shares.where('share.partial_sync_root_id', '=', partialRootId);
+    const groupIds = [
+      ...new Set(
+        grants
+          .filter(({ type }) => type === 'page')
+          .map(({ group_id }) => group_id)
+      ),
+    ];
+    const query = db
+      .selectFrom('group_partial_sync_consents')
+      .select(['group_id', 'page_id'])
+      .where('group_id', 'in', groupIds)
+      .where('root_id', '=', partialRootId);
+    const confirmations = groupIds.length
+      ? await (lock ? query.forShare() : query).execute()
+      : [];
+    confirmedGroupPages = new Set(
+      confirmations.map(({ group_id, page_id }) => `${group_id}/${page_id}`)
+    );
+  } else {
+    shares = shares.where('share.include_everything', '=', true);
+  }
   const reaching: ReachingGrant[] = [
     ...(await (lock ? shares.forShare(['share']) : shares).execute()),
     ...grants
-      .filter((grant) => grant.type === 'page' && grant.include_everything)
+      .filter(
+        (grant) =>
+          grant.type === 'page' &&
+          (confirmedGroupPages?.has(`${grant.group_id}/${grant.target_id}`) ??
+            grant.include_everything)
+      )
       .map(({ target_id, role, group_id, name }) => ({
         page_id: target_id,
         role,
@@ -142,7 +174,7 @@ export const readUserGrants = async (
         name,
       })),
   ];
-  if (!reaching.length) return { spaceRoles, pages: [] };
+  if (partialRootId || !reaching.length) return { spaceRoles, pages: reaching };
 
   const spaces = await db
     .selectFrom('nodes as page')
@@ -201,13 +233,15 @@ export const getUserGrantRoles = async (
   workspaceId: string,
   userId: string,
   db: Kysely<DatabaseSchema> = database,
-  lock = false
+  lock = false,
+  partialRootId?: string
 ): Promise<GroupRoles> => {
   const { spaceRoles, pages } = await readUserGrants(
     workspaceId,
     userId,
     db,
-    lock
+    lock,
+    partialRootId
   );
   return { ...spaceRoles, ...getPageRoles(pages) };
 };

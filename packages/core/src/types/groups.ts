@@ -24,6 +24,7 @@ export type GroupTarget = {
     role: GroupRole;
     includeFolderDescendants?: boolean;
     includeEverything?: boolean;
+    partialSync?: boolean;
     /** Everybody in the group can see the space of this page. */
     seesSpace?: boolean;
   }[];
@@ -59,6 +60,7 @@ export const groupActionSchema = z.discriminatedUnion('action', [
       includeFolderDescendants: z.boolean().optional(),
       /** With a role it is for a new grant, and applies as far as it can. */
       includeEverything: z.boolean().optional(),
+      confirmPartialSync: groupRoleSchema.optional(),
       previewToken: z.string().min(1).max(256).optional(),
     })
     .strict()
@@ -68,6 +70,14 @@ export const groupActionSchema = z.discriminatedUnion('action', [
           ? input.role === undefined && input.includeEverything === undefined
           : input.role !== undefined || input.includeEverything !== undefined,
       'Change the role or the folder scope separately.'
+    )
+    .refine(
+      (input) =>
+        input.confirmPartialSync === undefined ||
+        (input.includeEverything === true &&
+          input.role === undefined &&
+          input.includeFolderDescendants === undefined),
+      'Confirm the current group role separately.'
     ),
   z
     .object({ action: z.literal('grant.remove'), groupId: id, targetId: id })

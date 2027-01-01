@@ -9,6 +9,7 @@ import {
 import { database } from '@colanode/server/data/database';
 import type { SelectNode, SelectUpload } from '@colanode/server/data/schema';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
+import { config } from '@colanode/server/lib/config';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { canReadExportTree } from '@colanode/server/lib/page-export';
 import {
@@ -16,6 +17,7 @@ import {
   readPageSharingTree,
 } from '@colanode/server/lib/page-share-folder-scope';
 import { isSharedFileBlock } from '@colanode/server/lib/page-shares';
+import { getPartialSyncScope } from '@colanode/server/lib/partial-sync';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 type VisibleFile =
@@ -27,6 +29,7 @@ type VisibleFile =
       upload: SelectUpload;
       /** Seen through a shared page, and not through the space. */
       allowedByPage: boolean;
+      partial?: { rootId: string; generation: string };
     }
   | { status: number; error: { code: ApiErrorCode; message: string } };
 
@@ -35,6 +38,16 @@ const refuse = (
   code: ApiErrorCode,
   message: string
 ): VisibleFile => ({ status, error: { code, message } });
+
+const missingStatus = () => (config.partialPageSync ? 404 : 400);
+
+export const stillVisibleThroughPartialSync = async (
+  workspace: WorkspaceContext,
+  partial: { rootId: string; generation: string } | undefined
+) =>
+  !partial ||
+  (await getPartialSyncScope(workspace, partial.rootId))?.generation ===
+    partial.generation;
 
 /** Finds an uploaded file for somebody who can see it. */
 export const findVisibleFile = async (
@@ -47,20 +60,32 @@ export const findVisibleFile = async (
   const tree = await fetchNodeTree(fileId);
   const fileNode = tree.at(-1);
   if (fileNode?.workspace_id !== workspace.id) {
-    return refuse(400, ApiErrorCode.FileNotFound, 'File not found.');
+    return refuse(
+      missingStatus(),
+      ApiErrorCode.FileNotFound,
+      'File not found.'
+    );
   }
 
   const nodes = tree.map((node) => mapNode(node));
   const file = nodes[nodes.length - 1]!;
   if (!file || file.id !== fileId) {
-    return refuse(400, ApiErrorCode.FileNotFound, 'File not found.');
+    return refuse(
+      missingStatus(),
+      ApiErrorCode.FileNotFound,
+      'File not found.'
+    );
   }
 
   if (file.type !== 'file') {
-    return refuse(400, ApiErrorCode.FileNotFound, 'This node is not a file.');
+    return refuse(
+      missingStatus(),
+      ApiErrorCode.FileNotFound,
+      config.partialPageSync ? 'File not found.' : 'This node is not a file.'
+    );
   }
 
-  if (file.status !== FileStatus.Ready) {
+  if (!config.partialPageSync && file.status !== FileStatus.Ready) {
     return refuse(
       400,
       ApiErrorCode.FileNotReady,
@@ -115,11 +140,30 @@ export const findVisibleFile = async (
         file.subtype === 'image') ||
       (content.success && isSharedFileBlock(content.data, parent.id, fileId));
   }
-  if (!allowedBySpace && !allowedByPage) {
+  const scope =
+    !allowedBySpace && !allowedByPage
+      ? await getPartialSyncScope(workspace, fileNode.root_id)
+      : null;
+  const partial = scope?.nodes.some(
+    ({ id, type }) => id === fileId && type === 'file'
+  )
+    ? { rootId: fileNode.root_id, generation: scope.generation }
+    : undefined;
+  if (!allowedBySpace && !allowedByPage && !partial) {
+    if (config.partialPageSync)
+      return refuse(404, ApiErrorCode.FileNotFound, 'File not found.');
     return refuse(
       403,
       ApiErrorCode.FileNoAccess,
       'You do not have access to this file.'
+    );
+  }
+
+  if (file.status !== FileStatus.Ready) {
+    return refuse(
+      400,
+      ApiErrorCode.FileNotReady,
+      'File is not ready to be downloaded.'
     );
   }
 
@@ -143,6 +187,7 @@ export const findVisibleFile = async (
     rows: tree,
     tree: nodes,
     upload,
-    allowedByPage,
+    allowedByPage: allowedByPage || !!partial,
+    partial,
   };
 };

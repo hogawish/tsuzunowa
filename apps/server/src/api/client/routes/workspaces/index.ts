@@ -26,9 +26,9 @@ import { notionEnrichmentRoutes } from './notion-enrichment';
 import { notionMigrationRoutes } from './notion-migrations';
 import { notionPageRoutes } from './notion-pages';
 import { notionRepairRoutes } from './notion-repairs';
-import { spaceMoveRoutes } from './space-moves';
 import { pageInvitationAcceptRoute } from './page-invitation-accept';
 import { pageSharesRoutes } from './page-shares';
+import { partialSyncRoute } from './partial-sync';
 import { recordRoutes } from './records';
 import { workspaceRootHeadersRoute } from './root-headers';
 import { spaceAdminRoutes } from './space-admins';
@@ -39,6 +39,7 @@ import {
   spaceInvitationAcceptRoute,
   spaceInvitationRoutes,
 } from './space-invitations';
+import { spaceMoveRoutes } from './space-moves';
 import { userRoutes } from './users';
 import { workspaceCreateRoute } from './workspace-create';
 import { workspaceDeleteRoute } from './workspace-delete';
@@ -119,6 +120,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(databaseAheadRoute);
       subInstance.register(nodeAheadRoute);
       subInstance.register(nodeStatesRoute);
+      subInstance.register(partialSyncRoute);
       subInstance.register(fileAheadRoutes);
     },
     {

@@ -4,16 +4,21 @@ import { LocalRecordNode } from '@colanode/client/types';
 import { NodeRole, hasNodeRole } from '@colanode/core';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { NodeContext } from '@colanode/ui/contexts/node';
-import { RecordContext } from '@colanode/ui/contexts/record';
+import {
+  RecordContext,
+  type SaveSharedRecord,
+} from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 export const RecordProvider = ({
   record,
   role,
+  saveSharedRecord,
   children,
 }: {
   record: LocalRecordNode;
   role: NodeRole;
+  saveSharedRecord?: SaveSharedRecord;
   children: React.ReactNode;
 }) => {
   const workspace = useWorkspace();
@@ -21,10 +26,11 @@ export const RecordProvider = ({
   const archived = !!useContext(NodeContext)?.archived;
 
   const canEdit =
-    !database.shared &&
     !record.publicationId &&
     !archived &&
-    (record.createdBy === workspace.userId || hasNodeRole(role, 'editor'));
+    (database.shared
+      ? !!saveSharedRecord && !database.isLocked
+      : record.createdBy === workspace.userId || hasNodeRole(role, 'editor'));
 
   return (
     <RecordContext.Provider
@@ -40,6 +46,7 @@ export const RecordProvider = ({
         databaseId: record.databaseId,
         localRevision: record.localRevision,
         canEdit,
+        saveSharedRecord,
       }}
     >
       {children}

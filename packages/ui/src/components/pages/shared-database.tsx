@@ -1,11 +1,14 @@
-import {
-  BasicIndex,
-  createCollection,
-  localOnlyCollectionOptions,
-} from '@tanstack/react-db';
 import { Link } from '@tanstack/react-router';
 import { Fullscreen } from 'lucide-react';
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import type { SharedDatabase, SharedPage } from '@colanode/client/mutations';
 import type { LocalNode } from '@colanode/client/types';
@@ -26,6 +29,7 @@ import {
   useWorkspace,
   WorkspaceContext,
 } from '@colanode/ui/contexts/workspace';
+import { createSharedRows } from '@colanode/ui/lib/shared-rows';
 
 type ChildDatabase = NonNullable<SharedPage['databases']>[number];
 
@@ -158,35 +162,59 @@ const SharedDatabaseView = ({
 }) => {
   const { userId } = useWorkspace();
   const [attempt, setAttempt] = useState(0);
+  const readAgain = useRef(() => {});
+  const reload = useCallback(() => readAgain.current(), []);
   const [result, setResult] = useState<SharedDatabase | null | undefined>(
     undefined
   );
 
   useEffect(() => {
     let active = true;
+    let timer: number | undefined;
+    let reads = 0;
+    let canEnd = false;
     setResult(undefined);
-    void window.colanode
-      .executeMutation({
-        type: 'page.share',
-        userId,
-        pageId,
-        ...(linked
-          ? { action: 'read-linked-database' as const, blockId: databaseId }
-          : { action: 'read-database' as const, databaseId }),
-      })
-      .then((response) => {
-        if (!active) return;
-        setResult(
-          response.success && response.output.action === 'read-database'
-            ? response.output.database
-            : null
-        );
-      })
-      .catch(() => {
-        if (active) setResult(null);
-      });
+    const refresh = (): Promise<void> => {
+      const read = ++reads;
+      window.clearTimeout(timer);
+      return window.colanode
+        .executeMutation({
+          type: 'page.share',
+          userId,
+          pageId,
+          ...(linked
+            ? { action: 'read-linked-database' as const, blockId: databaseId }
+            : { action: 'read-database' as const, databaseId }),
+        })
+        .then((response) => {
+          if (!active || read !== reads) return;
+          const next =
+            response.success && response.output.action === 'read-database'
+              ? response.output.database
+              : null;
+          setResult(next);
+          canEnd = !!next?.partialSync;
+          if (canEnd) timer = window.setTimeout(() => void refresh(), 15_000);
+        })
+        .catch(() => {
+          if (active && read === reads) setResult(null);
+        });
+    };
+    void refresh();
+    readAgain.current = () => void refresh();
+    // What a share reached is taken off the screen as soon as it ends.
+    const subscription = window.eventBus?.subscribe((event) => {
+      if (
+        canEnd &&
+        event.type === 'workspace.updated' &&
+        event.workspace.userId === userId
+      )
+        void refresh();
+    });
     return () => {
       active = false;
+      window.clearTimeout(timer);
+      if (subscription) window.eventBus.unsubscribe(subscription);
     };
   }, [userId, pageId, databaseId, linked, attempt]);
 
@@ -214,6 +242,7 @@ const SharedDatabaseView = ({
       )}
       <SharedDatabaseContent
         data={result}
+        reload={reload}
         instanceId={linked ? databaseId : undefined}
         named={named}
         recordId={fullPage ? recordId : undefined}
@@ -253,14 +282,29 @@ const withRollups = (
   ),
 });
 
+const toLocalNodes = (
+  data: SharedDatabase,
+  rollups: RollupResults
+): LocalNode[] =>
+  data.nodes.map((node) => ({
+    // The rows hold the results as well. Filters and sorts read them there.
+    ...(node.type === 'record'
+      ? { ...node, fields: withRollups(node.fields, rollups.values[node.id]) }
+      : node),
+    localRevision: '0',
+    serverRevision: data.recordRevisions?.[node.id] ?? '0',
+  }));
+
 const SharedDatabaseContent = ({
   data,
+  reload,
   instanceId,
   named,
   recordId,
   closeRecord,
 }: {
   data: SharedDatabase;
+  reload: () => void;
   instanceId?: string;
   named?: boolean;
   recordId?: string;
@@ -268,29 +312,12 @@ const SharedDatabaseContent = ({
 }) => {
   const workspace = useWorkspace();
   const rollups = useMemo(() => readSharedRollups(data), [data]);
-  const nodes = useMemo(
-    () =>
-      createCollection(
-        localOnlyCollectionOptions<LocalNode, string>({
-          getKey: (node) => node.id,
-          defaultIndexType: BasicIndex,
-          autoIndex: 'eager',
-          // Nobody edits these rows, so they can hold the results. Filters and
-          // sorts read them there.
-          initialData: data.nodes.map((node) => ({
-            ...(node.type === 'record'
-              ? {
-                  ...node,
-                  fields: withRollups(node.fields, rollups.values[node.id]),
-                }
-              : node),
-            localRevision: '0',
-            serverRevision: '0',
-          })),
-        })
-      ),
-    [data, rollups]
+  const [{ nodes, receive, saved }] = useState(() =>
+    createSharedRows(toLocalNodes(data, rollups))
   );
+  useEffect(() => {
+    receive(toLocalNodes(data, rollups));
+  }, [receive, data, rollups]);
 
   return (
     <WorkspaceContext.Provider
@@ -307,6 +334,16 @@ const SharedDatabaseContent = ({
         database={{ ...data.database, localRevision: '0', serverRevision: '0' }}
         role="viewer"
         shared
+        partialShare={
+          data.partialSync
+            ? {
+                rootId: data.database.rootId,
+                canEdit: !!data.editRootId,
+                reload,
+                saved,
+              }
+            : undefined
+        }
         rollups={rollups}
       >
         {named && (
