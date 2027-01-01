@@ -29,7 +29,9 @@ export const getSharedPageGrants = async (
   viewerId: string
 ): Promise<PageGrant[]> => {
   const pageIds = getPageAncestors(nodes);
-  if (!pageIds.length) return [];
+  // What was in something deleted, and its shares, can still be here for a
+  // moment. It is closed from the start.
+  if (!pageIds.length || nodes[0]!.id !== nodes[0]!.rootId) return [];
   const individual = await database
     .selectFrom('page_shares')
     .select([

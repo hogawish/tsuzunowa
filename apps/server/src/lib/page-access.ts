@@ -16,6 +16,8 @@ export const getPageTree = async (workspaceId: string, pageId: string) => {
     page?.id !== pageId ||
     page.workspace_id !== workspaceId ||
     page.type !== 'page' ||
+    // Something above it was deleted, and it follows in a moment.
+    rows[0]!.id !== page.root_id ||
     rows.some(
       (row) => row.workspace_id !== workspaceId || row.root_id !== page.root_id
     )

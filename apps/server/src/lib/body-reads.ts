@@ -141,6 +141,7 @@ const readableBodies = async (
     select n.id, n.type
     from nodes n
     where n.workspace_id = ${workspaceId} and n.type = 'page'
+      and exists (select 1 from nodes root where root.id = n.root_id)
       and (n.id = any(${groupPageIds}::varchar[]) or exists (
         select 1 from page_shares s
         where s.page_id = n.id and s.viewer_id = ${user.id}

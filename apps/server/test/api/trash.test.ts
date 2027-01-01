@@ -28,6 +28,7 @@ import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
 import { nodeCleanScanHandler } from '@colanode/server/jobs/node-clean-scan';
 import { config } from '@colanode/server/lib/config';
 import { doEach, NOT_IN_TRASH } from '@colanode/server/lib/deleted-node-batch';
+import * as deletedNodeList from '@colanode/server/lib/deleted-node-list';
 import { createDocument, updateDocument } from '@colanode/server/lib/documents';
 import { clearMemberAccess } from '@colanode/server/lib/member-access';
 import { createNode, fetchNode } from '@colanode/server/lib/nodes';
@@ -323,6 +324,25 @@ const share = (pageId: string, userId: string, role: 'viewer' | 'editor') =>
     .insertInto('page_shares')
     .values({ page_id: pageId, viewer_id: userId, role })
     .execute();
+/** Shares a page, and all below it, to edit. */
+const shareAll = (pageId: string, userId: string) =>
+  database
+    .insertInto('page_shares')
+    .values({
+      page_id: pageId,
+      viewer_id: userId,
+      role: 'editor',
+      include_everything: true,
+    })
+    .execute();
+const addToSpace = (spaceId: string, userId: string) =>
+  sql`UPDATE nodes SET attributes = jsonb_set(attributes,
+    ${`{collaborators,${userId}}`}::text[], '"viewer"')
+    WHERE id = ${spaceId}`.execute(database);
+const removeFromSpace = (spaceId: string, userId: string) =>
+  sql`UPDATE nodes SET attributes = attributes
+    #- ${`{collaborators,${userId}}`}::text[]
+    WHERE id = ${spaceId}`.execute(database);
 
 describe('restoring', () => {
   it('brings a page back with all it held, as it was', async () => {
@@ -641,6 +661,93 @@ describe('restoring', () => {
       expect((await snapshot(ids)).nodes).toHaveLength(ids.length);
     }
     expect(await f.syncAll()).toEqual(new Set([f.spaceId, ...ids]));
+  });
+
+  it('closes a direct page share as soon as the Space goes to the trash', async () => {
+    const f = await createFixture();
+    const page = await f.page('Shared');
+    await f.write(page, block('text', page, 'a0', 'paragraph'));
+    await share(page, f.outsider.id, 'viewer');
+    const get = (path: string) =>
+      app.inject({
+        url: `/client/v1/workspaces/${f.workspaceId}/${path}`,
+        headers: f.outsider.headers,
+      });
+    const read = async () => ({
+      page: (await get(`page-shares/${page}`)).statusCode,
+      mine: (await get('page-shares/mine')).json().pages.length,
+      node: (await get(`browse/${page}`)).statusCode,
+      body: (await get(`bodies/${page}/snapshot`)).statusCode,
+      roots: (await get('browse')).json().items.length,
+      found: (await f.post(f.outsider, 'bodies/search', { q: 'Shared' })).json()
+        .results.length,
+    });
+    const open = {
+      page: 200,
+      mine: 1,
+      node: 200,
+      body: 200,
+      roots: 1,
+      found: 1,
+    };
+    const closed = {
+      page: 404,
+      mine: 0,
+      node: 404,
+      body: 404,
+      roots: 0,
+      found: 0,
+    };
+    expect(await read()).toEqual(open);
+    await f.remove(f.spaceId);
+    expect(await fetchNode(page)).toBeTruthy();
+    expect(await read()).toEqual(closed);
+    await f.collect(f.spaceId);
+    expect(await read()).toEqual(closed);
+    expect((await f.restore(f.spaceId)).status).toBe(200);
+    expect(await read()).toEqual(open);
+  });
+
+  it('reports an overlapping restore as unchanged when another request finishes first', async () => {
+    const f = await createFixture();
+    const first = await f.page('First');
+    const second = await f.page('Second');
+    await f.remove(first);
+    await f.remove(second);
+    const reached = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const read = deletedNodeList.readDeletedNode;
+    const gate = vi
+      .spyOn(deletedNodeList, 'readDeletedNode')
+      .mockImplementationOnce(async (...args) => {
+        reached.resolve();
+        await resume.promise;
+        return read(...args);
+      });
+    const batch = (who: Person, nodeIds: string[]) =>
+      f.post(who, 'deleted-nodes/restore', { nodeIds });
+    const waiting = batch(f.admin, [first]);
+    try {
+      await Promise.race([
+        reached.promise,
+        waiting.then(() => {
+          throw new Error('The restore check was not reached');
+        }),
+      ]);
+      const other = await batch(f.editor, [second, first]);
+      expect(
+        other.json().results.map(({ status }: DeletedNodeResult) => status)
+      ).toEqual(['restored', 'restored']);
+      resume.resolve();
+      const response = await waiting;
+      expect(
+        response.json().results.map(({ status }: DeletedNodeResult) => status)
+      ).toEqual(['unchanged']);
+    } finally {
+      resume.resolve();
+      await waiting;
+      gate.mockRestore();
+    }
   });
 
   it('is done once when two people restore it', async () => {
@@ -1098,6 +1205,89 @@ describe('an edit that arrives after the deletion', () => {
   const { OK, CREATED, FORBIDDEN, NOT_FOUND, INTERNAL_SERVER_ERROR } =
     MutationStatus;
 
+  it('is taken from a Space viewer who could edit there through a share', async () => {
+    const f = await createFixture();
+    const top = await f.page('Shared');
+    const child = await f.page('Child', top);
+    await f.write(child, block('first', child, 'a0', 'paragraph'));
+    const leaver = await createPerson(f.workspaceId);
+    const reader = await createPerson(f.workspaceId);
+    const narrow = await createPerson(f.workspaceId);
+    const member = await createPerson(f.workspaceId);
+    const former = await createPerson(f.workspaceId);
+    const setMembers = (people: Person[]) =>
+      sql`UPDATE nodes SET attributes = jsonb_set(attributes, '{collaborators}',
+        attributes->'collaborators' || ${JSON.stringify(
+          Object.fromEntries(people.map(({ id }) => [id, 'viewer']))
+        )}::jsonb) WHERE id = ${f.spaceId}`.execute(database);
+    await setMembers([leaver, reader, narrow, member, former]);
+    for (const [person, role, include_everything] of [
+      [f.viewer, 'editor', true],
+      [f.outsider, 'editor', true],
+      [leaver, 'editor', true],
+      [reader, 'viewer', true],
+      [narrow, 'editor', false],
+    ] as const)
+      await database
+        .insertInto('page_shares')
+        .values({
+          page_id: top,
+          viewer_id: person.id,
+          role,
+          include_everything,
+        })
+        .execute();
+    const group = await createGroup(f, [member.id, former.id]);
+    await grant(f, group, top, 'editor');
+    await database
+      .updateTable('workspace_group_grants')
+      .set({ include_everything: true })
+      .where('group_id', '=', group)
+      .execute();
+
+    const edits = new Map<Person, Change[]>();
+    for (const person of [
+      f.viewer,
+      member,
+      f.outsider,
+      leaver,
+      reader,
+      narrow,
+      former,
+    ])
+      edits.set(person, [
+        await write(child, `by-${person.id}`),
+        await rename(child, `By ${person.id}`),
+        create(generateId(IdType.Page), child),
+      ]);
+    await f.remove(top);
+    await f.collect(top);
+    await sql`UPDATE nodes SET attributes = attributes
+      #- ${`{collaborators,${leaver.id}}`}::text[]
+      WHERE id = ${f.spaceId}`.execute(database);
+    await database
+      .deleteFrom('workspace_group_members')
+      .where('user_id', '=', former.id)
+      .execute();
+
+    const taken = [f.viewer, member];
+    for (const [person, changes] of edits)
+      expect(await send(f, changes, person)).toEqual(
+        taken.includes(person)
+          ? [OK, OK, CREATED]
+          : [FORBIDDEN, FORBIDDEN, FORBIDDEN]
+      );
+    expect((await f.restore(top)).body?.status).toBe('restored');
+    expect(
+      Object.keys(await readBlocks(child)).filter((id) => id.startsWith('by-'))
+    ).toEqual(expect.arrayContaining(taken.map(({ id }) => `by-${id}`)));
+    expect(
+      Object.keys(await readBlocks(child)).filter((id) => id.startsWith('by-'))
+    ).toHaveLength(taken.length);
+    // Both changed it at once, and one of the two names stays.
+    expect(taken.map(({ id }) => `By ${id}`)).toContain(await nameOf(child));
+  });
+
   it('is there once the page is restored, and not before', async () => {
     const f = await createFixture();
     const top = await f.page('Top');
@@ -1209,6 +1399,57 @@ describe('an edit that arrives after the deletion', () => {
     await f.restore(page);
     expect(await nameOf(page)).toBe('Page');
     expect(Object.keys(await readBlocks(page))).toEqual(['first']);
+  });
+
+  it('is taken for a row on a page shared to edit, while they can see the Space', async () => {
+    const f = await createFixture();
+    const leaver = await createPerson(f.workspaceId);
+    await addToSpace(f.spaceId, leaver.id);
+    const top = await f.page('Shared');
+    await shareAll(top, f.viewer.id);
+    await shareAll(top, leaver.id);
+    const table = await f.add(
+      IdType.Database,
+      { type: 'database', name: 'Table', parentId: top, fields: {} },
+      f.spaceId
+    );
+    const attributes = {
+      type: 'record' as const,
+      name: 'Row',
+      parentId: table,
+      databaseId: table,
+      fields: {},
+    };
+    const row = await f.add(IdType.Record, attributes, f.spaceId);
+    await f.write(row, block('first', row, 'a0', 'paragraph'));
+    const edit = async (name: string) => [
+      await rename(row, name),
+      await write(row, name),
+      buildCreateNodeMutation({
+        nodeId: generateId(IdType.Record),
+        attributes: { ...attributes, name },
+      }),
+    ];
+    const kept = await edit('kept');
+    const refused = await edit('refused');
+    await f.remove(top);
+    await f.collect(top);
+    await removeFromSpace(f.spaceId, leaver.id);
+
+    expect(await send(f, refused, leaver)).toEqual([
+      FORBIDDEN,
+      FORBIDDEN,
+      FORBIDDEN,
+    ]);
+    expect(await send(f, kept, f.viewer)).toEqual([OK, OK, CREATED]);
+    await f.restore(top);
+    expect(await nameOf(row)).toBe('kept');
+    expect(Object.keys(await readBlocks(row)).sort()).toEqual([
+      'first',
+      'kept',
+    ]);
+    expect(await nameOf(kept[2]!.data.nodeId)).toBe('kept');
+    expect(await fetchNode(refused[2]!.data.nodeId)).toBeFalsy();
   });
 
   it('is refused for a row of a database that is closed to them', async () => {
@@ -1426,11 +1667,13 @@ describe('files', () => {
     f: Awaited<ReturnType<typeof createFixture>>,
     parentId: string,
     body: string,
-    between?: () => Promise<void>
+    between?: () => Promise<void>,
+    person = f.admin,
+    status = 200
   ) => {
     const fileId = await createFileNode({
       workspaceId: f.workspaceId,
-      userId: f.admin.id,
+      userId: person.id,
       parentId,
       rootId: f.spaceId,
       size: body.length,
@@ -1439,7 +1682,7 @@ describe('files', () => {
       method: 'POST',
       url: `/client/v1/workspaces/${f.workspaceId}/files/${fileId}/tus`,
       headers: {
-        ...f.admin.headers,
+        ...person.headers,
         'Tus-Resumable': '1.0.0',
         'Upload-Length': String(body.length),
       },
@@ -1451,14 +1694,14 @@ describe('files', () => {
       method: 'PATCH',
       url: pathname,
       headers: {
-        ...f.admin.headers,
+        ...person.headers,
         'Tus-Resumable': '1.0.0',
         'Upload-Offset': '0',
         'Content-Type': 'application/offset+octet-stream',
       },
       payload: body,
     });
-    expect(response.statusCode, response.body).toBe(200);
+    expect(response.statusCode, response.body).toBe(status);
     return fileId;
   };
   const download = (
@@ -1489,6 +1732,37 @@ describe('files', () => {
     await f.restore(page);
     expect((await fetchNode(fileId))?.attributes).toMatchObject({ status: 1 });
     expect((await download(f, fileId)).body).toBe('whole');
+  });
+
+  it('are sent to the end on a page shared to edit, while the sender can see the Space', async () => {
+    const f = await createFixture();
+    const leaver = await createPerson(f.workspaceId);
+    await addToSpace(f.spaceId, leaver.id);
+    const kept = await f.page('Kept');
+    const refused = await f.page('Refused');
+    await shareAll(kept, f.viewer.id);
+    await shareAll(refused, leaver.id);
+    const remove = async (page: string) => {
+      await f.remove(page);
+      await f.collect(page);
+    };
+    const whole = await upload(f, kept, 'whole', () => remove(kept), f.viewer);
+    const unsent = await upload(
+      f,
+      refused,
+      'unsent',
+      async () => {
+        await remove(refused);
+        await removeFromSpace(f.spaceId, leaver.id);
+      },
+      leaver,
+      403
+    );
+
+    await f.restore(kept);
+    await f.restore(refused);
+    expect((await download(f, whole)).body).toBe('whole');
+    expect((await fetchNode(unsent))?.attributes).toMatchObject({ status: 0 });
   });
 
   it('stay stored but closed until they are restored', async () => {
