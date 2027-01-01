@@ -604,7 +604,7 @@ it('leaves no session when signing in meets a suspension', async () => {
     const target = await createAccount();
     await Promise.all([
       login(target.email),
-      buildLoginSuccessOutput(target, client),
+      buildLoginSuccessOutput(target, client, { method: 'google' }),
       suspend(target.id),
       login(target.email),
     ]);

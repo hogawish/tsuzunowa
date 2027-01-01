@@ -56,11 +56,18 @@ export const useRecordField = <T extends FieldValue>({ field }: Options) => {
     return (record.fields[field.id] as T | undefined) ?? null;
   }, [record.fields, field.id]) as T | null;
 
-  const changeValue = useCallback((change: (current: T | null) => T | null) => {
-    if (record.sharedDraft) record.sharedDraft.change({ fields: { [field.id]: change(value) } });
-    else mutate(change);
-  }, [record.sharedDraft, field.id, value, mutate]);
-  const setValue = useCallback((next: T) => changeValue(() => next), [changeValue]);
+  const changeValue = useCallback(
+    (change: (current: T | null) => T | null) => {
+      if (record.sharedDraft)
+        record.sharedDraft.change({ fields: { [field.id]: change(value) } });
+      else mutate(change);
+    },
+    [record.sharedDraft, field.id, value, mutate]
+  );
+  const setValue = useCallback(
+    (next: T) => changeValue(() => next),
+    [changeValue]
+  );
   const clearValue = useCallback(() => changeValue(() => null), [changeValue]);
 
   return { value, setValue, clearValue, changeValue };

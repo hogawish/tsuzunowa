@@ -272,8 +272,15 @@ export class PageShareMutationHandler
         }
       }
     } catch (error) {
-      if (input.action === 'edit-shared-record' && error instanceof HTTPError && error.response.status === 409) {
-        const { current } = await error.response.clone().json<{ current?: SharedRecordConflict }>().catch(() => ({} as { current?: SharedRecordConflict }));
+      if (
+        input.action === 'edit-shared-record' &&
+        error instanceof HTTPError &&
+        error.response.status === 409
+      ) {
+        const { current } = await error.response
+          .clone()
+          .json<{ current?: SharedRecordConflict }>()
+          .catch(() => ({}) as { current?: SharedRecordConflict });
         if (current) return { action: 'edit-shared-record-conflict', current };
       }
       if (

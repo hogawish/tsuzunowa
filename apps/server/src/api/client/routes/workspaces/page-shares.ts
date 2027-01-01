@@ -1694,7 +1694,10 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           code: ApiErrorCode.Forbidden,
           message: 'You cannot edit this record.',
         });
-      if (result === 'conflict' || (typeof result === 'object' && 'current' in result))
+      if (
+        result === 'conflict' ||
+        (typeof result === 'object' && 'current' in result)
+      )
         return reply.code(409).send({
           code: ApiErrorCode.BadRequest,
           message:

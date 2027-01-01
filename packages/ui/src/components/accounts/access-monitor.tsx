@@ -63,6 +63,7 @@ const kindLabels: Record<AccessChangeKind, string> = {
   verification_mode: 'Account verification',
   server_operator: 'Server operator',
   ip_restriction: 'IP restriction',
+  sign_in_provider: 'Sign-in provider',
   location: 'Page location',
 };
 

@@ -322,9 +322,14 @@ export const savePartialRecord = async (
     const definitions = parent.attributes.fields;
     if (target.revision !== input.expectedRevision) {
       const current = target.attributes;
-      const fields = Object.fromEntries(Object.keys(input.fields).filter((id) => Object.hasOwn(definitions, id))
-        .map((id) => [id, current.fields[id] ?? null]));
-      return { current: { revision: target.revision, name: current.name, fields } };
+      const fields = Object.fromEntries(
+        Object.keys(input.fields)
+          .filter((id) => Object.hasOwn(definitions, id))
+          .map((id) => [id, current.fields[id] ?? null])
+      );
+      return {
+        current: { revision: target.revision, name: current.name, fields },
+      };
     }
     const fields = { ...target.attributes.fields };
     const workspace = {

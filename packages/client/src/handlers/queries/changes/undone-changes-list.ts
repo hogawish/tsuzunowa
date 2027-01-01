@@ -22,10 +22,9 @@ export class UndoneChangesListQueryHandler
       .orderBy(sql`rowid`, 'asc')
       .execute();
 
-    return rows.map(({ id, data }) => ({
-      id,
-      change: JSON.parse(data) as UndoneChange,
-    }));
+    return rows
+      .map(({ id, data }) => ({ id, change: JSON.parse(data) as UndoneChange }))
+      .filter(({ change }) => !('isWaiting' in change));
   }
 
   // It is read again on 'undone.changes.added', and not kept as a live query.

@@ -10,7 +10,10 @@ import type { SharedRecordPatch } from '@colanode/client/mutations';
 import type { LocalNode } from '@colanode/client/types';
 import type { FieldValue } from '@colanode/core';
 
-export const sharedRecordDraftFields = (fields: Record<string, FieldValue>, draft: SharedRecordPatch['fields']) => {
+export const sharedRecordDraftFields = (
+  fields: Record<string, FieldValue>,
+  draft: SharedRecordPatch['fields']
+) => {
   const next = { ...fields };
   for (const [key, value] of Object.entries(draft)) {
     if (value) next[key] = value;

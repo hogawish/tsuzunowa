@@ -3,11 +3,20 @@ import { expect, it, vi } from 'vitest';
 
 import type { LocalNode } from '@colanode/client/types';
 import { applySharedRecordTransaction } from '@colanode/ui/lib/nodes';
-import { createSharedRows, sharedRecordDraftFields } from '@colanode/ui/lib/shared-rows';
+import {
+  createSharedRows,
+  sharedRecordDraftFields,
+} from '@colanode/ui/lib/shared-rows';
 
 it('shows the retained draft without changing the latest stored values', () => {
-  const stored = { note: { type: 'text' as const, value: 'Their edit' }, number: { type: 'number' as const, value: 7 } };
-  const draft = { note: { type: 'text' as const, value: 'My edit' }, number: null };
+  const stored = {
+    note: { type: 'text' as const, value: 'Their edit' },
+    number: { type: 'number' as const, value: 7 },
+  };
+  const draft = {
+    note: { type: 'text' as const, value: 'My edit' },
+    number: null,
+  };
   expect(sharedRecordDraftFields(stored, draft)).toEqual({ note: draft.note });
   expect(stored.note.value).toBe('Their edit');
   expect(stored.number.value).toBe(7);

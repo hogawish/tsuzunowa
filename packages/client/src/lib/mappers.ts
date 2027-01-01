@@ -142,6 +142,7 @@ export const mapAccount = (row: SelectAccount): Account => {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     syncedAt: row.synced_at,
+    serverInstance: row.server_instance,
   };
 };
 

@@ -13,9 +13,15 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
+import { providerRequiredError } from '@colanode/server/lib/accounts';
 import { config } from '@colanode/server/lib/config';
 import { generateOtpCode, saveOtp } from '@colanode/server/lib/otps';
 import { isPasswordResetRateLimited } from '@colanode/server/lib/rate-limits';
+import {
+  isAddressRequired,
+  readActiveProvider,
+  requiresProvider,
+} from '@colanode/server/lib/sign-in-provider/settings';
 import { jobService } from '@colanode/server/services/job-service';
 import {
   AccountPasswordResetOtpAttributes,
@@ -50,6 +56,10 @@ export const emailPasswordResetInitRoute: FastifyPluginCallbackZod = (
         });
       }
 
+      const provider = await readActiveProvider();
+      if (isAddressRequired(provider, email))
+        return reply.code(400).send(providerRequiredError);
+
       const id = generateId(IdType.OtpCode);
       const expiresAt = new Date(
         Date.now() + ms(`${config.account.otpTimeout} seconds`)
@@ -67,7 +77,8 @@ export const emailPasswordResetInitRoute: FastifyPluginCallbackZod = (
         !account ||
         account.status === AccountStatus.Suspended ||
         ((await readAccountVerificationMode()) === 'manual' &&
-          account.status === AccountStatus.Pending)
+          account.status === AccountStatus.Pending) ||
+        (await requiresProvider(account, provider))
       ) {
         const output: EmailPasswordResetInitOutput = {
           id,

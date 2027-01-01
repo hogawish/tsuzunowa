@@ -16,7 +16,10 @@ const { DatabaseSync } = createRequire(import.meta.url)(
   'node:sqlite'
 ) as typeof import('node:sqlite');
 
-const answer = vi.hoisted(() => ({ error: null as Error | null }));
+const answer = vi.hoisted(() => ({
+  error: null as Error | null,
+  before: null as (() => Promise<unknown>) | null,
+}));
 vi.mock('tus-js-client', async (original) => ({
   ...(await original<typeof import('tus-js-client')>()),
   Upload: class {
@@ -25,7 +28,8 @@ vi.mock('tus-js-client', async (original) => ({
       private readonly options: UploadOptions
     ) {}
     findPreviousUploads = async () => [];
-    start() {
+    async start() {
+      await answer.before?.();
       if (answer.error) this.options.onError?.(answer.error as DetailedError);
       else this.options.onSuccess?.({} as never);
     }
@@ -50,7 +54,7 @@ const refusal = (code: string, retryAfter?: string, status = 429) =>
     }
   );
 
-it('waits for room on the server without using up its tries', async () => {
+const setup = async () => {
   const sqlite = new DatabaseSync(':memory:');
   const database = new Kysely<WorkspaceDatabaseSchema>({
     dialect: new SqliteDialect({
@@ -72,23 +76,25 @@ it('waits for room on the server without using up its tries', async () => {
     db: database,
     provider: { getMigrations: async () => workspaceDatabaseMigrations },
   }).migrateToLatest();
-  await database
-    .insertInto('nodes')
-    .values({
-      id: 'photo',
-      root_id: 'space',
-      attributes: JSON.stringify({
-        type: 'file',
-        name: 'photo.png',
-        parentId: 'space',
-        status: FileStatus.Pending,
-      }),
-      created_at: now,
-      created_by: 'author',
-      local_revision: '0',
-      server_revision: '1',
-    })
-    .execute();
+  const addNode = () =>
+    database
+      .insertInto('nodes')
+      .values({
+        id: 'photo',
+        root_id: 'space',
+        attributes: JSON.stringify({
+          type: 'file',
+          name: 'photo.png',
+          parentId: 'space',
+          status: FileStatus.Pending,
+        }),
+        created_at: now,
+        created_by: 'author',
+        local_revision: '0',
+        server_revision: '1',
+      })
+      .execute();
+  await addNode();
   await database
     .insertInto('local_files')
     .values({
@@ -112,21 +118,25 @@ it('waits for room on the server without using up its tries', async () => {
       created_at: now,
     })
     .execute();
+  const forgetSentFile = vi.fn();
   const workspace = {
     userId: 'author',
     workspaceId: 'workspace',
     accountId: 'account',
     database,
+    files: { forgetSentFile },
   };
-  const sync = vi.fn(async () => false);
+  const server = {
+    isAvailable: true,
+    httpBaseUrl: 'https://example.com',
+    keepsDeleted: false,
+    sync: vi.fn(async () => false),
+  };
   const handler = new FileUploadJobHandler({
     meta: { type: 'web', platform: 'test' },
     fs: { readStream: async () => new Blob(['photo']) },
     getWorkspace: () => workspace,
-    getAccount: () => ({
-      token: 'token',
-      server: { isAvailable: true, httpBaseUrl: 'https://example.com', sync },
-    }),
+    getAccount: () => ({ token: 'token', server }),
   } as unknown as AppService);
   const run = () =>
     handler.handleJob({
@@ -136,7 +146,12 @@ it('waits for room on the server without using up its tries', async () => {
     });
   const read = () =>
     database.selectFrom('uploads').selectAll().executeTakeFirstOrThrow();
+  return { database, server, addNode, forgetSentFile, run, read };
+};
 
+it('waits for room on the server without using up its tries', async () => {
+  const { database, server, run, read } = await setup();
+  const { sync } = server;
   answer.error = refusal('server_storage_low', '90');
   expect(await run()).toEqual({ type: 'retry', delay: 90_000 });
   answer.error = refusal('server_storage_low');
@@ -166,5 +181,73 @@ it('waits for room on the server without using up its tries', async () => {
   answer.error = refusal('too_many_requests', '90');
   expect(await run()).toEqual({ type: 'cancel' });
   expect((await read()).status).toBe(UploadStatus.Failed);
+  await database.destroy();
+});
+
+it('sends a file to the end that was deleted meanwhile', async () => {
+  const { database, server, forgetSentFile, run, read } = await setup();
+  const uploads = () => database.selectFrom('uploads').selectAll().execute();
+  server.keepsDeleted = true;
+  await database.deleteFrom('nodes').execute();
+
+  // The server does not have the node yet, so it could not take the file.
+  await database
+    .insertInto('mutations')
+    .values({
+      id: 'create',
+      type: 'node.create',
+      data: JSON.stringify({ nodeId: 'photo' }),
+      created_at: now,
+      retries: 0,
+    })
+    .execute();
+  answer.error = null;
+  expect(await run()).toMatchObject({ type: 'retry' });
+  await database.deleteFrom('mutations').execute();
+
+  answer.error = refusal('server_storage_low', '90');
+  expect(await run()).toEqual({ type: 'retry', delay: 90_000 });
+  expect((await read()).status).toBe(UploadStatus.Pending);
+  expect(forgetSentFile).not.toHaveBeenCalled();
+
+  answer.error = null;
+  expect(await run()).toEqual({ type: 'success' });
+  expect(await uploads()).toEqual([]);
+  expect(forgetSentFile).toHaveBeenCalledWith('photo');
+  await database.destroy();
+});
+
+it('does not give up on one that is restored while it is refused', async () => {
+  const { database, server, addNode, forgetSentFile, run, read } =
+    await setup();
+  server.keepsDeleted = true;
+  await database.updateTable('uploads').set({ retries: 0 }).execute();
+  await database.deleteFrom('nodes').execute();
+  // Once there is room again, it is sent.
+  answer.error = refusal('workspace_storage_limit_exceeded', undefined, 413);
+  expect(await run()).toMatchObject({ type: 'retry' });
+
+  answer.error = refusal('file_not_found', undefined, 404);
+  answer.before = addNode;
+  expect(await run()).toMatchObject({ type: 'retry' });
+  answer.before = null;
+  expect(forgetSentFile).not.toHaveBeenCalled();
+  answer.error = null;
+  expect(await run()).toEqual({ type: 'success' });
+  expect((await read()).status).toBe(UploadStatus.Completed);
+  await database.destroy();
+});
+
+it('gives up on a deleted file that the server does not take', async () => {
+  const { database, server, forgetSentFile, run } = await setup();
+  server.keepsDeleted = true;
+  await database.updateTable('uploads').set({ retries: 0 }).execute();
+  await database.deleteFrom('nodes').execute();
+  answer.error = refusal('file_not_found', undefined, 404);
+  expect(await run()).toEqual({ type: 'cancel' });
+  expect(await database.selectFrom('uploads').selectAll().execute()).toEqual(
+    []
+  );
+  expect(forgetSentFile).toHaveBeenCalledOnce();
   await database.destroy();
 });

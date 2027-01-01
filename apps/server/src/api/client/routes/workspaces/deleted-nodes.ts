@@ -4,12 +4,14 @@ import { z } from 'zod/v4';
 import {
   ApiErrorCode,
   apiErrorOutputSchema,
+  deletedNodeBatchInputSchema,
+  deletedNodeBatchResultSchema,
   deletedNodeInputSchema,
   deletedNodeListInputSchema,
   deletedNodeListSchema,
-  deletedNodeRestoreResultSchema,
   deletedNodeSchema,
 } from '@colanode/core';
+import { doEach, NOT_IN_TRASH } from '@colanode/server/lib/deleted-node-batch';
 import {
   listDeletedNodes,
   readDeletedNode,
@@ -42,10 +44,7 @@ export const deletedNodeRoutes: FastifyPluginCallbackZod = (
     return reply.code(error.status).send({
       code:
         error.status === 403 ? ApiErrorCode.Forbidden : ApiErrorCode.BadRequest,
-      message:
-        error.status === 403
-          ? 'This is not in the trash, or you cannot restore it.'
-          : error.message,
+      message: error.status === 403 ? NOT_IN_TRASH : error.message,
     });
   });
   // A POST, as ids and names do not belong in the logs of what is in between.
@@ -81,12 +80,15 @@ export const deletedNodeRoutes: FastifyPluginCallbackZod = (
       config,
       schema: {
         params,
-        body: deletedNodeInputSchema,
-        response: { 200: deletedNodeRestoreResultSchema, ...errors },
+        body: deletedNodeBatchInputSchema,
+        response: { 200: deletedNodeBatchResultSchema, ...errors },
       },
     },
-    ({ workspace, account, body }) =>
-      restoreDeletedNode(workspace.id, account, body.nodeId)
+    async ({ workspace, account, body }) => ({
+      results: await doEach(body.nodeIds, (nodeId) =>
+        restoreDeletedNode(workspace.id, account, nodeId)
+      ),
+    })
   );
   instance.post(
     '/delete-forever',
@@ -94,14 +96,16 @@ export const deletedNodeRoutes: FastifyPluginCallbackZod = (
       config,
       schema: {
         params,
-        body: deletedNodeInputSchema,
-        response: { 200: z.object({}), ...errors },
+        body: deletedNodeBatchInputSchema,
+        response: { 200: deletedNodeBatchResultSchema, ...errors },
       },
     },
-    async ({ workspace, account, body }) => {
-      await deleteForever(workspace.id, account, body.nodeId);
-      return {};
-    }
+    async ({ workspace, account, body }) => ({
+      results: await doEach(body.nodeIds, async (nodeId) => {
+        await deleteForever(workspace.id, account, nodeId);
+        return { status: 'deleted', movedTo: null };
+      }),
+    })
   );
   done();
 };

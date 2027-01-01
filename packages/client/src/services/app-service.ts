@@ -12,6 +12,7 @@ import { Mediator } from '@colanode/client/handlers';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { refusalOptions } from '@colanode/client/lib/ky';
 import { mapAccount, mapWorkspace } from '@colanode/client/lib/mappers';
+import { readInstanceId } from '@colanode/client/lib/server-instance';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { AccountSessions } from '@colanode/client/services/accounts/account-sessions';
 import { AppMeta } from '@colanode/client/services/app-meta';
@@ -355,6 +356,7 @@ export class AppService {
     }
 
     const attributes: ServerAttributes = {
+      instanceId: readInstanceId(config.instanceId),
       sha: config.sha,
       awaitingSetup: config.awaitingSetup,
       bodySearch: config.bodySearch,
@@ -377,6 +379,7 @@ export class AppService {
       ).data,
       pathPrefix: config.pathPrefix,
       insecure: url.protocol === 'http:',
+      signInProvider: config.account?.provider,
       account: config.account?.google.enabled
         ? {
             google: {

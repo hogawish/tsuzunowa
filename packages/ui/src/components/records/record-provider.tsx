@@ -42,7 +42,9 @@ export const RecordProvider = ({
         id: record.id,
         name: sharedDraft?.changes.name ?? record.name,
         avatar: record.avatar,
-        fields: sharedDraft ? sharedRecordDraftFields(record.fields, sharedDraft.changes.fields) : record.fields,
+        fields: sharedDraft
+          ? sharedRecordDraftFields(record.fields, sharedDraft.changes.fields)
+          : record.fields,
         createdBy: record.createdBy,
         createdAt: record.createdAt,
         updatedBy: record.updatedBy,

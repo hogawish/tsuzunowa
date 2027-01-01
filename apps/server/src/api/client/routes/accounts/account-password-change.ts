@@ -11,9 +11,14 @@ import { database } from '@colanode/server/data/database';
 import {
   generatePasswordHash,
   verifyPassword,
+  providerRequiredError,
 } from '@colanode/server/lib/accounts';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { isPasswordChangeRateLimited } from '@colanode/server/lib/rate-limits';
+import {
+  readActiveProvider,
+  requiresProvider,
+} from '@colanode/server/lib/sign-in-provider/settings';
 
 export const accountPasswordChangeRoute: FastifyPluginCallbackZod = (
   instance,
@@ -45,7 +50,7 @@ export const accountPasswordChangeRoute: FastifyPluginCallbackZod = (
 
       const account = await database
         .selectFrom('accounts')
-        .select('password')
+        .select(['id', 'email', 'password'])
         .where('id', '=', id)
         .where('status', '=', AccountStatus.Active)
         .executeTakeFirst();
@@ -55,6 +60,8 @@ export const accountPasswordChangeRoute: FastifyPluginCallbackZod = (
           message: 'Only active accounts can change their password.',
         });
       }
+      if (await requiresProvider(account, await readActiveProvider()))
+        return reply.code(403).send(providerRequiredError);
       if (account.password === null) {
         return reply.code(403).send({
           code: ApiErrorCode.PasswordNotSet,

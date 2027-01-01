@@ -1,6 +1,9 @@
 import { createContext, useContext } from 'react';
 
-import type { SharedRecordConflict, SharedRecordPatch } from '@colanode/client/mutations';
+import type {
+  SharedRecordConflict,
+  SharedRecordPatch,
+} from '@colanode/client/mutations';
 import { FieldValue } from '@colanode/core';
 
 export type SaveSharedRecord = (

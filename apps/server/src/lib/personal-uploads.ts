@@ -9,6 +9,8 @@ import {
   WorkspaceStatus,
   type FileAttributes,
   type FileNode,
+  generateId,
+  IdType,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
@@ -19,6 +21,11 @@ import type {
 } from '@colanode/server/data/schema';
 import { config } from '@colanode/server/lib/config';
 import { effectiveWorkspaceFileSizeLimit } from '@colanode/server/lib/config/workspace';
+import { asNode } from '@colanode/server/lib/deleted-node-access';
+import {
+  lockDeletedFile,
+  persistHeldUpdate,
+} from '@colanode/server/lib/deleted-node-edits';
 import {
   fetchNodeUpdates,
   mapNode,
@@ -244,13 +251,18 @@ export const finalizeFixedUpload = async (
   uploadId: string,
   digest?: string
 ) => {
-  const node = await tx
+  const live = await tx
     .selectFrom('nodes')
     .selectAll()
     .where('id', '=', expected.file_id)
     .where('workspace_id', '=', expected.workspace_id)
     .forUpdate()
     .executeTakeFirst();
+  // It can have been deleted while it was being sent.
+  const held = live
+    ? null
+    : await lockDeletedFile(tx, expected.workspace_id, expected.file_id);
+  const node = live ?? (held && asNode(held));
   if (
     !node ||
     node.created_by !== expected.created_by ||
@@ -300,6 +312,15 @@ export const finalizeFixedUpload = async (
     .where('uploaded_at', 'is', null)
     .returning('upload_id')
     .executeTakeFirstOrThrow();
+  if (held) {
+    await persistHeldUpdate(tx, held, ydoc.getObject<FileAttributes>(), {
+      id: generateId(IdType.Update),
+      data: delta,
+      date: new Date(),
+      userId: expected.created_by,
+    });
+    return 'deleted' as const;
+  }
   return persistNodeUpdate(
     tx,
     node,

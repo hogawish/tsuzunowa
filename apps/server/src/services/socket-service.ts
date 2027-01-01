@@ -10,6 +10,10 @@ import { database } from '@colanode/server/data/database';
 import { redis } from '@colanode/server/data/redis';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { createLogger } from '@colanode/server/lib/logger';
+import {
+  findEndedSessions,
+  readActiveProvider,
+} from '@colanode/server/lib/sign-in-provider/settings';
 import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
 import { ipRestriction } from '@colanode/server/services/ip-restriction-service';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
@@ -30,6 +34,8 @@ const logger = createLogger('server:service:socket-service');
 const rest = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms).unref());
 
+const CHECK_SESSIONS_MS = 60_000;
+
 class SocketService {
   private readonly connections: Map<string, SocketConnection> = new Map();
   private readonly documentUpdates = new DocumentUpdateRouter();
@@ -39,6 +45,7 @@ class SocketService {
 
   constructor() {
     ipRestriction.onApplied(() => this.closeRefused());
+    setInterval(() => void this.checkSessions(), CHECK_SESSIONS_MS).unref();
     eventBus.subscribe((event) => {
       if (event.type === 'device.deleted') {
         const connection = this.connections.get(event.deviceId);
@@ -58,6 +65,10 @@ class SocketService {
         void this.rereadAll();
         return;
       }
+      if (event.type === 'sign-in-provider.updated') {
+        void this.checkSessions(true);
+        return;
+      }
       if (event.type === 'document.update.created') {
         this.documentUpdates
           .publish(event)
@@ -72,6 +83,19 @@ class SocketService {
           .catch((error) => connection.logEventFailure(error));
       }
     });
+  }
+
+  /**
+   * Ends the connections whose session is over. Nothing announces that days
+   * have passed, so this also runs every minute while a provider is connected.
+   */
+  private async checkSessions(changed = false) {
+    try {
+      if (this.connections.size === 0) return;
+      if (changed || (await readActiveProvider())) await this.closeSignedOut();
+    } catch (error) {
+      logger.warn(error, 'Could not check whether sessions are over');
+    }
   }
 
   /** Ends the connections whose address may no longer use the server. */
@@ -151,18 +175,9 @@ class SocketService {
     const connections = [...this.connections];
     for (let i = 0; i < connections.length; i += DEVICES_AT_ONCE) {
       const some = connections.slice(i, i + DEVICES_AT_ONCE);
-      const devices = await database
-        .selectFrom('devices')
-        .select('id')
-        .where(
-          'id',
-          'in',
-          some.map(([deviceId]) => deviceId)
-        )
-        .execute();
-      const known = new Set(devices.map(({ id }) => id));
+      const ended = await findEndedSessions(some.map(([deviceId]) => deviceId));
       for (const [deviceId, connection] of some) {
-        if (known.has(deviceId)) continue;
+        if (!ended.has(deviceId)) continue;
         if (this.connections.get(deviceId) === connection)
           this.connections.delete(deviceId);
         connection.close(SESSION_EXPIRED_SOCKET_CODE);
@@ -253,12 +268,14 @@ class SocketService {
       // Register before checking the device so deletion during the query
       // closes this connection too. Messages stay paused until both checks.
       try {
-        const device = await database
+        const known = await database
           .selectFrom('devices')
           .where('id', '=', context.deviceId)
           .where('account_id', '=', context.accountId)
           .select('id')
           .executeTakeFirst();
+        const device =
+          known && !(await findEndedSessions([known.id])).has(known.id);
         if (this.connections.get(context.deviceId) !== connection) return false;
         if (
           device &&

@@ -10,9 +10,11 @@ import {
   mapWorkspace,
 } from '@colanode/client/lib/mappers';
 import { describeReauthenticationRefusal } from '@colanode/client/lib/reauthentication-refusal';
+import { keepRetryTime, readRetryTime } from '@colanode/client/lib/retry-times';
 import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import { removeWorkspaceFromDevice } from '@colanode/client/services/accounts/account-removal';
 import { AccountSocket } from '@colanode/client/services/accounts/account-socket';
+import { clearPreviousServerAccounts } from '@colanode/client/services/accounts/previous-server';
 import { AppService } from '@colanode/client/services/app-service';
 import { ServerService } from '@colanode/client/services/server-service';
 import { Account } from '@colanode/client/types/accounts';
@@ -109,7 +111,17 @@ export class AccountService {
       }
     );
 
+    this.socket.restoreWait(await readRetryTime(this.app.database, this.id));
     this.socket.checkConnection();
+  }
+
+  /** Remembers until when the server wants no new connection. */
+  public async keepConnectionWait(until: number): Promise<void> {
+    await this.app.accountSessions.run(this.id, async () => {
+      // Nothing of a removed account stays behind.
+      if (this.app.getAccount(this.id) !== this) return;
+      await keepRetryTime(this.app.database, this.id, until);
+    });
   }
 
   public updateAccount(account: Account): void {
@@ -119,6 +131,7 @@ export class AccountService {
       this.account.token = account.token;
     }
     this.account.deviceId = account.deviceId;
+    this.account.serverInstance = account.serverInstance;
   }
 
   public async requireReauthentication(
@@ -154,6 +167,9 @@ export class AccountService {
         accountId: this.id,
       });
       eventBus.publish({ type: 'account.updated', account });
+      // The session can have ended because the ways to sign in changed, or
+      // because another server answers now. Show what is right for that.
+      this.app.jobs.triggerJobSchedule(this.server.syncScheduleId);
     });
   }
 
@@ -229,22 +245,25 @@ export class AccountService {
     expectedToken?: string,
     revision?: number
   ): Promise<void> {
-    await this.app.accountSessions.run(this.id, async () => {
-      if (
-        this.app.getAccount(this.id) !== this ||
-        (expectedToken !== undefined && this.token !== expectedToken) ||
-        (revision !== undefined &&
-          !this.app.accountSessions.isCurrent(this.id, revision))
-      )
-        return;
-      // Leave a revision behind even after removing the AccountService.
-      this.app.accountSessions.advance(this.id);
-      await this.deleteAccount();
-    });
+    const resume = this.socket.pause();
+    await this.app.accountSessions
+      .run(this.id, async () => {
+        if (
+          this.app.getAccount(this.id) !== this ||
+          (expectedToken !== undefined && this.token !== expectedToken) ||
+          (revision !== undefined &&
+            !this.app.accountSessions.isCurrent(this.id, revision))
+        )
+          return;
+        // Leave a revision behind even after removing the AccountService.
+        this.app.accountSessions.advance(this.id);
+        await this.deleteAccount();
+      })
+      .finally(resume);
   }
 
   public dispose(): void {
-    this.socket.close();
+    this.socket.dispose();
     eventBus.unsubscribe(this.eventSubscriptionId);
   }
 
@@ -347,6 +366,12 @@ export class AccountService {
         if (await this.applySnapshot(response, token, revision))
           this.socket.checkConnection();
       });
+      if (response.serverInstanceId && this.token === token)
+        await clearPreviousServerAccounts(
+          this.app,
+          this.account,
+          response.serverInstanceId
+        );
     } catch (error) {
       if (
         this.token !== token ||
@@ -407,6 +432,9 @@ export class AccountService {
               ? new Date().toISOString()
               : this.account.updatedAt,
             synced_at: new Date().toISOString(),
+            // A sign-in does not say which server it was. The next sync does.
+            server_instance:
+              response.serverInstanceId ?? (session ? null : undefined),
           })
           .where('id', '=', this.account.id)
           .where('token', '=', expectedToken)

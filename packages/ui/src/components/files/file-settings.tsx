@@ -3,7 +3,10 @@ import { Fragment, useState } from 'react';
 
 import { LocalFileNode } from '@colanode/client/types';
 import { NodeRole, hasNodeRole } from '@colanode/core';
-import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  NodeDeleteDialog,
+  useNodeDelete,
+} from '@colanode/ui/components/nodes/node-delete-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -21,6 +24,7 @@ interface FileSettingsProps {
 export const FileSettings = ({ file, role }: FileSettingsProps) => {
   const workspace = useWorkspace();
   const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const deleteNode = useNodeDelete();
   const { breadcrumb } = useNode();
   const parent = breadcrumb.find(({ id }) => id === file.parentId);
   // The page would look different, and the file cannot be brought back.
@@ -47,7 +51,7 @@ export const FileSettings = ({ file, role }: FileSettingsProps) => {
                 return;
               }
 
-              setShowDeleteModal(true);
+              deleteNode(file.id, () => setShowDeleteModal(true));
             }}
             disabled={!canDelete}
           >

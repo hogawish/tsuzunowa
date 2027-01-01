@@ -1,6 +1,7 @@
 import { AccountDelete } from '@colanode/ui/components/accounts/account-delete';
 import { AccountPasswordChange } from '@colanode/ui/components/accounts/account-password-change';
 import { AccountSettingsBreadcrumb } from '@colanode/ui/components/accounts/account-settings-breadcrumb';
+import { AccountSignInProvider } from '@colanode/ui/components/accounts/account-sign-in-provider';
 import { AccountUpdate } from '@colanode/ui/components/accounts/account-update';
 import {
   OwnAgentKeys,
@@ -11,12 +12,19 @@ import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { useApp } from '@colanode/ui/contexts/app';
 import { usePageLinkPreference } from '@colanode/ui/contexts/page-link-preference';
+import { useServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useQuery } from '@colanode/ui/hooks/use-query';
 
 export const AccountSettingsContainer = () => {
   const { type } = useApp();
   const { openInNewTab, setOpenInNewTab } = usePageLinkPreference();
   const { accountId } = useWorkspace();
+  const hasProvider = !!useServer().attributes?.signInProvider;
+  const own = useQuery(
+    { type: 'sign-in-provider.own', accountId },
+    { retry: false, enabled: hasProvider }
+  ).data;
   return (
     <Container type="full" breadcrumb={<AccountSettingsBreadcrumb />}>
       <div className="max-w-4xl space-y-8">
@@ -28,7 +36,16 @@ export const AccountSettingsContainer = () => {
           <AccountUpdate />
         </div>
 
-        <AccountPasswordChange key={accountId} accountId={accountId} />
+        {hasProvider && own && (
+          <AccountSignInProvider
+            key={`provider-${accountId}`}
+            accountId={accountId}
+            own={own}
+          />
+        )}
+        {!(hasProvider && own?.required) && (
+          <AccountPasswordChange key={accountId} accountId={accountId} />
+        )}
 
         {type === 'web' && (
           <div className="space-y-4">

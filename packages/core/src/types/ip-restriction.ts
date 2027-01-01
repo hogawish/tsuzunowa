@@ -1,5 +1,10 @@
 import { z } from 'zod/v4';
 
+import {
+  accountProofSchema,
+  accountVerificationSchema,
+} from '@colanode/core/types/sign-in-provider';
+
 export const ipRangeSchema = z.object({
   name: z.string().trim().max(100),
   /** One address, or a range such as 192.0.2.0/24. */
@@ -52,7 +57,7 @@ export const ipRestrictionSettingsSchema = ipRestrictionStateSchema.extend({
   /** Everyone who used the server lately seems to have the same address. */
   sharedAddress: z.string().nullable(),
   /** How the reader can prove who they are before saving. */
-  verification: z.object({ password: z.boolean(), google: z.boolean() }),
+  verification: accountVerificationSchema,
   /** Servers of a cluster that do not apply this version yet. */
   waitingServers: z.number().int().nonnegative(),
   history: z.array(
@@ -112,8 +117,7 @@ export const ipRestrictionChangeInputSchema = z.strictObject({
   enabled: z.boolean(),
   ranges: ipRangesSchema,
   expectedVersion: z.number().int().nonnegative(),
-  currentPassword: z.string().min(1).optional(),
-  googleCode: z.string().min(1).optional(),
+  ...accountProofSchema.shape,
 });
 export type IpRestrictionChangeInput = z.infer<
   typeof ipRestrictionChangeInputSchema

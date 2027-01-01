@@ -2,7 +2,10 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-import type { SharedRecordConflict, SharedRecordView } from '@colanode/client/mutations';
+import type {
+  SharedRecordConflict,
+  SharedRecordView,
+} from '@colanode/client/mutations';
 import type { PageExportSnapshot } from '@colanode/core';
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
 import { SharedPageEditor } from '@colanode/ui/components/pages/shared-page-editor';
@@ -15,7 +18,10 @@ import {
   DialogTrigger,
 } from '@colanode/ui/components/ui/dialog';
 import { useDatabase } from '@colanode/ui/contexts/database';
-import type { SaveSharedRecord, SharedRecordDraft } from '@colanode/ui/contexts/record';
+import type {
+  SaveSharedRecord,
+  SharedRecordDraft,
+} from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useCreateSharedChild } from '@colanode/ui/hooks/use-create-shared-child';
 import {
@@ -48,10 +54,16 @@ export const SharedRecordDialog = ({
   >(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [conflict, setConflict] = useState<{ changes: SharedRecordDraft; current: SharedRecordConflict } | null>(null);
+  const [conflict, setConflict] = useState<{
+    changes: SharedRecordDraft;
+    current: SharedRecordConflict;
+  } | null>(null);
   const pendingConflict = useRef(conflict);
   const [retrying, setRetrying] = useState(false);
-  const retain = (changes: SharedRecordDraft, current = pendingConflict.current?.current) => {
+  const retain = (
+    changes: SharedRecordDraft,
+    current = pendingConflict.current?.current
+  ) => {
     if (!current) return;
     const previous = pendingConflict.current?.changes;
     const next = {
@@ -78,46 +90,51 @@ export const SharedRecordDialog = ({
     [workspace.collections.nodes, recordId]
   );
   const rootId = database.partialShare?.rootId;
-  const send = async (patch: Parameters<SaveSharedRecord>[0], retry = false) => {
-          if (!rootId || !database.partialShare?.canEdit || database.isLocked) throw new Error('This row is view only.');
-          if (!retry && pendingConflict.current) {
-            retain(patch);
-            throw new Error('Review your unsaved changes before saving again.');
-          }
-          setError(null);
-          try {
-            const result = await window.colanode.executeMutation({
-              type: 'page.share',
-              action: 'edit-shared-record',
-              userId: workspace.userId,
-              pageId: recordId,
-              rootId,
-              databaseId: database.id,
-              ...patch,
-            });
-            if (!result.success) throw new Error(result.error.message);
-            if (result.output.action === 'edit-shared-record-conflict') {
-              retain(patch, result.output.current);
-              throw new Error('Someone else changed this row first. Your changes are still in the inputs.');
-            }
-            if (result.output.action !== 'edit-shared-record')
-              throw new Error('Could not save the record.');
-            const { revision } = result.output;
-            database.partialShare?.saved(recordId, patch, revision);
-            if (retry) clearConflict();
-            return revision;
-          } catch (cause) {
-            setError(
-              cause instanceof Error
-                ? cause.message
-                : 'Could not save the record.'
-            );
-            // Shows what is stored now, next to what was not saved.
-            database.partialShare?.reload();
-            throw cause;
-          }
+  const send = async (
+    patch: Parameters<SaveSharedRecord>[0],
+    retry = false
+  ) => {
+    if (!rootId || !database.partialShare?.canEdit || database.isLocked)
+      throw new Error('This row is view only.');
+    if (!retry && pendingConflict.current) {
+      retain(patch);
+      throw new Error('Review your unsaved changes before saving again.');
+    }
+    setError(null);
+    try {
+      const result = await window.colanode.executeMutation({
+        type: 'page.share',
+        action: 'edit-shared-record',
+        userId: workspace.userId,
+        pageId: recordId,
+        rootId,
+        databaseId: database.id,
+        ...patch,
+      });
+      if (!result.success) throw new Error(result.error.message);
+      if (result.output.action === 'edit-shared-record-conflict') {
+        retain(patch, result.output.current);
+        throw new Error(
+          'Someone else changed this row first. Your changes are still in the inputs.'
+        );
+      }
+      if (result.output.action !== 'edit-shared-record')
+        throw new Error('Could not save the record.');
+      const { revision } = result.output;
+      database.partialShare?.saved(recordId, patch, revision);
+      if (retry) clearConflict();
+      return revision;
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : 'Could not save the record.'
+      );
+      // Shows what is stored now, next to what was not saved.
+      database.partialShare?.reload();
+      throw cause;
+    }
   };
-  const save: SaveSharedRecord | undefined = rootId && database.partialShare?.canEdit && !retrying ? send : undefined;
+  const save: SaveSharedRecord | undefined =
+    rootId && database.partialShare?.canEdit && !retrying ? send : undefined;
   const inDatabase =
     record?.type === 'record' &&
     record.parentId === database.id &&
@@ -202,30 +219,83 @@ export const SharedRecordDialog = ({
             {conflict && (
               <div className="space-y-2 rounded-md border p-2 text-sm">
                 <p>Current saved values</p>
-                {conflict.changes.name !== undefined && <p>Title: {conflict.current.name || 'Unnamed'}</p>}
-                {database.fields.filter(({ id }) => Object.hasOwn(conflict.changes.fields, id)).map((field) => {
-                  const { id, name, type } = field;
-                  const value = Object.hasOwn(conflict.current.fields, id) ? conflict.current.fields[id] : record.fields[id];
-                  const shown = !value ? 'Empty' : type === 'collaborator' || type === 'relation' ? 'Saved selection'
-                    : type === 'select' && value.type === 'string' ? field.options?.[value.value]?.name ?? 'Unavailable option'
-                    : type === 'multi_select' && value.type === 'string_array' ? value.value.map((id) => field.options?.[id]?.name ?? 'Unavailable option').join(', ')
-                    : value.type === 'string_array' ? 'Saved selection' : String(value.value);
-                  return <p key={id}>{name}: {shown}</p>;
-                })}
-                <Button size="sm" variant="outline" disabled={retrying} onClick={clearConflict}>Use saved values</Button>
-                {save && <Button size="sm" onClick={async () => {
-                  setRetrying(true);
-                  try { await send({ ...conflict.changes, expectedRevision: conflict.current.revision }, true); }
-                  catch { /* The draft and error stay visible. */ }
-                  finally { setRetrying(false); }
-                }}>Save my changes</Button>}
+                {conflict.changes.name !== undefined && (
+                  <p>Title: {conflict.current.name || 'Unnamed'}</p>
+                )}
+                {database.fields
+                  .filter(({ id }) =>
+                    Object.hasOwn(conflict.changes.fields, id)
+                  )
+                  .map((field) => {
+                    const { id, name, type } = field;
+                    const value = Object.hasOwn(conflict.current.fields, id)
+                      ? conflict.current.fields[id]
+                      : record.fields[id];
+                    const shown = !value
+                      ? 'Empty'
+                      : type === 'collaborator' || type === 'relation'
+                        ? 'Saved selection'
+                        : type === 'select' && value.type === 'string'
+                          ? (field.options?.[value.value]?.name ??
+                            'Unavailable option')
+                          : type === 'multi_select' &&
+                              value.type === 'string_array'
+                            ? value.value
+                                .map(
+                                  (id) =>
+                                    field.options?.[id]?.name ??
+                                    'Unavailable option'
+                                )
+                                .join(', ')
+                            : value.type === 'string_array'
+                              ? 'Saved selection'
+                              : String(value.value);
+                    return (
+                      <p key={id}>
+                        {name}: {shown}
+                      </p>
+                    );
+                  })}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={retrying}
+                  onClick={clearConflict}
+                >
+                  Use saved values
+                </Button>
+                {save && (
+                  <Button
+                    size="sm"
+                    onClick={async () => {
+                      setRetrying(true);
+                      try {
+                        await send(
+                          {
+                            ...conflict.changes,
+                            expectedRevision: conflict.current.revision,
+                          },
+                          true
+                        );
+                      } catch {
+                        /* The draft and error stay visible. */
+                      } finally {
+                        setRetrying(false);
+                      }
+                    }}
+                  >
+                    Save my changes
+                  </Button>
+                )}
               </div>
             )}
             <RecordProvider
               record={record}
               role="viewer"
               saveSharedRecord={save}
-              sharedDraft={conflict ? { ...conflict, change: retain } : undefined}
+              sharedDraft={
+                conflict ? { ...conflict, change: retain } : undefined
+              }
             >
               <RecordAttributes />
             </RecordProvider>

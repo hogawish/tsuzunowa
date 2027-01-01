@@ -56,10 +56,17 @@ export const RecordName = ({
     strategy: saveWhileTyping(),
   });
 
-  const box = useTextBox({ value: record.name ?? '', onEdit: (edit) => {
-    if (record.sharedDraft) record.sharedDraft.change({ name: edit(record.name ?? ''), fields: {} });
-    else mutate(edit);
-  } });
+  const box = useTextBox({
+    value: record.name ?? '',
+    onEdit: (edit) => {
+      if (record.sharedDraft)
+        record.sharedDraft.change({
+          name: edit(record.name ?? ''),
+          fields: {},
+        });
+      else mutate(edit);
+    },
+  });
 
   return (
     <Input
