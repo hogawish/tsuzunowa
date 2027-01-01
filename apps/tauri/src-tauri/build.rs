@@ -8,13 +8,13 @@ fn main() {
         println!("cargo:rerun-if-changed={source}/{path}");
     }
     let mut build = std::process::Command::new(std::env::var_os("CARGO").unwrap());
+    build.arg("build");
     let profile = std::env::var("PROFILE").unwrap();
     if profile == "release" {
         build.arg("--release");
     }
     let status = build
         .args([
-            "build",
             "--locked",
             "--manifest-path",
             &format!("{source}/Cargo.toml"),
