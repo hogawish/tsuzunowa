@@ -21,7 +21,9 @@ import type { SelectNode } from '@colanode/server/data/schema';
 import { allowsSpaceCreation } from '@colanode/server/lib/creation-policy';
 import {
   getRootSyncAccess,
+  getPageRoles,
   getUserGroupGrants,
+  readUserGrants,
   strongestRole,
 } from '@colanode/server/lib/groups';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
@@ -84,15 +86,10 @@ export const createAccessReader = (
   { readsReasonsAs }: { readsReasonsAs?: WorkspaceRole } = {}
 ) => {
   const groupGrants = once((userId) => getUserGroupGrants(workspaceId, userId));
-  const groupRoles = once(async (userId) => {
-    const roles: Record<string, NodeRole> = {};
-    for (const grant of await groupGrants(userId))
-      if (grant.type === 'space')
-        roles[grant.target_id] = strongestRole(
-          roles[grant.target_id],
-          grant.role
-        )!;
-    return roles;
+  const grants = once((userId) => readUserGrants(workspaceId, userId));
+  const groupRoles = once(async (userId): Promise<Record<string, NodeRole>> => {
+    const { spaceRoles, pages } = await grants(userId);
+    return { ...spaceRoles, ...getPageRoles(pages) };
   });
   const pageTree = once((pageId) => getPageTree(workspaceId, pageId));
 
@@ -140,12 +137,31 @@ export const createAccessReader = (
       ...access.directShares,
       ...access.folderShares,
     ];
+    // Those that reach here past more than pages, or with more than they show.
+    const above = new Set(tree.map(({ id }) => id));
+    for (const grant of (await grants(userId)).pages)
+      if (
+        above.has(grant.page_id) &&
+        !shares.some(
+          (share) =>
+            share.include_everything &&
+            share.role === grant.role &&
+            share.page_id === grant.page_id &&
+            share.groupId === grant.groupId
+        )
+      )
+        shares.push({
+          ...grant,
+          include_folder_descendants: false,
+          include_everything: true,
+        });
     for (const share of shares)
       reasons.push({
         via: 'share',
         role: share.role,
         page: await readItem(share.page_id),
         includesFolders: share.include_folder_descendants,
+        ...(share.include_everything && { includesEverything: true }),
         groupId: share.groupId,
         groupName: share.name,
       });
@@ -312,7 +328,10 @@ export const createAccessReader = (
         grants.push({
           item: await readItem(row.id),
           role: access.role,
-          reasons: [...access.reasons],
+          // A share of a page above has a line of its own in this list.
+          reasons: access.reasons.filter(
+            (reason) => reason.via !== 'share' || reason.page.id === row.id
+          ),
         });
     }
     return { person, items: grants };

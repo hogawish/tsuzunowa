@@ -12,6 +12,7 @@ import {
 import {
   type DeletedNode,
   type DeletedNodeList,
+  type DeletedNodeResult,
   type DocumentContent,
   generateId,
   getNodeModel,
@@ -26,9 +27,11 @@ import { cleanupHandler } from '@colanode/server/jobs/cleanup';
 import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
 import { nodeCleanScanHandler } from '@colanode/server/jobs/node-clean-scan';
 import { config } from '@colanode/server/lib/config';
+import { doEach, NOT_IN_TRASH } from '@colanode/server/lib/deleted-node-batch';
 import { createDocument, updateDocument } from '@colanode/server/lib/documents';
 import { clearMemberAccess } from '@colanode/server/lib/member-access';
 import { createNode, fetchNode } from '@colanode/server/lib/nodes';
+import { NodesAhead } from '@colanode/server/lib/nodes-ahead';
 import { storage } from '@colanode/server/lib/storage';
 import { readStorageUse } from '@colanode/server/lib/usage/storage-use';
 import { jobService } from '@colanode/server/services/job-service';
@@ -153,10 +156,22 @@ const createFixture = async () => {
       workspaceId: workspace.id,
       userId: admin.id,
     });
-  const restore = async (nodeId: string, person = admin) => {
-    const response = await post(person, 'deleted-nodes/restore', { nodeId });
-    return { status: response.statusCode, body: response.json() };
-  };
+  const runInTrash =
+    (action: 'restore' | 'delete-forever') =>
+    async (nodeId: string, person = admin) => {
+      const response = await post(person, `deleted-nodes/${action}`, {
+        nodeIds: [nodeId],
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      const [result] = response.json().results as DeletedNodeResult[];
+      const { status, movedTo, message } = result!;
+      if (status !== 'failed')
+        return { status: 200, body: { status, movedTo } };
+      expect(message).not.toContain('Something went wrong');
+      return { status: message === NOT_IN_TRASH ? 403 : 409, body: null };
+    };
+  const restore = runInTrash('restore');
+  const purge = runInTrash('delete-forever');
   const read = async (nodeId: string, person = admin) => {
     const response = await post(person, 'deleted-nodes/read', { nodeId });
     return response.statusCode === 200
@@ -206,6 +221,7 @@ const createFixture = async () => {
     remove,
     collect,
     restore,
+    purge,
     read,
     write,
     syncAll,
@@ -389,6 +405,32 @@ describe('restoring', () => {
       'note',
     ]);
   });
+
+  it.each([true, false])(
+    'keeps how far shares reach (deleted before it was stored: %s)',
+    async (isOlder) => {
+      const f = await createFixture();
+      const top = await f.page('Top');
+      await share(top, f.outsider.id, 'editor');
+      await grant(f, await createGroup(f, [f.outsider.id]), top, 'editor');
+      for (const table of ['page_shares', 'workspace_group_grants'])
+        await sql`UPDATE ${sql.table(table)} SET include_everything = true
+          WHERE ${sql.ref(table === 'page_shares' ? 'page_id' : 'target_id')} = ${top}`.execute(
+          database
+        );
+      await f.remove(top);
+      await f.collect(top);
+      if (isOlder)
+        await sql`UPDATE deleted_nodes SET
+          page_shares = page_shares #- '{0,include_everything}',
+          group_grants = group_grants #- '{0,include_everything}'
+          WHERE id = ${top}`.execute(database);
+      expect((await f.restore(top)).status).toBe(200);
+      const { shares, grants } = await snapshot([top]);
+      for (const rows of [shares, grants])
+        expect(rows).toMatchObject([{ include_everything: !isOlder }]);
+    }
+  );
 
   it('sends it to a device that had read the whole Space', async () => {
     const f = await createFixture();
@@ -647,10 +689,7 @@ describe('who may restore', () => {
     expect(await f.read(page, guest)).toMatchObject({
       canDeleteForever: false,
     });
-    expect(
-      (await f.post(f.editor, 'deleted-nodes/delete-forever', { nodeId: page }))
-        .statusCode
-    ).toBe(403);
+    expect((await f.purge(page, f.editor)).status).toBe(403);
     expect((await f.restore(page, guest)).body.status).toBe('restored');
   });
 
@@ -776,9 +815,46 @@ describe('the list', () => {
     await f.restore(f.spaceId);
     expect(await names(f)).toHaveLength(3);
 
-    await f.post(f.admin, 'deleted-nodes/delete-forever', { nodeId: read });
+    await f.purge(read);
     await f.restore(shared);
     expect(await names(f)).toEqual(['100%_plan']);
+  });
+
+  it('restores many with one request, whatever becomes of each', async () => {
+    const f = await createFixture();
+    const pages = [];
+    for (const name of ['One', 'Two', 'Three']) pages.push(await f.page(name));
+    const kept = await f.page('Kept');
+    for (const id of pages) await f.remove(id);
+    await f.restore(pages[1]!);
+    const nodeIds = [pages[0]!, kept, pages[1]!, pages[2]!];
+    const response = await f.post(f.admin, 'deleted-nodes/restore', {
+      nodeIds,
+    });
+    expect(response.json().results).toEqual([
+      { nodeId: pages[0], status: 'restored', movedTo: null, message: null },
+      { nodeId: kept, status: 'failed', movedTo: null, message: NOT_IN_TRASH },
+      { nodeId: pages[1], status: 'unchanged', movedTo: null, message: null },
+      { nodeId: pages[2], status: 'restored', movedTo: null, message: null },
+    ]);
+    expect(await names(f)).toEqual([]);
+
+    const tooMany = Array.from({ length: 101 }, () => generateId(IdType.Page));
+    for (const nodeIds of [[], tooMany])
+      expect(
+        (await f.post(f.admin, 'deleted-nodes/restore', { nodeIds })).statusCode
+      ).toBe(400);
+  });
+
+  it('answers with what is done once the time is up', async () => {
+    const run = vi.fn(async () => ({
+      status: 'restored' as const,
+      movedTo: null,
+    }));
+    expect(await doEach(['a', 'b', 'c'], run, 0)).toMatchObject([
+      { nodeId: 'a', status: 'restored' },
+    ]);
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it('finds what something was deleted with', async () => {
@@ -885,10 +961,7 @@ describe('deleting forever', () => {
     const top = await f.page('Top');
     const child = await f.page('Child', top);
     await f.remove(top);
-    const response = await f.post(f.admin, 'deleted-nodes/delete-forever', {
-      nodeId: top,
-    });
-    expect(response.statusCode).toBe(200);
+    expect((await f.purge(top)).status).toBe(200);
     expect((await f.restore(top)).status).toBe(403);
     // The job was lost, so the scan does it.
     await scan();
@@ -955,7 +1028,7 @@ describe('an edit that arrives after the deletion', () => {
   const createdAt = () => new Date().toISOString();
 
   /** What a device sends that had the page as it is now, and wrote on. */
-  const rename = async (nodeId: string, name: string) => {
+  const change = async (nodeId: string, changes: object) => {
     const rows = await database
       .selectFrom('node_updates')
       .select('data')
@@ -965,7 +1038,7 @@ describe('an edit that arrives after the deletion', () => {
     const attributes = ydoc.getObject<NodeAttributes>();
     const update = ydoc.update(getNodeModel(attributes.type).attributesSchema, {
       ...attributes,
-      name,
+      ...changes,
     } as NodeAttributes);
     return {
       id: generateId(IdType.Mutation),
@@ -979,6 +1052,7 @@ describe('an edit that arrives after the deletion', () => {
       },
     };
   };
+  const rename = (nodeId: string, name: string) => change(nodeId, { name });
   const write = async (documentId: string, blockId: string) => {
     const rows = await database
       .selectFrom('document_updates')
@@ -1062,6 +1136,34 @@ describe('an edit that arrives after the deletion', () => {
     expect(await nameOf(top)).toBe('Last');
   });
 
+  it('is kept when it was read with others just before the deletion', async () => {
+    const f = await createFixture();
+    const top = await f.page('Top');
+    const child = await f.page('Child', top);
+    const edits = [await rename(top, 'Renamed'), await rename(child, 'Too')];
+    const next = NodesAhead.prototype.next;
+    const found: boolean[] = [];
+    const ahead = vi
+      .spyOn(NodesAhead.prototype, 'next')
+      .mockImplementation(async function (this: NodesAhead, nodeId) {
+        const node = await next.call(this, nodeId);
+        found.push(node !== undefined);
+        if (found.length === 1) {
+          await f.remove(top);
+          await f.collect(top);
+        }
+        return node;
+      });
+    const statuses = await send(f, edits).finally(() => ahead.mockRestore());
+    expect(statuses).toEqual([OK, OK]);
+    expect(found[0]).toBe(true);
+    expect(await fetchNode(top)).toBeNull();
+
+    await f.restore(top);
+    expect(await nameOf(top)).toBe('Renamed');
+    expect(await nameOf(child)).toBe('Too');
+  });
+
   it('keeps what several people wrote', async () => {
     const f = await createFixture();
     const page = await f.page('Page');
@@ -1107,6 +1209,55 @@ describe('an edit that arrives after the deletion', () => {
     await f.restore(page);
     expect(await nameOf(page)).toBe('Page');
     expect(Object.keys(await readBlocks(page))).toEqual(['first']);
+  });
+
+  it('is refused for a row of a database that is closed to them', async () => {
+    const f = await createFixture();
+    const database = (rootId: string) =>
+      f.add(
+        IdType.Database,
+        { type: 'database', name: 'Table', parentId: rootId, fields: {} },
+        rootId
+      );
+    const open = await database(f.spaceId);
+    const closed = await database(
+      await f.space('Closed', { [f.admin.id]: 'admin' })
+    );
+    const attributes = (databaseId: string) => ({
+      type: 'record' as const,
+      name: 'Row',
+      parentId: open,
+      databaseId,
+      fields: {},
+    });
+    const row = (databaseId: string) =>
+      f.add(IdType.Record, attributes(databaseId), f.spaceId);
+    const makeRow = (databaseId: string) =>
+      buildCreateNodeMutation({
+        nodeId: generateId(IdType.Record),
+        attributes: attributes(databaseId),
+      });
+    const listedThere = await row(closed);
+    const listedHere = await row(open);
+    const edits = [
+      await rename(listedThere, 'Renamed'),
+      await change(listedHere, { databaseId: closed }),
+      makeRow(closed),
+      await rename(listedHere, 'Renamed'),
+      makeRow(open),
+    ];
+    await f.remove(open);
+    await f.collect(open);
+    expect(await send(f, edits)).toEqual([
+      FORBIDDEN,
+      FORBIDDEN,
+      FORBIDDEN,
+      OK,
+      CREATED,
+    ]);
+    await f.restore(open);
+    expect(await nameOf(listedThere)).toBe('Row');
+    expect(await nameOf(listedHere)).toBe('Renamed');
   });
 
   it('counts what the person may do in the Space now', async () => {
@@ -1190,10 +1341,7 @@ describe('an edit that arrives after the deletion', () => {
       await write(top, 'again'),
       create(generateId(IdType.Page), top),
     ];
-    const deleted = await f.post(f.admin, 'deleted-nodes/delete-forever', {
-      nodeId: top,
-    });
-    expect(deleted.statusCode, deleted.body).toBe(200);
+    expect((await f.purge(top)).status).toBe(200);
     // From when that was asked for, and not only once it is done.
     expect(await send(f, later)).toEqual([NOT_FOUND, NOT_FOUND, NOT_FOUND]);
     await f.collect(top);
@@ -1382,7 +1530,7 @@ describe('files', () => {
       .executeTakeFirstOrThrow();
     await f.remove(file);
     (await storage.download(path)).stream.destroy();
-    await f.post(f.admin, 'deleted-nodes/delete-forever', { nodeId: file });
+    await f.purge(file);
     await f.collect(file);
     expect(await leftovers([file])).toEqual([]);
     await expect(storage.download(path)).rejects.toThrow();

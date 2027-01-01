@@ -22,7 +22,7 @@ import {
   isBeingDeleted,
 } from '@colanode/server/lib/deleted-node-edits';
 import { eventBus } from '@colanode/server/lib/event-bus';
-import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
+import { getUserGrantRoles } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { WorkspaceContext } from '@colanode/server/types/api';
@@ -257,7 +257,7 @@ async function applyDocumentMutation(
     user: {
       ...workspace.user,
       role: membership.role,
-      groupRoles: await getUserSpaceGroupRoles(workspace.id, workspace.user.id),
+      groupRoles: await getUserGrantRoles(workspace.id, workspace.user.id),
     },
   };
 
@@ -609,10 +609,10 @@ const tryUpdateDocument = async (
 // expected revision throws so that all writes in the transaction roll back.
 export async function persistDocumentUpdate(
   trx: Transaction<DatabaseSchema>,
-  input: Pick<
-    UpdateDocumentInput,
-    'documentId' | 'workspaceId' | 'userId'
-  > & { rootId: string; expectedRevision: string | null },
+  input: Pick<UpdateDocumentInput, 'documentId' | 'workspaceId' | 'userId'> & {
+    rootId: string;
+    expectedRevision: string | null;
+  },
   update: Uint8Array,
   content: DocumentContent
 ) {

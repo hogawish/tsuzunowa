@@ -6,6 +6,7 @@ import {
   type GroupRole,
   shareRoleNames,
 } from '@colanode/core';
+import { EverythingBelowAccess } from '@colanode/ui/components/pages/everything-below-access';
 import { FolderPageAccess } from '@colanode/ui/components/pages/folder-page-access';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -109,30 +110,57 @@ export const GroupAccess = ({
                     Remove
                   </Button>
                 </div>
-                {page && (
-                  <FolderPageAccess
-                    key={JSON.stringify([
-                      workspace.userId,
-                      targetId,
-                      grant.role,
-                      grant.includeFolderDescendants,
-                    ])}
-                    pageId={targetId}
-                    subject={{ kind: 'group', groupId: grant.groupId }}
-                    name={grant.name}
-                    enabled={grant.includeFolderDescendants === true}
-                    disabled={busy || query.isError || query.isFetching}
-                    save={(includeFolderDescendants, previewToken) =>
-                      apply({
-                        action: 'grant.set',
+                {page &&
+                  (grant.seesSpace || grant.partialSync !== undefined) && (
+                    <EverythingBelowAccess
+                      name={grant.name}
+                      outsidePageId={grant.seesSpace ? undefined : targetId}
+                      role={grant.role}
+                      enabled={
+                        (grant.seesSpace && grant.includeEverything === true) ||
+                        grant.partialSync === true
+                      }
+                      disabled={busy || query.isError || query.isFetching}
+                      save={(includeEverything) =>
+                        void apply({
+                          action: 'grant.set',
+                          targetId,
+                          groupId: grant.groupId,
+                          includeEverything,
+                          ...(!grant.seesSpace &&
+                            includeEverything && {
+                              confirmPartialSync: grant.role,
+                            }),
+                        })
+                      }
+                    />
+                  )}
+                {page &&
+                  !grant.seesSpace &&
+                  grant.partialSync === undefined && (
+                    <FolderPageAccess
+                      key={JSON.stringify([
+                        workspace.userId,
                         targetId,
-                        groupId: grant.groupId,
-                        includeFolderDescendants,
-                        ...(previewToken ? { previewToken } : {}),
-                      })
-                    }
-                  />
-                )}
+                        grant.role,
+                        grant.includeFolderDescendants,
+                      ])}
+                      pageId={targetId}
+                      subject={{ kind: 'group', groupId: grant.groupId }}
+                      name={grant.name}
+                      enabled={grant.includeFolderDescendants === true}
+                      disabled={busy || query.isError || query.isFetching}
+                      save={(includeFolderDescendants, previewToken) =>
+                        apply({
+                          action: 'grant.set',
+                          targetId,
+                          groupId: grant.groupId,
+                          includeFolderDescendants,
+                          ...(previewToken ? { previewToken } : {}),
+                        })
+                      }
+                    />
+                  )}
               </li>
             ))}
           </ul>
@@ -141,7 +169,14 @@ export const GroupAccess = ({
             onSubmit={(event) => {
               event.preventDefault();
               if (canAdd)
-                void apply({ action: 'grant.set', targetId, groupId, role });
+                void apply({
+                  action: 'grant.set',
+                  targetId,
+                  groupId,
+                  role,
+                  ...(page &&
+                    query.data.offersEverything && { includeEverything: true }),
+                });
             }}
           >
             <select

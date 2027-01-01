@@ -57,7 +57,9 @@ const reasonLabel = (reason: AccessReason, itemType: string) => {
       return [
         `Page share ${reason.page.name ?? reason.page.id}`,
         reason.groupName && `to group ${reason.groupName}`,
-        reason.includesFolders && 'including pages in folders',
+        reason.includesEverything
+          ? 'including everything below'
+          : reason.includesFolders && 'including pages in folders',
         `(${getSpaceRoleName(reason.role)})`,
       ]
         .filter(Boolean)
@@ -409,7 +411,11 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
           share.page.id,
           itemLabel(share.page),
           share.role,
-          share.includesFolders ? 'Including pages in folders' : '',
+          share.includesEverything
+            ? 'Including everything below'
+            : share.includesFolders
+              ? 'Including pages in folders'
+              : '',
           getSpaceRoleName(share.role),
         ]),
         ...report.spacesWithFewAdmins.map(({ space, admin }) => [

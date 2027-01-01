@@ -283,6 +283,74 @@ it('returns a revision and mergeable Yjs state for a readable page or record', a
   });
 });
 
+it('returns the states of several bodies, without those the caller cannot read whole', async () => {
+  const {
+    page,
+    record,
+    emptyPage,
+    otherPage,
+    privatePage,
+    ownerHeaders,
+    guestHeaders,
+    grant,
+  } = fixture;
+  const snapshots = (ids: string[], headers: Record<string, string>) =>
+    app.inject({
+      method: 'POST',
+      url: `${fixture.prefix(fixture.workspace.id)}/bodies/snapshots`,
+      headers,
+      payload: { ids },
+    });
+  const missing = generateId(IdType.Page);
+  const response = await snapshots(
+    [page, record, emptyPage, otherPage, missing],
+    ownerHeaders
+  );
+  expect(response.statusCode).toBe(200);
+  expect(response.headers['cache-control']).toBe('private, no-store');
+  const states = new Map<string, { revision: string; state: string }>(
+    response
+      .json()
+      .snapshots.map((item: { id: string }) => [item.id, item] as const)
+  );
+  expect([...states.keys()].sort()).toEqual([page, record, emptyPage].sort());
+  expect(states.get(emptyPage)).toEqual({
+    id: emptyPage,
+    revision: null,
+    state: null,
+  });
+  for (const id of [page, record]) {
+    const single = (await snapshot(id, ownerHeaders)).json();
+    expect(states.get(id)!.revision).toBe(single.revision);
+    expect(new YDoc(states.get(id)!.state).getObject()).toEqual(single.content);
+  }
+
+  expect((await snapshots([page], {})).statusCode).toBe(401);
+  expect((await snapshots([], ownerHeaders)).statusCode).toBe(400);
+  expect(
+    (
+      await snapshots(
+        Array.from({ length: 51 }, () => generateId(IdType.Page)),
+        ownerHeaders
+      )
+    ).statusCode
+  ).toBe(400);
+
+  // A guest sees a part of a shared page, never the state behind it.
+  const all = [page, record, privatePage];
+  expect((await snapshots(all, guestHeaders)).json()).toEqual({
+    snapshots: [],
+  });
+  expect((await grant(true)).statusCode).toBe(200);
+  try {
+    expect((await snapshots(all, guestHeaders)).json()).toEqual({
+      snapshots: [],
+    });
+  } finally {
+    expect((await grant(false)).statusCode).toBe(200);
+  }
+});
+
 it('returns only the current revision for a readable body and null for a page without a document', async () => {
   const {
     page,

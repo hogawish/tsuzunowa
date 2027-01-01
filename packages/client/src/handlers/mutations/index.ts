@@ -74,6 +74,7 @@ import { NodeCollaboratorUpdateMutationHandler } from './nodes/node-collaborator
 import { NodeCreateMutationHandler } from './nodes/node-create';
 import { NodeDeleteMutationHandler } from './nodes/node-delete';
 import { NodeDuplicateMutationHandler } from './nodes/node-duplicate';
+import { NodeDuplicatePrepareMutationHandler } from './nodes/node-duplicate-prepare';
 import { NodeInteractionOpenedMutationHandler } from './nodes/node-interaction-opened';
 import { NodeInteractionSeenMutationHandler } from './nodes/node-interaction-seen';
 import { NodeMoveMutationHandler } from './nodes/node-move';
@@ -83,6 +84,7 @@ import { NodeTrashMutationHandler } from './nodes/node-trash';
 import { NodeUpdateMutationHandler } from './nodes/node-update';
 import { PageShareMutationHandler } from './nodes/page-share';
 import { RecordFieldSetMutationHandler } from './nodes/record-field-set';
+import { RecordFieldsSetMutationHandler } from './nodes/record-fields-set';
 import { TableOrderUpdateMutationHandler } from './nodes/table-order-update';
 import { ServerCreateMutationHandler } from './servers/server-create';
 import { ServerDeleteMutationHandler } from './servers/server-delete';
@@ -126,6 +128,7 @@ export const buildMutationHandlerMap = (
     'undone.changes.clear': new UndoneChangesClearMutationHandler(app),
     'node.create': new NodeCreateMutationHandler(app),
     'node.duplicate': new NodeDuplicateMutationHandler(app),
+    'node.duplicate.prepare': new NodeDuplicatePrepareMutationHandler(app),
     'node.update': new NodeUpdateMutationHandler(app),
     'node.move': new NodeMoveMutationHandler(app),
     'field.change': new FieldChangeMutationHandler(app),
@@ -148,6 +151,7 @@ export const buildMutationHandlerMap = (
     'node.ahead.fetch': new NodeAheadFetchMutationHandler(app),
     'file.ahead.fetch': new FileAheadFetchMutationHandler(app),
     'record.field.set': new RecordFieldSetMutationHandler(app),
+    'record.fields.set': new RecordFieldsSetMutationHandler(app),
     'database.options.add': new DatabaseOptionsAddMutationHandler(app),
     'chat.create': new ChatCreateMutationHandler(app),
     'message.create': new MessageCreateMutationHandler(app),

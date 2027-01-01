@@ -12,6 +12,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
+import { config } from '@colanode/server/lib/config';
 import {
   getUserGroupGrants,
   publishGroupChanges,
@@ -22,6 +23,12 @@ import {
   setPageFolderScope,
   PageShareScopeError,
 } from '@colanode/server/lib/page-share-folder-scope';
+import {
+  canReachEverything,
+  readPartialShareRoot,
+  reachRefusals,
+  setPageReach,
+} from '@colanode/server/lib/page-share-reach';
 import { includesSuspendedMember } from '@colanode/server/lib/suspended-members';
 
 export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
@@ -117,13 +124,38 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             'group.name',
             'grant.role',
             'grant.include_folder_descendants as includeFolderDescendants',
+            'grant.include_everything as includeEverything',
           ])
           .where('grant.workspace_id', '=', workspaceId)
           .where('group.workspace_id', '=', workspaceId)
           .where('grant.target_id', '=', request.params.targetId)
           .execute(),
       ]);
-      return { groups, grants };
+      const { targetId } = request.params;
+      const confirmed = config.partialPageSync
+        ? await database
+            .selectFrom('group_partial_sync_consents')
+            .select('group_id')
+            .distinct()
+            .where('page_id', '=', targetId)
+            .execute()
+        : [];
+      const confirmedGroups = new Set(
+        confirmed.map(({ group_id }) => group_id)
+      );
+      const listed = [];
+      for (const grant of grants)
+        listed.push({
+          ...grant,
+          ...(config.partialPageSync && {
+            partialSync: confirmedGroups.has(grant.groupId),
+          }),
+          seesSpace: await canReachEverything(workspaceId, targetId, {
+            kind: 'group',
+            groupId: grant.groupId,
+          }),
+        });
+      return { groups, grants: listed, offersEverything: true };
     }
   );
   instance.post(
@@ -165,6 +197,73 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
         return reply
           .code(404)
           .send({ message: 'Access management is unavailable.' });
+      if (action.action === 'grant.set' && !action.role) {
+        const { targetId, groupId, includeEverything } = action;
+        if (action.confirmPartialSync !== undefined) {
+          const confirmedRole = action.confirmPartialSync;
+          const applied =
+            config.partialPageSync &&
+            includeEverything === true &&
+            (await database.transaction().execute(async (trx) => {
+              const rootId = await readPartialShareRoot(
+                trx,
+                workspaceId,
+                request.account,
+                targetId
+              );
+              if (!rootId) return false;
+              const existing = await trx
+                .selectFrom('workspace_group_grants')
+                .select('group_id')
+                .where('workspace_id', '=', workspaceId)
+                .where('group_id', '=', groupId)
+                .where('target_id', '=', targetId)
+                .where('role', '=', confirmedRole)
+                .forUpdate()
+                .executeTakeFirst();
+              if (!existing) return false;
+              await trx
+                .insertInto('group_partial_sync_consents')
+                .values({
+                  group_id: groupId,
+                  page_id: targetId,
+                  root_id: rootId,
+                })
+                .onConflict((conflict) =>
+                  conflict
+                    .columns(['group_id', 'page_id'])
+                    .doUpdateSet({ root_id: rootId })
+                )
+                .execute();
+              return true;
+            }));
+          if (!applied)
+            return reply.code(404).send({
+              message: 'Group sharing is unavailable or the role has changed.',
+            });
+          publishGroupChanges(workspaceId, []);
+          return { groupId };
+        }
+        if (includeEverything === undefined)
+          return reply.code(400).send({ message: 'Nothing to change.' });
+        const reach = await database
+          .transaction()
+          .execute((trx) =>
+            setPageReach(
+              trx,
+              workspaceId,
+              targetId,
+              { kind: 'group', groupId },
+              includeEverything
+            )
+          );
+        if (reach !== 'done')
+          return reply
+            .code(reach === 'not-shared' ? 404 : 409)
+            .send({ message: reachRefusals[reach] });
+        publishGroupChanges(workspaceId, []);
+        return { groupId };
+      }
       const outcome = await database.transaction().execute(async (trx) => {
         await trx
           .selectFrom('workspaces')
@@ -259,6 +358,14 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
                   target_id: action.targetId,
                   role: action.role,
                   created_by: user.id,
+                  include_everything:
+                    action.includeEverything === true &&
+                    (await canReachEverything(
+                      workspaceId,
+                      action.targetId,
+                      { kind: 'group', groupId },
+                      trx
+                    )),
                 })
                 .onConflict((oc) =>
                   oc

@@ -11,9 +11,11 @@ import {
   CreateNodeMutationData,
   DeleteNodeMutationData,
   extractNodeCollaborators,
+  extractNodeRole,
   FieldValue,
   generateId,
   getNodeModel,
+  hasNodeRole,
   IdType,
   Node,
   NodeAttributes,
@@ -38,6 +40,7 @@ import {
   SelectNode,
   SelectNodeUpdate,
 } from '@colanode/server/data/schema';
+import { AskTogether } from '@colanode/server/lib/ask-together';
 import {
   canReadChatNode,
   chatPolicyAllowsNode,
@@ -58,12 +61,14 @@ import {
   keepDeletedNode,
 } from '@colanode/server/lib/deleted-nodes';
 import { eventBus } from '@colanode/server/lib/event-bus';
-import { canSyncRoot } from '@colanode/server/lib/groups';
+import { canSyncRoot, findSyncReaders } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
   nodeTiming,
   nodeTimingEnabled,
 } from '@colanode/server/lib/node-create-timing';
+import { readStates } from '@colanode/server/lib/node-states';
+import type { NodeToChange } from '@colanode/server/lib/nodes-ahead';
 import {
   deleteStoredFile,
   deleteUploadRow,
@@ -162,6 +167,26 @@ const canClientWriteAttributes = (
     keeps('publicationId') &&
     (nodeTypeHasCollaborators(next.type) || keeps('collaborators'))
   );
+};
+
+/**
+ * A row is listed under the database it names. When that is not the one it is
+ * in, writing it takes the same role there: people can hold a role on one part
+ * of a space alone.
+ */
+export const canNameDatabase = async (
+  { id: workspaceId, user }: WorkspaceContext,
+  previous: NodeAttributes | null,
+  next: NodeAttributes
+): Promise<boolean> => {
+  if (next.type !== 'record' || next.databaseId === next.parentId) return true;
+  const tree = await fetchNodeTree(next.databaseId);
+  // A row can outlive the database it names. It is listed nowhere then.
+  if (!tree.length && previous?.type === 'record')
+    return previous.databaseId === next.databaseId;
+  if (tree.some((node) => node.workspace_id !== workspaceId)) return false;
+  const role = extractNodeRole(tree.map(mapNode), user.id, user.groupRoles);
+  return role !== null && hasNodeRole(role, 'collaborator');
 };
 
 export const mapNode = (node: SelectNode): Node => {
@@ -591,7 +616,8 @@ export const publishNodeUpdate = ({
 /**
  * Brings what a device wrote before it knew of a change of a column's type to
  * the column as it is now. `isCurrent` says, once the write holds the Space,
- * whether the columns it was read with are still the ones there.
+ * whether the columns it was read with are still the ones there. That needs no
+ * look when the database is in the tree and the write compares the tree.
  */
 export const adaptLateAttributes = async (
   before: NodeAttributes | null,
@@ -599,9 +625,14 @@ export const adaptLateAttributes = async (
   tree: SelectNode[]
 ): Promise<{
   attributes: NodeAttributes;
+  isInTree: boolean;
   isCurrent: (trx: Transaction<DatabaseSchema>) => Promise<boolean>;
 }> => {
-  const asIs = { attributes: after, isCurrent: async () => true };
+  const asIs = {
+    attributes: after,
+    isInTree: false,
+    isCurrent: async () => true,
+  };
   if (after.type === 'database') {
     if (before?.type !== 'database') return asIs;
     const fields = adaptLateFields(before.fields, after.fields);
@@ -613,8 +644,8 @@ export const adaptLateAttributes = async (
 
   const databaseId =
     after.type === 'record' ? after.databaseId : after.parentId;
-  const node =
-    tree.find(({ id }) => id === databaseId) ?? (await fetchNode(databaseId));
+  const above = tree.find(({ id }) => id === databaseId);
+  const node = above ?? (await fetchNode(databaseId));
   if (node?.attributes.type !== 'database') return asIs;
   const { fields } = node.attributes;
   let attributes: NodeAttributes = after;
@@ -639,6 +670,7 @@ export const adaptLateAttributes = async (
   }
   return {
     attributes,
+    isInTree: above !== undefined,
     isCurrent: async (trx) => {
       const current = await trx
         .selectFrom('nodes')
@@ -730,7 +762,10 @@ export const createNodeFromMutation = async (
     attributes,
   };
 
-  if (!model.canCreate(canCreateNodeContext)) {
+  if (
+    !model.canCreate(canCreateNodeContext) ||
+    !(await canNameDatabase(workspace, null, attributes))
+  ) {
     return MutationStatus.FORBIDDEN;
   }
 
@@ -931,7 +966,7 @@ export const applyNodeEdit = async (
   tree: SelectNode[],
   ydoc: YDoc,
   mutation: UpdateNodeMutationData,
-  isHeld = false
+  isParentAllowed = false
 ) => {
   const previousAttributes = ydoc.getObject<NodeAttributes>();
   const previousMetadata = previousAttributes.metadata;
@@ -941,7 +976,7 @@ export const applyNodeEdit = async (
   let attributes = ydoc.getObject<NodeAttributes>();
   if (
     !canClientWriteAttributes(previousAttributes, attributes) ||
-    !(await canWriteNodeAttributes(workspace.id, attributes, isHeld))
+    !(await canWriteNodeAttributes(workspace.id, attributes, isParentAllowed))
   ) {
     return 'refused';
   }
@@ -995,15 +1030,52 @@ export const applyNodeEdit = async (
   };
 
   const model = getNodeModel(node.type);
-  if (!model.canUpdateAttributes(canUpdateNodeContext)) return 'refused';
-  return { attributes, update, isCurrent: late.isCurrent };
+  if (
+    !model.canUpdateAttributes(canUpdateNodeContext) ||
+    !(await canNameDatabase(workspace, previousAttributes, attributes))
+  )
+    return 'refused';
+  return { ...late, attributes, update };
+};
+
+/**
+ * Saves a change to a node that was read ahead. False if that did not work
+ * out for any reason. Nothing is refused on what was read ahead, so the
+ * change then has to go through `updateNodeFromMutation`.
+ */
+export const updateNodeReadAhead = async (
+  workspace: WorkspaceContext,
+  mutation: UpdateNodeMutationData,
+  known: NodeToChange
+): Promise<boolean> => {
+  const result = await tryUpdateNodeFromMutation(workspace, mutation, known);
+  return result.type === 'success' && result.output === MutationStatus.OK;
+};
+
+/**
+ * True, as part of a write, if a node is still in the same places and none of
+ * these have changed. Who may write a node follows from what it is in.
+ */
+const isTreeCurrent = (tree: SelectNode[]) => {
+  const nodeId = tree[tree.length - 1]!.id;
+  const above = tree
+    .slice(0, -1)
+    .map(({ id, revision }) => `${id}:${revision}`);
+  return sql<boolean>`array(
+    select above.id || ':' || above.revision
+    from node_paths
+    join nodes above on above.id = node_paths.ancestor_id
+    where node_paths.descendant_id = ${nodeId} and above.id <> ${nodeId}
+    order by node_paths.level desc
+  ) = ${above}::text[]`;
 };
 
 const tryUpdateNodeFromMutation = async (
   workspace: WorkspaceContext,
-  mutation: UpdateNodeMutationData
+  mutation: UpdateNodeMutationData,
+  known?: NodeToChange
 ): Promise<ConcurrentUpdateResult<MutationStatus>> => {
-  const tree = await fetchNodeTree(mutation.nodeId);
+  const tree = known?.tree ?? (await fetchNodeTree(mutation.nodeId));
   if (tree.length === 0) {
     const status = await editDeletedNode(workspace, mutation);
     return status === null
@@ -1022,13 +1094,16 @@ const tryUpdateNodeFromMutation = async (
   if (await isBeingDeleted(tree))
     return { type: 'success', output: MutationStatus.INTERNAL_SERVER_ERROR };
 
-  const nodeUpdates = await fetchNodeUpdates(mutation.nodeId);
+  const nodeUpdates =
+    known?.updates ?? (await fetchNodeUpdates(mutation.nodeId));
   const edit = await applyNodeEdit(
     workspace,
     node,
     tree,
     new YDoc(nodeUpdates.map(({ data }) => data)),
-    mutation
+    mutation,
+    // Read ahead only if it is outside of conversations, with all above it.
+    known !== undefined
   );
   if (edit === 'moved') {
     // The hierarchy can change between the tree read and the state read.
@@ -1076,7 +1151,7 @@ const tryUpdateNodeFromMutation = async (
       if (!createdNodeUpdate) {
         throw new Error('Failed to create node update');
       }
-      if (!(await edit.isCurrent(trx)))
+      if (!edit.isInTree && !(await edit.isCurrent(trx)))
         throw new Error('The columns of the database changed');
 
       const updatedNode = await trx
@@ -1091,6 +1166,7 @@ const tryUpdateNodeFromMutation = async (
         .where('id', '=', mutation.nodeId)
         .where('workspace_id', '=', workspace.id)
         .where('revision', '=', node.revision)
+        .where(isTreeCurrent(tree))
         .executeTakeFirst();
 
       if (!updatedNode) {
@@ -1303,114 +1379,44 @@ export const readNodeStates = async (
   workspace: WorkspaceContext,
   ids: string[]
 ): Promise<NodeState[]> => {
-  const uniqueIds = [...new Set(ids)];
+  const uniqueIds = [...new Set(ids)].sort();
   if (uniqueIds.length === 0) {
     return [];
   }
 
-  const nodes = await database
-    .selectFrom('nodes')
-    .select(['id', 'root_id'])
-    .where('id', 'in', uniqueIds)
-    .where('workspace_id', '=', workspace.id)
-    .execute();
+  // Everybody who was sent the same changes asks for the same nodes now.
+  const { states, readers } = await sameStates.ask(
+    JSON.stringify([workspace.id, uniqueIds]),
+    workspace.user.id
+  );
+  return states.flatMap(({ rootId, state }) =>
+    readers.get(rootId)?.has(workspace.user.id) ? state : []
+  );
+};
 
-  if (nodes.length === 0) {
-    return [];
-  }
+const sameStates = new AskTogether(async (key, userIds: string[]) => {
+  const [workspaceId, ids] = JSON.parse(key) as [string, string[]];
+  const states = await readStates(workspaceId, ids);
 
   // The gate the sync stream itself puts on a root, rather than a reading of
   // the collaborations table of this route's own: an active user of an active
   // workspace whose role has not been taken away, reaching the space in their
   // own right or through a group, and a root the chat policy allows. It is
   // asked of the live database on purpose, so a revoked access is gone from
-  // here the moment it is gone from the stream.
-  const rootIds = [...new Set(nodes.map((node) => node.root_id))];
-  const allowedRootIds = new Set<string>();
-  for (const rootId of rootIds) {
-    if (await canSyncRoot(workspace.id, workspace.user.id, rootId)) {
-      allowedRootIds.add(rootId);
-    }
-  }
-
-  const allowedNodes = nodes.filter((node) => allowedRootIds.has(node.root_id));
-  if (allowedNodes.length === 0) {
-    return [];
-  }
-
-  // The revision a state is handed out with has to describe that state, so
-  // both are read from one snapshot. Read apart, a write landing between them
-  // would give the caller a revision it has not been told everything about,
-  // and the next update would be skipped on its own revision check.
-  return database
-    .transaction()
-    .setIsolationLevel('repeatable read')
-    .setAccessMode('read only')
-    .execute(async (trx) => readStatesInSnapshot(trx, workspace, allowedNodes));
-};
-
-const readStatesInSnapshot = async (
-  trx: Transaction<DatabaseSchema>,
-  workspace: WorkspaceContext,
-  allowedNodes: { id: string; root_id: string }[]
-): Promise<NodeState[]> => {
-  const revisions = await trx
-    .selectFrom('nodes')
-    .select(['id', 'revision'])
-    .where(
-      'id',
-      'in',
-      allowedNodes.map((node) => node.id)
-    )
-    .where('workspace_id', '=', workspace.id)
-    .execute();
-
-  const updates = await trx
-    .selectFrom('node_updates')
-    .select(['node_id', 'data'])
-    .where(
-      'node_id',
-      'in',
-      allowedNodes.map((node) => node.id)
-    )
-    // The same check the node update stream applies, so a state cannot be
-    // read through this route that the stream would not have sent.
-    .where(
-      chatPolicyAllowsNode(
-        sql.ref('node_updates.node_id'),
-        sql.ref('node_updates.workspace_id')
-      )
-    )
-    .where('workspace_id', '=', workspace.id)
-    .orderBy('revision', 'asc')
-    .execute();
-
-  const updatesByNode = new Map<string, Uint8Array[]>();
-  for (const update of updates) {
-    const existing = updatesByNode.get(update.node_id);
-    if (existing) {
-      existing.push(update.data);
-    } else {
-      updatesByNode.set(update.node_id, [update.data]);
-    }
-  }
-
-  const states: NodeState[] = [];
-  for (const node of revisions) {
-    const nodeUpdates = updatesByNode.get(node.id);
-    if (!nodeUpdates || nodeUpdates.length === 0) {
-      continue;
-    }
-
-    states.push({
-      id: node.id,
-      revision: node.revision,
-      state: encodeState(mergeUpdates(nodeUpdates)),
-    });
-  }
-
-  return states;
-};
+  // here the moment it is gone from the stream. That is also why it is asked
+  // after the states were read, and for each person who asked for them.
+  const readers = new Map<
+    string,
+    Awaited<ReturnType<typeof findSyncReaders>>
+  >();
+  for (const { rootId } of states)
+    if (!readers.has(rootId))
+      readers.set(
+        rootId,
+        await findSyncReaders(workspaceId, rootId, rootId, userIds)
+      );
+  return { states, readers };
+});
 
 /**
  * The updates a device is missing for the nodes it names. The node update

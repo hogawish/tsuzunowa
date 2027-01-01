@@ -277,6 +277,11 @@ sequenceDiagram
 - **A device compares once what it has with the server.** This brings back what
   it missed before the server did that. See
   [`sync-repair-service.ts`](../packages/client/src/services/workspaces/sync-repair-service.ts).
+- **Changed rows go out in rounds.** The first change in a Space goes out at
+  once, and those that follow shortly after go out together. Devices that have
+  come equally far share one read, but access is checked for each person after
+  it. See
+  [`node-update-feeds.ts`](../apps/server/src/services/node-update-feeds.ts).
 - **In the browser, a page's body is synchronized while the page is open.** Its
   title and properties are synchronized for the whole Space. Desktop and mobile
   synchronize every body, and so does the browser if the server setting
@@ -290,6 +295,11 @@ sequenceDiagram
   [`repeat-change.ts`](../packages/client/src/lib/repeat-change.ts). What was
   done is noted in `finished_changes`, so that it is not done twice. A new kind
   of change counts as one that is not repeated until it is listed there.
+- **Changing one field of many rows is written a hundred rows at a time.** Each
+  row still gets an update of its own, and
+  [`record-bulk-service.ts`](../packages/client/src/services/workspaces/record-bulk-service.ts)
+  puts them in one transaction, because a browser waits for the disk at the end
+  of each.
 
 | Step                           | Files                                                                                                                                                                                                            |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -321,6 +331,12 @@ Each kind of data has its own stream with its own position. The client sends
 Apps that can read the text of a block as one shared text ask for bodies as
 `document.updates.text` and `document.scoped.updates.text`. Under the names in
 the table, older apps get only the changes that they can read.
+
+Bodies can also be read without a stream: one at a time from
+`bodies/:documentId/snapshot`, or up to 50 in one request from
+`bodies/snapshots`. Pasting many rows uses the second one, so that it does not
+use up the requests a device may make in a minute. The routes are in
+[`bodies.ts`](../apps/server/src/api/client/routes/workspaces/bodies.ts).
 
 ## How data is stored
 
@@ -379,7 +395,9 @@ from `nodes` to `deleted_nodes`, and `node_deletions` says who deleted it, when,
 and from where. Their changes, bodies, and files stay in the tables above, but no
 device is sent them. A restore moves the rows back and gives them new revisions,
 so that every device receives them again. The Trash screen asks the server each
-time, as devices do not hold what is deleted. It is shown only when the server
+time, as devices do not hold what is deleted. It restores up to 100 items with
+one request, each by itself, and answers after ten seconds with what is done. The
+device asks again for the rest. It is shown only when the server
 says in `/config` that it keeps things.
 
 Then a deletion is not confirmed first, except for a Space. A notice offers

@@ -10,7 +10,7 @@ import {
 } from '@colanode/core';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { updateDocumentFromMutation } from '@colanode/server/lib/documents';
-import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
+import { getUserGrantRoles } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
   NodeCreateTiming,
@@ -29,13 +29,18 @@ import {
   createNodeFromMutation,
   fetchNode,
   updateNodeFromMutation,
+  updateNodeReadAhead,
   deleteNodeFromMutation,
 } from '@colanode/server/lib/nodes';
+import { NodesAhead } from '@colanode/server/lib/nodes-ahead';
 import { WorkspaceContext } from '@colanode/server/types/api';
 
 const timingLogger = nodeTimingEnabled
   ? createLogger('server:node-create')
   : undefined;
+
+// Somebody who leaves a group should not go on for the rest of a long request.
+const MUTATIONS_WITH_SAME_ROLES = 50;
 
 export const mutationsSyncRoute: FastifyPluginCallbackZod = (
   instance,
@@ -69,22 +74,39 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
       const started = timing ? performance.now() : 0;
       // Document edits reload the actor's roles when they leave the per-document
       // queue. The other mutations still need the batch's original group roles.
-      if (
-        input.mutations.some((mutation) => mutation.type !== 'document.update')
-      ) {
-        workspace.user.groupRoles = await getUserSpaceGroupRoles(
+      const needsGroupRoles = input.mutations.some(
+        (mutation) => mutation.type !== 'document.update'
+      );
+      if (needsGroupRoles) {
+        workspace.user.groupRoles = await getUserGrantRoles(
           workspace.id,
           workspace.user.id
         );
         timing?.record('groupRoles', performance.now() - started);
       }
 
+      const ahead = new NodesAhead(workspace.id, input.mutations);
       const results: SyncMutationResult[] = [];
+      let withSameRoles = 0;
       for (const mutation of input.mutations) {
         try {
+          if (needsGroupRoles && withSameRoles === MUTATIONS_WITH_SAME_ROLES) {
+            workspace.user.groupRoles = await getUserGrantRoles(
+              workspace.id,
+              workspace.user.id
+            );
+            withSameRoles = 0;
+          }
+          withSameRoles++;
           const status = timing
-            ? await nodeTiming.run(timing, handleMutation, workspace, mutation)
-            : await handleMutation(workspace, mutation);
+            ? await nodeTiming.run(
+                timing,
+                handleMutation,
+                workspace,
+                mutation,
+                ahead
+              )
+            : await handleMutation(workspace, mutation, ahead);
           results.push({
             id: mutation.id,
             status: status,
@@ -118,10 +140,17 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
 
 const handleMutation = async (
   workspace: WorkspaceContext,
-  mutation: Mutation
+  mutation: Mutation,
+  ahead: NodesAhead
 ): Promise<MutationStatus> => {
   if (mutation.type === 'node.create') {
     return await createNodeFromMutation(workspace, mutation.data);
+  }
+  if (mutation.type === 'node.update') {
+    const known = await ahead.next(mutation.data.nodeId);
+    ahead.markSaved(mutation.data.nodeId);
+    if (known && (await updateNodeReadAhead(workspace, mutation.data, known)))
+      return MutationStatus.OK;
   }
   const nodeId =
     mutation.type === 'document.update'

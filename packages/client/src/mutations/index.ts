@@ -71,6 +71,7 @@ export * from './apps/tab-delete';
 export * from './nodes/node-delete';
 export * from './nodes/node-create';
 export * from './nodes/node-duplicate';
+export * from './nodes/node-duplicate-prepare';
 export * from './nodes/node-update';
 export * from './nodes/node-move';
 export * from './nodes/field-change';
@@ -78,6 +79,7 @@ export * from './nodes/node-archive';
 export * from './nodes/node-trash';
 export * from './nodes/page-share';
 export * from './nodes/record-field-set';
+export * from './nodes/record-fields-set';
 export * from './nodes/database-options-add';
 
 export * from './groups';

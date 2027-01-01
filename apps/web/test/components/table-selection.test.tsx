@@ -85,7 +85,9 @@ vi.mock('@colanode/ui/components/databases/tables/table-view-header', () => ({
     <div>{selection}</div>
   ),
 }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('sonner', () => ({
+  toast: { success: vi.fn(), error: vi.fn(), loading: vi.fn() },
+}));
 beforeEach(() => {
   state.filters = [];
   state.manualSort = false;

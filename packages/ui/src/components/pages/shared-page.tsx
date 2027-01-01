@@ -111,6 +111,12 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
     return () => window.eventBus.unsubscribe(subscription);
   }, [userId, refresh]);
 
+  useEffect(() => {
+    if (!page?.partialSync) return;
+    const timer = window.setInterval(() => void refresh(), 15_000);
+    return () => window.clearInterval(timer);
+  }, [page?.partialSync, refresh]);
+
   if (busy) return <p className="m-6 text-sm">Loading shared page…</p>;
   if (!page)
     return (
@@ -146,7 +152,8 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
       userId,
       pageId,
       content,
-      revision.current
+      revision.current,
+      shown.current?.editRootId
     );
     revision.current = saved.revision;
     if (shown.current)
@@ -210,9 +217,11 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
               className="my-4 space-y-1 border-y py-3 text-sm"
             >
               <h2 className="font-medium">Pages in folders</h2>
-              <p className="text-xs text-muted-foreground">
-                Folder access is view only. Other permissions may also apply.
-              </p>
+              {!page.partialSync && (
+                <p className="text-xs text-muted-foreground">
+                  Folder access is view only. Other permissions may also apply.
+                </p>
+              )}
               <ul className="max-h-56 overflow-y-auto">
                 {folderPages.map((child) => (
                   <li key={child.id}>

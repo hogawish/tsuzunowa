@@ -59,7 +59,8 @@ export const saveSharedPage = async (
   userId: string,
   pageId: string,
   content: RichTextContent,
-  revision: string | null
+  revision: string | null,
+  rootId?: string
 ): Promise<SavedBody> => {
   let message = 'Could not save the page.';
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
@@ -71,6 +72,7 @@ export const saveSharedPage = async (
         pageId,
         content,
         revision,
+        rootId,
       });
       if (!result.success) message = result.error.message;
       else if (
