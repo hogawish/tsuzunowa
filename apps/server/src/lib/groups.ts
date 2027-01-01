@@ -132,8 +132,8 @@ export const readUserGrants = async (
     .where('user.role', '!=', 'none')
     .where('workspace.status', '=', WorkspaceStatus.Active);
 
-  // This mode is for the partial read feed only. In particular it must not
-  // add page roles to a mutation's normal authorization context.
+  // Only explicitly scoped endpoints opt in. Ordinary mutation contexts do
+  // not acquire the additional page roles.
   let confirmedGroupPages: Set<string> | undefined;
   if (partialRootId) {
     shares = shares.where('share.partial_sync_root_id', '=', partialRootId);
@@ -233,13 +233,15 @@ export const getUserGrantRoles = async (
   workspaceId: string,
   userId: string,
   db: Kysely<DatabaseSchema> = database,
-  lock = false
+  lock = false,
+  partialRootId?: string
 ): Promise<GroupRoles> => {
   const { spaceRoles, pages } = await readUserGrants(
     workspaceId,
     userId,
     db,
-    lock
+    lock,
+    partialRootId
   );
   return { ...spaceRoles, ...getPageRoles(pages) };
 };

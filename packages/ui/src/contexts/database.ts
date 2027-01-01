@@ -16,6 +16,7 @@ interface DatabaseContext {
   canCreateRecord: boolean;
   role: NodeRole;
   shared?: boolean;
+  partialShare?: { rootId: string; canEdit: boolean };
   rootId: string;
   toggleLock: () => void;
 }

@@ -1,6 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { eq, useLiveQuery } from '@tanstack/react-db';
+import { Link } from '@tanstack/react-router';
 
 import type { PageExportSnapshot } from '@colanode/core';
+import type { SharedRecordView } from '@colanode/client/mutations';
+import type { SaveSharedRecord } from '@colanode/ui/contexts/record';
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
 import { RecordAttributes } from '@colanode/ui/components/records/record-attributes';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
@@ -29,9 +33,48 @@ export const SharedRecordDialog = ({
   const database = useDatabase();
   const workspace = useWorkspace();
   const [open, setOpen] = useState(initialOpen);
-  const [snapshot, setSnapshot] = useState<PageExportSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<
+    PageExportSnapshot | SharedRecordView | null
+  >(null);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const record = workspace.collections.nodes.get(recordId);
+  const { data: record } = useLiveQuery(
+    (q) =>
+      q
+        .from({ node: workspace.collections.nodes })
+        .where(({ node }) => eq(node.id, recordId))
+        .findOne(),
+    [workspace.collections.nodes, recordId]
+  );
+  const rootId = database.partialShare?.rootId;
+  const save: SaveSharedRecord | undefined =
+    rootId && database.partialShare?.canEdit
+      ? async (patch) => {
+          setError(null);
+          try {
+            const result = await window.colanode.executeMutation({
+              type: 'page.share',
+              action: 'edit-shared-record',
+              userId: workspace.userId,
+              pageId: recordId,
+              rootId,
+              databaseId: database.id,
+              ...patch,
+            });
+            if (!result.success) throw new Error(result.error.message);
+            if (result.output.action !== 'edit-shared-record')
+              throw new Error('Could not save the record.');
+            return result.output.revision;
+          } catch (cause) {
+            setError(
+              cause instanceof Error
+                ? cause.message
+                : 'Could not save the record.'
+            );
+            throw cause;
+          }
+        }
+      : undefined;
   const inDatabase =
     record?.type === 'record' &&
     record.parentId === database.id &&
@@ -45,19 +88,27 @@ export const SharedRecordDialog = ({
     void window.colanode
       .executeMutation({
         type: 'page.share',
-        action: 'read-export',
+        ...(rootId
+          ? {
+              action: 'read-shared-record' as const,
+              rootId,
+              databaseId: database.id,
+            }
+          : { action: 'read-export' as const }),
         userId: workspace.userId,
         pageId: recordId,
       })
       .then((result) => {
         if (!active) return;
         setSnapshot(
-          result.success &&
-            result.output.action === 'read-export' &&
-            result.output.snapshot.kind === 'record' &&
-            result.output.snapshot.id === recordId
-            ? result.output.snapshot
-            : null
+          result.success && result.output.action === 'read-shared-record'
+            ? result.output.record
+            : result.success &&
+                result.output.action === 'read-export' &&
+                result.output.snapshot.kind === 'record' &&
+                result.output.snapshot.id === recordId
+              ? result.output.snapshot
+              : null
         );
       })
       .catch(() => {
@@ -69,7 +120,7 @@ export const SharedRecordDialog = ({
     return () => {
       active = false;
     };
-  }, [open, inDatabase, recordId, workspace.userId]);
+  }, [open, inDatabase, recordId, workspace.userId, rootId, database.id]);
 
   if (!inDatabase) return null;
   return (
@@ -77,6 +128,7 @@ export const SharedRecordDialog = ({
       open={open}
       onOpenChange={(next) => {
         setSnapshot(null);
+        setError(null);
         setLoading(next);
         setOpen(next);
         if (!next) onClose?.();
@@ -99,14 +151,38 @@ export const SharedRecordDialog = ({
           <p role="alert">This record is unavailable.</p>
         ) : (
           <article className="space-y-4">
-            <RecordProvider record={record} role="viewer">
+            {error && <p role="alert">{error}</p>}
+            <RecordProvider
+              record={record}
+              role="viewer"
+              saveSharedRecord={save}
+            >
               <RecordAttributes />
             </RecordProvider>
             <SharedPageDocument
               pageId={recordId}
               content={snapshot.content}
-              files={snapshot.files}
+              files={'files' in snapshot ? snapshot.files : []}
             />
+            {rootId &&
+              'pages' in snapshot &&
+              snapshot.pages.map((page) => (
+                <Link
+                  key={page.id}
+                  className="block text-sm underline"
+                  to="/workspace/$userId/shared/$pageId"
+                  params={{ userId: workspace.userId, pageId: page.id }}
+                  mask={{
+                    to: '/$workspaceId/shared/$pageId',
+                    params: {
+                      workspaceId: workspace.workspaceId,
+                      pageId: page.id,
+                    },
+                  }}
+                >
+                  {page.name}
+                </Link>
+              ))}
           </article>
         )}
       </DialogContent>

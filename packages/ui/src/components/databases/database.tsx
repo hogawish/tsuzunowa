@@ -12,6 +12,7 @@ interface DatabaseProps {
   database: LocalDatabaseNode;
   role: NodeRole;
   shared?: boolean;
+  partialShare?: { rootId: string; canEdit: boolean };
   /** The rollups of a shared database, which holds none of the rows behind. */
   rollups?: RollupResults;
   children: ReactNode;
@@ -21,6 +22,7 @@ export const Database = ({
   database,
   role,
   shared = false,
+  partialShare,
   rollups,
   children,
 }: DatabaseProps) => {
@@ -59,6 +61,7 @@ export const Database = ({
         nameField: database.nameField,
         role,
         shared,
+        partialShare,
         fields,
         canEdit: canEdit,
         isLocked,

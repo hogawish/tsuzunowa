@@ -4,6 +4,7 @@ import type {
   DatabaseViewNode,
   FileNode,
   FileSubtype,
+  FieldValue,
   RecordNode,
   RichTextContent,
   RollupResults,
@@ -26,6 +27,8 @@ export type SharedFilePlacement = SharedPlacement & {
 };
 export type SharedDatabase = {
   partialSync?: true;
+  editRootId?: string;
+  recordRevisions?: Record<string, string>;
   database: DatabaseNode;
   nodes: (DatabaseViewNode | RecordNode | FileNode)[];
   initialViewId?: string;
@@ -40,6 +43,7 @@ export type SharedFile = NamedItem & {
 };
 export type SharedPage = {
   partialSync?: true;
+  editRootId?: string;
   name: string;
   location?: SharedPageLocation;
   content: RichTextContent | null;
@@ -130,7 +134,28 @@ type PageShareAction =
       includeEverything?: boolean;
     } & PageShareInvitation)
   | { action: 'cancel-invitation'; email: string }
-  | { action: 'edit'; revision: string | null; content: RichTextContent };
+  | {
+      action: 'edit';
+      revision: string | null;
+      content: RichTextContent;
+      rootId?: string;
+    }
+  | ({ action: 'edit-shared-record' } & SharedRecordPatch)
+  | { action: 'read-shared-record'; rootId: string; databaseId: string };
+
+export type SharedRecordPatch = {
+  rootId: string;
+  databaseId: string;
+  expectedRevision: string;
+  name?: string;
+  fields: Record<string, FieldValue | null>;
+};
+
+export type SharedRecordView = {
+  content: RichTextContent | null;
+  pages: NamedItem[];
+  files: SharedFile[];
+};
 
 export type PageShareMutationInput = {
   type: 'page.share';
@@ -172,7 +197,9 @@ export type PageShareMutationOutput =
     }
   | { action: 'invite'; token?: string }
   | { action: 'set' | 'cancel-invitation' }
-  | { action: 'edit'; revision?: string; locked?: boolean };
+  | { action: 'edit'; revision?: string; locked?: boolean }
+  | { action: 'edit-shared-record'; revision: string }
+  | { action: 'read-shared-record'; record: SharedRecordView };
 
 declare module '@colanode/client/mutations' {
   interface MutationMap {

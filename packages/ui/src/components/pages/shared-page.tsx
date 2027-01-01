@@ -152,7 +152,8 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
       userId,
       pageId,
       content,
-      revision.current
+      revision.current,
+      shown.current?.editRootId
     );
     revision.current = saved.revision;
     if (shown.current)
@@ -217,7 +218,9 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
             >
               <h2 className="font-medium">Pages in folders</h2>
               <p className="text-xs text-muted-foreground">
-                Folder access is view only. Other permissions may also apply.
+                {page.partialSync
+                  ? 'Viewing this shared page.'
+                  : 'Folder access is view only. Other permissions may also apply.'}
               </p>
               <ul className="max-h-56 overflow-y-auto">
                 {folderPages.map((child) => (

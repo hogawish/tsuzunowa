@@ -1,4 +1,5 @@
 import { Fragment } from 'react';
+import { sharedRecordFieldValueTypes } from '@colanode/core';
 
 import { FieldAddButton } from '@colanode/ui/components/databases/fields/field-add-button';
 import { KeptValueMark } from '@colanode/ui/components/records/kept-value-mark';
@@ -61,7 +62,14 @@ export const RecordAttributes = () => {
                         Empty
                       </span>
                     )}
-                    <RecordFieldValue field={field} multiline />
+                    <RecordFieldValue
+                      field={field}
+                      multiline
+                      readOnly={
+                        !!record.saveSharedRecord &&
+                        !Object.hasOwn(sharedRecordFieldValueTypes, field.type)
+                      }
+                    />
                   </div>
                 </div>
               </Fragment>

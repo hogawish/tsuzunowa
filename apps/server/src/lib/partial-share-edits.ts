@@ -1,0 +1,267 @@
+import type { Transaction } from 'kysely';
+
+import {
+  clearCell,
+  extractNodeRole,
+  getNodeModel,
+  hasNodeRole,
+  sharedRecordFieldValueTypes,
+  type FieldValue,
+  type RichTextContent,
+} from '@colanode/core';
+import { YDoc } from '@colanode/crdt';
+import { database } from '@colanode/server/data/database';
+import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { config } from '@colanode/server/lib/config';
+import { persistDocumentUpdate } from '@colanode/server/lib/documents';
+import { eventBus } from '@colanode/server/lib/event-bus';
+import { getUserGrantRoles } from '@colanode/server/lib/groups';
+import {
+  fetchNodeTree,
+  fetchNodeUpdates,
+  mapNode,
+  persistNodeUpdate,
+  publishNodeUpdate,
+} from '@colanode/server/lib/nodes';
+import { readRepairUser } from '@colanode/server/lib/notion-repair-context';
+import { mergeSharedPageBody } from '@colanode/server/lib/page-shares';
+import type { AccountContext } from '@colanode/server/types/api';
+
+type Scope = {
+  workspaceId: string;
+  account: AccountContext;
+  rootId: string;
+  nodeId: string;
+};
+const editableTypes = new Set([
+  'space',
+  'page',
+  'folder',
+  'database',
+  'record',
+]);
+
+const commitShareEdit = async <T>(
+  write: (trx: Transaction<DatabaseSchema>) => Promise<T>
+) => {
+  try {
+    return await database.transaction().execute(write);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message === 'Failed to update document' ||
+        ('code' in error && (error.code === '40001' || error.code === '40P01')))
+    )
+      return 'conflict' as const;
+    throw error;
+  }
+};
+
+const lockEditableTree = async (
+  trx: Transaction<DatabaseSchema>,
+  scope: Scope,
+  writeRecord = false
+) => {
+  if (!config.partialPageSync) return null;
+  const { workspaceId, account, rootId, nodeId } = scope;
+  const actor = await readRepairUser(trx, workspaceId, account, true);
+  if (!actor) return null;
+  // Moves and archive writes take an exclusive lock on this same Space row.
+  const space = await trx
+    .selectFrom('node_paths')
+    .select('ancestor_id')
+    .where('workspace_id', '=', workspaceId)
+    .where('ancestor_id', '=', rootId)
+    .where('descendant_id', '=', rootId)
+    .forShare()
+    .executeTakeFirst();
+  if (!space) return null;
+  if (writeRecord) {
+    const row = await trx
+      .selectFrom('nodes')
+      .select('id')
+      .where('id', '=', nodeId)
+      .where('workspace_id', '=', workspaceId)
+      .where('root_id', '=', rootId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (!row) return null;
+  }
+  const path = await fetchNodeTree(nodeId, trx, true);
+  if (
+    path[0]?.id !== rootId ||
+    path[0].type !== 'space' ||
+    path.at(-1)?.id !== nodeId ||
+    path.some(
+      (node, index) =>
+        node.workspace_id !== workspaceId ||
+        node.root_id !== rootId ||
+        node.parent_id !== (path[index - 1]?.id ?? null) ||
+        !editableTypes.has(node.type) ||
+        ('publicationId' in node.attributes && node.attributes.publicationId) ||
+        ('locked' in node.attributes && node.attributes.locked)
+    )
+  )
+    return null;
+  const archived = await trx
+    .selectFrom('node_archives')
+    .select('node_id')
+    .where(
+      'node_id',
+      'in',
+      path.map(({ id }) => id)
+    )
+    .where('archived_at', 'is not', null)
+    .executeTakeFirst();
+  if (archived) return null;
+  const roles = await getUserGrantRoles(
+    workspaceId,
+    actor.id,
+    trx,
+    true,
+    rootId
+  );
+  const role = extractNodeRole(path.map(mapNode), actor.id, roles);
+  if (!role || !hasNodeRole(role, 'editor')) return null;
+  return { path, actor };
+};
+
+export const savePartialPageBody = async (
+  scope: Scope,
+  expectedRevision: string | null,
+  next: RichTextContent
+): Promise<string | 'denied' | 'conflict'> => {
+  const result = await commitShareEdit(async (trx) => {
+    const access = await lockEditableTree(trx, scope);
+    if (!access || access.path.at(-1)?.type !== 'page')
+      return 'denied' as const;
+    const current = await trx
+      .selectFrom('documents')
+      .select('revision')
+      .where('id', '=', scope.nodeId)
+      .where('workspace_id', '=', scope.workspaceId)
+      .forUpdate()
+      .executeTakeFirst();
+    if ((current?.revision ?? null) !== expectedRevision)
+      return 'conflict' as const;
+    const updates = await trx
+      .selectFrom('document_updates')
+      .select('data')
+      .where('document_id', '=', scope.nodeId)
+      .where('workspace_id', '=', scope.workspaceId)
+      .orderBy('revision')
+      .execute();
+    const doc = new YDoc(
+      updates.map(({ data }) => data),
+      scope.nodeId
+    );
+    const content = mergeSharedPageBody(scope.nodeId, doc.getObject(), next);
+    if (!content) return 'conflict' as const;
+    const delta = doc.update(getNodeModel('page').documentSchema!, content);
+    if (!delta)
+      return current
+        ? { revision: current.revision, changed: false }
+        : ('conflict' as const);
+    const written = await persistDocumentUpdate(
+      trx,
+      {
+        documentId: scope.nodeId,
+        workspaceId: scope.workspaceId,
+        rootId: scope.rootId,
+        userId: access.actor.id,
+        expectedRevision,
+      },
+      delta,
+      doc.getObject()
+    );
+    return { revision: written.updatedDocument.revision, changed: true };
+  });
+  if (typeof result === 'string') return result;
+  if (result.changed) {
+    eventBus.publish({
+      type: 'document.updated',
+      documentId: scope.nodeId,
+      workspaceId: scope.workspaceId,
+    });
+    eventBus.publish({
+      type: 'document.update.created',
+      documentId: scope.nodeId,
+      workspaceId: scope.workspaceId,
+      rootId: scope.rootId,
+    });
+  }
+  return result.revision;
+};
+
+export const savePartialRecord = async (
+  scope: Scope,
+  input: {
+    databaseId: string;
+    expectedRevision: string;
+    name?: string;
+    fields: Record<string, FieldValue | null>;
+  }
+) => {
+  const result = await commitShareEdit(async (trx) => {
+    // Serialize conflicting writes, including writes through the normal editor.
+    const access = await lockEditableTree(trx, scope, true);
+    const target = access?.path.at(-1);
+    const parent = access?.path.at(-2);
+    if (
+      !access ||
+      target?.attributes.type !== 'record' ||
+      parent?.attributes.type !== 'database' ||
+      parent.id !== input.databaseId ||
+      target.attributes.databaseId !== parent.id
+    )
+      return 'denied' as const;
+    if (target.revision !== input.expectedRevision) return 'conflict' as const;
+    const definitions = parent.attributes.fields;
+    const fields = { ...target.attributes.fields };
+    for (const [id, value] of Object.entries(input.fields)) {
+      if (!Object.hasOwn(definitions, id)) return 'invalid' as const;
+      const definition = definitions[id]!;
+      if (
+        !Object.hasOwn(sharedRecordFieldValueTypes, definition.type) ||
+        (value && sharedRecordFieldValueTypes[definition.type] !== value.type)
+      )
+        return 'invalid' as const;
+      if (
+        definition.type === 'select' &&
+        value?.type === 'string' &&
+        !Object.hasOwn(definition.options ?? {}, value.value)
+      )
+        return 'invalid' as const;
+      if (
+        definition.type === 'multi_select' &&
+        value?.type === 'string_array' &&
+        value.value.some(
+          (option) => !Object.hasOwn(definition.options ?? {}, option)
+        )
+      )
+        return 'invalid' as const;
+      if (value) fields[id] = value;
+      else clearCell(fields, id, definition);
+    }
+    const updates = await fetchNodeUpdates(target.id, trx);
+    const doc = new YDoc(updates.map(({ data }) => data));
+    const next = {
+      ...target.attributes,
+      fields,
+      ...(input.name !== undefined && { name: input.name }),
+    };
+    const delta = doc.update(getNodeModel('record').attributesSchema, next);
+    if (!delta) return { revision: target.revision, written: null };
+    const written = await persistNodeUpdate(
+      trx,
+      target,
+      access.actor.id,
+      doc.getObject(),
+      delta
+    );
+    return { revision: written.updatedNode.revision, written };
+  });
+  if (typeof result !== 'string' && result.written)
+    publishNodeUpdate(result.written);
+  return typeof result === 'string' ? result : { revision: result.revision };
+};

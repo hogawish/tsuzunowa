@@ -306,7 +306,7 @@ const SharedDatabaseContent = ({
                 }
               : node),
             localRevision: '0',
-            serverRevision: '0',
+            serverRevision: data.recordRevisions?.[node.id] ?? '0',
           })),
         })
       ),
@@ -328,6 +328,11 @@ const SharedDatabaseContent = ({
         database={{ ...data.database, localRevision: '0', serverRevision: '0' }}
         role="viewer"
         shared
+        partialShare={
+          data.partialSync
+            ? { rootId: data.database.rootId, canEdit: !!data.editRootId }
+            : undefined
+        }
         rollups={rollups}
       >
         {named && (

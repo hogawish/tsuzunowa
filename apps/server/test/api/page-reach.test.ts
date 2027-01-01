@@ -741,6 +741,113 @@ describe('a page share that reaches everything below', () => {
     }
   });
 
+  it('edits descendants with a confirmed editor grant and rejects stale or revoked saves', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      const folderPage = generateId(IdType.Page);
+      expect(
+        await createNode({
+          workspaceId: f.workspaceId,
+          userId: f.manager.id,
+          nodeId: folderPage,
+          rootId: f.space,
+          attributes: {
+            type: 'page',
+            name: 'Folder child',
+            parentId: f.folder,
+          },
+        })
+      ).toBe(true);
+      const base = `/client/v1/workspaces/${f.workspaceId}/page-shares`;
+      const body = (pageId: string, rootId = f.space) =>
+        app.inject({
+          method: 'PUT',
+          url: `${base}/${pageId}`,
+          headers: f.outside.headers,
+          payload: {
+            rootId,
+            revision: null,
+            content: {
+              type: 'rich_text',
+              blocks: {
+                note: {
+                  id: 'note',
+                  parentId: pageId,
+                  type: 'paragraph',
+                  index: 'a0',
+                  content: [{ type: 'text', text: 'Changed' }],
+                },
+              },
+            },
+          },
+        });
+      const row = (expectedRevision: string) =>
+        app.inject({
+          method: 'PATCH',
+          url: `${base}/${f.record}/shared-record`,
+          headers: f.outside.headers,
+          payload: {
+            rootId: f.space,
+            databaseId: f.table,
+            expectedRevision,
+            name: 'New row title',
+            fields: { summary: { type: 'text', value: 'Updated row value' } },
+          },
+        });
+      expect((await f.share(f.given, f.outside.id)).statusCode).toBe(200);
+      expect(
+        (
+          await f.share(f.given, f.outside.id, {
+            includeEverything: true,
+            confirmPartialSync: 'viewer',
+          })
+        ).statusCode
+      ).toBe(200);
+      const revision = (await fetchNode(f.record))!.revision;
+      expect((await body(folderPage)).statusCode).toBe(403);
+      expect((await row(revision)).statusCode).toBe(403);
+
+      expect(
+        (await f.share(f.given, f.outside.id, { role: 'editor' })).statusCode
+      ).toBe(200);
+      expect(
+        await f.change(f.manager, f.table, {
+          fields: {
+            summary: {
+              type: 'text',
+              id: 'summary',
+              name: 'Summary',
+              index: 'a0',
+            },
+          },
+        })
+      ).toBe(MutationStatus.OK);
+      expect((await body(folderPage)).statusCode).toBe(200);
+      expect((await body(f.rowPage)).statusCode).toBe(200);
+      expect((await body(f.beside)).statusCode).toBe(403);
+      expect((await body(folderPage, f.besideTable)).statusCode).toBe(403);
+      expect((await row(revision)).statusCode).toBe(200);
+      expect((await row(revision)).statusCode).toBe(409);
+      expect((await fetchNode(f.record))?.attributes).toMatchObject({
+        name: 'New row title',
+        fields: { summary: { value: 'Updated row value' } },
+      });
+
+      expect(
+        (await f.share(f.given, f.outside.id, { includeEverything: false }))
+          .statusCode
+      ).toBe(200);
+      expect((await body(folderPage)).statusCode).toBe(403);
+      expect(
+        (await row((await fetchNode(f.record))!.revision)).statusCode
+      ).toBe(403);
+    } finally {
+      config.partialPageSync = original;
+    }
+  });
+
   it('keeps the reach of every share that did not ask for more', async () => {
     const f = await setup();
     await database

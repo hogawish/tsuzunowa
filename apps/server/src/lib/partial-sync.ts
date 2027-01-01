@@ -8,6 +8,7 @@ import {
   getNodeModel,
   type Node,
   type NodeType,
+  type GroupRoles,
   UserStatus,
   WorkspaceStatus,
 } from '@colanode/core';
@@ -25,6 +26,7 @@ type SyncScope = {
   generation: string;
   anchors: string[];
   nodes: ScopeNode[];
+  roles: GroupRoles;
 };
 
 // The bounds apply to a delivery batch, not to the size of a shared branch.
@@ -131,7 +133,7 @@ export const readPartialSyncScope = async (
       ])
     )
     .digest('hex');
-  return { generation, anchors, nodes };
+  return { generation, anchors, nodes, roles };
 };
 
 const snapshot = () =>
