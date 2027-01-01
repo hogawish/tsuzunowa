@@ -45,10 +45,22 @@ it('keeps the last default offline, ignores late polls and resets on a legacy co
     files: { default: null, max: null, keep: false, days: null },
     version: 1,
   };
+  const provider = {
+    name: 'Example ID',
+    startUrl: 'https://example.invalid/start',
+    webOrigin: 'https://example.invalid',
+    otherWays: true,
+  };
   const fetch = vi
     .spyOn(ServerService, 'fetchServerConfig')
     .mockReturnValueOnce(late.promise)
-    .mockResolvedValueOnce({ ...config, appearance, notice, browserStorage })
+    .mockResolvedValueOnce({
+      ...config,
+      appearance,
+      notice,
+      browserStorage,
+      account: { google: { enabled: false }, provider },
+    })
     .mockResolvedValueOnce(null)
     .mockResolvedValueOnce(config);
   try {
@@ -65,7 +77,12 @@ it('keeps the last default offline, ignores late polls and resets on a legacy co
       },
     });
     await poll;
-    const saved = { appearance, notice, browserStorage };
+    const saved = {
+      appearance,
+      notice,
+      browserStorage,
+      signInProvider: provider,
+    };
     expect(server.server.attributes).toMatchObject(saved);
     expect(await server.sync()).toBe(false);
     expect(server.server.attributes).toMatchObject(saved);
@@ -73,6 +90,7 @@ it('keeps the last default offline, ignores late polls and resets on a legacy co
     expect(server.server.attributes.appearance).toBeUndefined();
     expect(server.server.attributes.notice).toBeUndefined();
     expect(server.server.attributes.browserStorage).toBeUndefined();
+    expect(server.server.attributes.signInProvider).toBeUndefined();
   } finally {
     fetch.mockRestore();
   }

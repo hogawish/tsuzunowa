@@ -9,6 +9,7 @@ export * from './mappers';
 export { mergeEdit } from './merge-edit';
 export * from './mentions';
 export * from './servers';
+export { getSignedOutReason } from './server-instance';
 export * from './types';
 export * from './utils';
 export * from './features';

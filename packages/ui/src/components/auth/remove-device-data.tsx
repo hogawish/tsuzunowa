@@ -19,6 +19,16 @@ import { useQuery } from '@colanode/ui/hooks/use-query';
 const plural = (count: number, word: string) =>
   `${count} ${word}${count === 1 ? '' : 's'}`;
 
+/** Such as "2 edits and 1 file". Leaves out what there is none of. */
+export const countUnsent = ({ edits, files, values }: AccountUnsentChanges) =>
+  [
+    edits && plural(edits, 'edit'),
+    files && plural(files, 'file'),
+    values && plural(values, 'value') + ' you had not chosen yet',
+  ]
+    .filter(Boolean)
+    .join(', ');
+
 const describeUnsent = (unsent: AccountUnsentChanges) => {
   const { edits, files, values } = unsent;
   return [
@@ -68,9 +78,12 @@ export const UnsentChanges = ({
 export const RemoveDeviceData = ({
   accountId,
   email,
+  isPrevious = false,
 }: {
   accountId: string;
   email: string;
+  /** It is from an earlier server, so signing in does not bring it back. */
+  isPrevious?: boolean;
 }) => {
   const navigate = useNavigate();
   const { mutate, isPending } = useMutation();
@@ -88,16 +101,19 @@ export const RemoveDeviceData = ({
     >
       <AlertDialogTrigger asChild>
         <Button variant="link" className="h-auto p-0">
-          Can&apos;t sign in? Remove this device&apos;s data
+          {isPrevious
+            ? 'Remove what this device saved'
+            : "Can't sign in? Remove this device's data"}
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Remove this device&apos;s data?</AlertDialogTitle>
           <AlertDialogDescription>
-            Everything saved on this device for {email} is deleted, then you can
-            sign in again. Edits that have not reached the server are lost for
-            good. What is already on the server is not affected.
+            Everything saved on this device for {email} is deleted
+            {isPrevious ? '. ' : ', then you can sign in again. '}
+            Edits that have not reached the server are lost for good. What is
+            already on the server is not affected.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <UnsentChanges accountId={accountId} />
@@ -120,7 +136,10 @@ export const RemoveDeviceData = ({
                   requireSignedOut: true,
                 },
                 onSuccess() {
-                  void navigate({ to: '/auth/login', replace: true });
+                  void navigate({
+                    to: isPrevious ? '/' : '/auth/login',
+                    replace: true,
+                  });
                 },
                 onError(error) {
                   setError(error.message);
@@ -128,7 +147,11 @@ export const RemoveDeviceData = ({
               });
             }}
           >
-            {isPending ? 'Removing…' : 'Delete and sign in again'}
+            {isPending
+              ? 'Removing…'
+              : isPrevious
+                ? 'Delete'
+                : 'Delete and sign in again'}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
