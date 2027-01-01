@@ -3,15 +3,19 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import {
+  generateId,
   getNodeModel,
+  IdType,
   richTextContentSchema,
+  type Block,
   type NodeAttributes,
   type RichTextContent,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 
 import type { ArchiveFile } from './archive';
-import { attributes } from './checkpoint';
+import { attributes, bodyMutations, withCheckpoint } from './checkpoint';
+import { planDocument } from './document-updates';
 import { bodyLines, nameOf, withPlan, type Plan } from './page-check';
 import { onePage } from './page-check-repairs';
 import {
@@ -40,6 +44,8 @@ class Fake implements RedoWriter {
   nodes = new Map<string, YDoc>();
   bodies = new Map<string, { doc: YDoc; revision: number }>();
   contents = new Set<string>();
+  /** In the trash: not shown, and creating it again is answered with OK. */
+  trash = new Map<string, YDoc>();
   writes = 0;
   /** Stops a run in the middle, as a lost connection would. */
   failAfter = Infinity;
@@ -68,6 +74,36 @@ class Fake implements RedoWriter {
       doc,
       revision: (this.bodies.get(id)?.revision ?? 0) + 1,
     });
+  }
+  remove(id: string) {
+    for (const [node, doc] of [...this.nodes]) {
+      const attrs = doc.getObject<NodeAttributes>();
+      if ('parentId' in attrs && attrs.parentId === id) this.remove(node);
+    }
+    this.trash.set(id, this.nodes.get(id)!);
+    this.nodes.delete(id);
+  }
+  /** As the server does: its block leaves the text, and comes back with it. */
+  trashed = new Map<string, { parent: string; block: Block }>();
+  putInTrash(id: string) {
+    const { parentId } = this.attrs(id) as { parentId: string };
+    const { [id]: block, ...blocks } = this.content(parentId)!.blocks;
+    if (block) {
+      this.write(parentId, { type: 'rich_text', blocks });
+      this.trashed.set(id, { parent: parentId, block });
+    }
+    this.remove(id);
+  }
+  restore(id: string) {
+    this.nodes.set(id, this.trash.get(id)!);
+    this.trash.delete(id);
+    const { parent, block } = this.trashed.get(id)!;
+    const { blocks } = this.content(parent)!;
+    if (!blocks[id])
+      this.write(parent, {
+        type: 'rich_text',
+        blocks: { ...blocks, [id]: block },
+      });
   }
   attrs = (id: string) => this.nodes.get(id)?.getObject<NodeAttributes>();
   content = (id: string) =>
@@ -122,6 +158,7 @@ class Fake implements RedoWriter {
       this.step();
       if (mutation.type === 'node.create') {
         const { nodeId, data } = mutation.data;
+        if (this.trash.has(nodeId)) return { id: mutation.id, status: 200 };
         const attrs = new YDoc(data).getObject<NodeAttributes>();
         assert('parentId' in attrs && this.nodes.has(attrs.parentId!));
         this.nodes.set(nodeId, new YDoc(data));
@@ -131,6 +168,8 @@ class Fake implements RedoWriter {
       } else {
         assert(mutation.type === 'document.update');
         const { documentId, data } = mutation.data;
+        if (!this.nodes.has(documentId))
+          return { id: mutation.id, status: 404 };
         const body = this.bodies.get(documentId) ?? {
           doc: new YDoc(null, documentId),
           revision: 0,
@@ -143,6 +182,7 @@ class Fake implements RedoWriter {
     });
   upload: RedoWriter['upload'] = async ({ id }) => {
     this.step();
+    if (!this.nodes.has(id)) throw new Error('TUS creation returned HTTP 404');
     this.contents.add(id);
     return { hash: '' };
   };
@@ -635,4 +675,286 @@ test('without a newer plan it puts back what the import had', () =>
     assert.equal(emptied.edited.length, 1);
     await apply(await plan(at, undefined, [at]));
     assert.deepEqual(server.lines(at), ['Welcome']);
+  }));
+
+const gone = (plan: RedoPlan) =>
+  plan.left.filter(({ why }) => why === 'gone').map(({ title }) => title);
+
+test('leaves out what a person removed after it was added', () =>
+  withFolder(async (folder) => {
+    await writeBroken(folder);
+    const lost = idOf('new', 'page', 'Lost');
+    const file = fileId('new', 'plan.txt');
+    const { server, plan, apply } = await run(folder);
+    await apply(await plan(at));
+    server.remove(lost);
+    server.remove(file);
+
+    const found = await plan(at);
+    assert.equal(changesAnything(found), false);
+    assert.deepEqual(gone(found).sort(), ['Lost', 'plan.txt']);
+    // Its place in the text stays for when it is taken out of the trash.
+    assert.match(JSON.stringify(server.content(at)), new RegExp(file));
+
+    // The rest is still brought over, without the attachment.
+    server.write(at, { type: 'rich_text', blocks: {} });
+    const told = await plan(at, undefined, [at]);
+    assert.deepEqual([told.creates, told.uploads], [[], []]);
+    await apply(told);
+    assert.deepEqual(server.lines(at), ['Welcome', 'Second line']);
+    assert.equal(changesAnything(await plan(at)), false);
+    assert.deepEqual(
+      [server.nodes.has(lost), server.nodes.has(file)],
+      [false, false]
+    );
+  }));
+
+test('finishes with a memory that does not say what was created', () =>
+  withFolder(async (folder) => {
+    await writeBroken(folder);
+    const { server, memory, plan, apply } = await run(folder);
+    await apply(await plan(at));
+    // As written before this was noted.
+    delete (memory as { created?: unknown }).created;
+    server.remove(idOf('new', 'page', 'Lost'));
+    server.remove(fileId('new', 'plan.txt'));
+    await apply(await plan(at));
+    const found = await plan(at);
+    assert.equal(changesAnything(found), false);
+    assert.deepEqual(gone(found).sort(), ['Lost', 'plan.txt']);
+  }));
+
+test('leaves out what a person removed from the import', () =>
+  withFolder(async (folder) => {
+    await writePlan(
+      join(folder, 'old'),
+      'old',
+      [
+        team(['Welcome', { file: 'old.txt' }], ['old.txt']),
+        child(2, 'Notes', 'team', ['Notes text']),
+        child(4, 'Deep', 'team', ['Deep text']),
+      ],
+      { applied: true }
+    );
+    await writePlan(join(folder, 'new'), 'new', [
+      team(['Welcome', { file: 'old.txt' }, 'Second line'], ['old.txt']),
+      child(2, 'Notes', 'team', ['Notes text']),
+      child(4, 'Deep', 'Notes', ['Deep text']),
+    ]);
+    const { server, plan, apply } = await run(folder);
+    server.remove(idOf('old', 'page', 'Notes'));
+    server.remove(fileId('old', 'old.txt'));
+    const found = await plan(at);
+    assert.deepEqual(gone(found).sort(), ['Notes', 'old.txt']);
+    await apply(found);
+    // The text still had the attachment, so its place stays.
+    assert.equal(server.lines(at).length, 3);
+    assert.equal(changesAnything(await plan(at)), false);
+
+    // It belongs in a page that was removed, so it stays where it is.
+    const deep = await plan(idOf('old', 'page', 'Deep'));
+    assert.equal(changesAnything(deep), false);
+    assert.deepEqual(
+      deep.left.map(({ why, names }) => [why, names]),
+      [['place', ['Notes']]]
+    );
+  }));
+
+test('leaves out a removed database, or a row of one it added', () =>
+  withFolder(async (folder) => {
+    const list = (rows: string[]): Item[] => [
+      { ...team(['Welcome']), key: 'team' },
+      {
+        key: 'list',
+        type: 'database',
+        path: 'Team ' + notion(1) + '/List ' + notion(8) + '.csv',
+        parent: 'team',
+        name: 'List',
+        notionId: notion(8),
+        fields: {},
+      },
+      ...rows.map(
+        (name, n): Item => ({
+          key: name,
+          type: 'record',
+          path:
+            'Team ' +
+            notion(1) +
+            '/List/' +
+            name +
+            ' ' +
+            notion(20 + n) +
+            '.html',
+          parent: 'list',
+          name,
+          notionId: notion(20 + n),
+          fields: {},
+          body: [name + ' text'],
+        })
+      ),
+    ];
+    await writePlan(join(folder, 'old'), 'old', [team(['Welcome'])], {
+      applied: true,
+    });
+    await writePlan(join(folder, 'new'), 'new', list(['One', 'Two']));
+    const { server, plan, apply } = await run(folder);
+    await apply(await plan(at));
+    const database = idOf('new', 'database', 'list');
+    assert.deepEqual(server.inside(at), ['List']);
+
+    server.remove(idOf('new', 'record', 'One'));
+    const row = await plan(at);
+    assert.equal(changesAnything(row), false);
+    assert.deepEqual(gone(row), ['One']);
+
+    server.remove(database);
+    const whole = await plan(at);
+    assert.equal(changesAnything(whole), false);
+    assert.deepEqual(gone(whole), ['List']);
+  }));
+
+test('a restored part comes back where it was, and text people wrote stays', () =>
+  withFolder(async (folder) => {
+    // In the text itself, and as the only thing in a list item.
+    for (const alone of [false, true]) {
+      const where = join(folder, String(alone));
+      const database = idOf('new', 'database', 'list');
+      const lost = idOf('new', 'page', 'Lost');
+      await writePlan(join(where, 'old'), 'old', [team(['Welcome'])], {
+        applied: true,
+      });
+      await writePlan(join(where, 'new'), 'new', [
+        team(
+          ['Welcome', { file: 'plan.txt' }, 'Middle', 'List', 'Lost', 'Last'],
+          ['plan.txt']
+        ),
+        {
+          key: 'list',
+          type: 'database',
+          path: 'Team ' + notion(1) + '/List ' + notion(8) + '.csv',
+          parent: 'team',
+          name: 'List',
+          notionId: notion(8),
+          fields: {},
+        },
+        child(3, 'Lost', 'team', ['Lost text']),
+      ]);
+      const file = fileId('new', 'plan.txt');
+      const names = { [file]: 'plan.txt', [database]: 'List', [lost]: 'Lost' };
+      const ids = Object.keys(names);
+      await withCheckpoint(join(where, 'new'), async (db) => {
+        const team = idOf('new', 'page', 'team');
+        const body = new YDoc(
+          [...bodyMutations(db, team)].map(({ data }) => data.data),
+          team
+        ).getObject<RichTextContent>();
+        for (const [id, type] of [
+          [database, 'database'],
+          [lost, 'page'],
+        ] as const) {
+          const line = Object.values(body.blocks).find(
+            ({ content }) => content?.[0]?.text === names[id]
+          )!;
+          delete body.blocks[line.id];
+          const { parentId, index } = line;
+          body.blocks[id] = { id, type, parentId, index, attrs: { id } };
+        }
+        for (const id of alone ? ids : []) {
+          const block = body.blocks[id]!;
+          const list = id.slice(0, 20) + 'listbl';
+          const item = id.slice(0, 20) + 'itembl';
+          Object.assign(body.blocks, {
+            [list]: { ...block, id: list, type: 'bulletList', attrs: null },
+            [item]: {
+              id: item,
+              type: 'listItem',
+              parentId: list,
+              index: 'a0',
+            },
+            [id]: { ...block, parentId: item, index: 'a0' },
+          });
+        }
+        db.prepare('DELETE FROM body_updates WHERE node_id=?').run(team);
+        const { updates } = planDocument(team, body.blocks);
+        for (const [n, update] of updates.entries())
+          db.prepare(
+            'INSERT INTO body_updates(node_id,position,payload) VALUES(?,?,?)'
+          ).run(team, n, JSON.stringify(update));
+      });
+      const { server, plan, apply } = await run(where);
+      await apply(await plan(at));
+      const shown = server.lines(at);
+      assert.equal(shown.length, 6);
+
+      for (const id of ids) server.putInTrash(id);
+      const edit = () => {
+        const body = server.content(at)!;
+        const line = Object.values(body.blocks).find(
+          ({ content }) => content?.[0]?.text === 'Last'
+        )!;
+        line.content = [{ type: 'text', text: 'Edited' }];
+        // As an earlier version left it. The text must not keep that ID.
+        body.blocks[file] = {
+          id: file,
+          type: 'paragraph',
+          parentId: at,
+          index: 'Zz',
+          content: [],
+        };
+        server.write(at, body);
+      };
+      const counts: number[] = [];
+      for (let n = 0; n < 3; n++) {
+        edit();
+        await apply(await plan(at, undefined, [at]));
+        counts.push(Object.keys(server.content(at)!.blocks).length);
+        assert(ids.every((id) => !server.content(at)!.blocks[id]));
+        const again = await plan(at);
+        assert.equal(changesAnything(again), false);
+        assert.deepEqual(again.edited, []);
+      }
+      assert.equal(new Set(counts).size, 1, 'No empty paragraphs pile up');
+
+      for (const id of ids) {
+        // Somebody writes where it was: in the paragraph there, or a new one.
+        const body = server.content(at)!;
+        const { block } = server.trashed.get(id)!;
+        const empty = Object.values(body.blocks).find(
+          ({ type, parentId, content }) =>
+            type === 'paragraph' &&
+            parentId === block.parentId &&
+            !content?.length
+        );
+        const paragraph = empty ?? {
+          id: generateId(IdType.Block),
+          type: 'paragraph',
+          parentId: block.parentId,
+          index: block.index + 'V',
+        };
+        body.blocks[paragraph.id] = {
+          ...paragraph,
+          content: [{ type: 'text', text: 'By hand' }],
+        };
+        server.write(at, body);
+        server.restore(id);
+        assert.deepEqual(
+          server.lines(at).filter((line) => line !== 'By hand'),
+          shown.filter((line) =>
+            ids.every((other) => other === id || !line.includes(names[other]!))
+          ),
+          'It is in the text again, in its place'
+        );
+        server.putInTrash(id);
+        assert(server.lines(at).includes('By hand'));
+        const left = server.content(at)!;
+        delete left.blocks[paragraph.id];
+        if (empty) left.blocks[empty.id] = { ...empty, content: [] };
+        server.write(at, left);
+      }
+      for (const id of ids) server.restore(id);
+      const restored = await plan(at);
+      assert.deepEqual(server.lines(at), shown);
+      assert.equal(changesAnything(restored), false);
+      assert.deepEqual([restored.edited, gone(restored)], [[], []]);
+    }
   }));

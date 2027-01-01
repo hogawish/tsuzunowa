@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto';
 
 import {
   generateFractionalIndex,
+  generateId,
+  getIdType,
+  IdType,
   parseNotionSourceUrl,
   type Block,
   type BlockLeaf,
@@ -41,6 +44,13 @@ export function ordered(owner: string, blocks: Blocks) {
 }
 
 const shownNode = new Set(['file', 'page', 'folder', 'database', 'tempFile']);
+
+const nodeIds = new Set([
+  IdType.File,
+  IdType.Page,
+  IdType.Folder,
+  IdType.Database,
+]);
 
 /** Attributes without the empty ones an editor fills in, in a fixed order. */
 const settings = (attrs: object | null | undefined, skip: string[] = []) =>
@@ -170,7 +180,8 @@ export function redoneBody(
         missing.push(links.name(shown) ?? shown);
         const original = links.notionUrl(shown);
         return {
-          id: block.id,
+          // Never the ID of a node: removing that node would take the text along.
+          id: block.id === shown ? generateId(IdType.Block) : block.id,
           type: 'paragraph',
           parentId: block.parentId,
           index: block.index,
@@ -209,7 +220,12 @@ export function redoneBody(
   const present = ordered(target.id, target.body?.blocks ?? {}).map(
     ({ block }) => block
   );
-  const free = new Set(present.filter((block) => !shownNode.has(block.type)));
+  // Text under the ID of a node would go away with that node.
+  const free = new Set(
+    present.filter(
+      ({ id, type }) => !shownNode.has(type) && !nodeIds.has(getIdType(id))
+    )
+  );
   const looks = new Map(present.map((b) => [b, JSON.stringify(appearance(b))]));
   const ids = new Map([[source.id, target.id]]);
   const oldIds = ordered(source.id, source.body?.blocks ?? {}).map(
