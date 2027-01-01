@@ -27,6 +27,10 @@ export const serversOf = (folder) =>
 export const awake =
   '--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling';
 
+/** A command of the app is refused with a text, which has no description. */
+const textOf = ({ exception, text }) =>
+  exception?.description ?? String(exception?.value ?? text);
+
 /** Runs code once in a page of the web view that answers on this port. */
 export const evaluateIn = async (port, isPage, expression) => {
   const pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
@@ -45,8 +49,7 @@ export const evaluateIn = async (port, isPage, expression) => {
   socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params }));
   const { result } = await answer;
   socket.close();
-  if (result.exceptionDetails)
-    throw new Error(result.exceptionDetails.exception?.description);
+  if (result.exceptionDetails) throw new Error(textOf(result.exceptionDetails));
   return result.result.value;
 };
 /** The other windows of the app: its list, its dialog, and those of servers. */
@@ -154,8 +157,7 @@ export const startApp = async (
       awaitPromise: true,
       returnByValue: true,
     });
-    if (exceptionDetails)
-      throw new Error(exceptionDetails.exception?.description);
+    if (exceptionDetails) throw new Error(textOf(exceptionDetails));
     return result.value;
   };
   /** Waits for an expression to become true, across page loads. */
