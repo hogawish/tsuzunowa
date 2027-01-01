@@ -231,7 +231,7 @@ fn find_notebooks(directory: &Path, notebooks: &mut Vec<PathBuf>) -> Result<()> 
         ensure!(
             indexes.next().is_none(),
             "Multiple notebook indexes in {}",
-            directory.display()
+            Path::new(directory.file_name().unwrap_or_default()).display()
         );
         notebooks.push(index.path());
         return Ok(()); // TOCs below it describe section groups, not separate notebooks.
