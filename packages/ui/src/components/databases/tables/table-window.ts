@@ -1,17 +1,37 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { flushSync } from 'react-dom';
 
 import { TABLE_ROW_HEIGHT } from '@colanode/ui/components/databases/database-frame';
 import { tableExports } from '@colanode/ui/lib/table-export';
 
 import { tableRange } from './table-range';
+
+const readWindow = () => ({
+  width: window.innerWidth,
+  // A window without a height still holds rows.
+  height: Math.max(1, window.innerHeight),
+});
+
 export function useTableWindow(records: readonly { id: string }[]) {
   const body = useRef<HTMLDivElement>(null);
   const [focus, setFocus] = useState<string>();
   const [drag, setDrag] = useState<string>();
   const enabled = records.length > 100;
   const [copyFrom, setCopyFrom] = useState<number>();
+  // A table that grows past the limit does not know yet what is on the screen.
+  // Until it does, every row that was there stays: taking one away ends what
+  // is being typed in it.
+  const [isPlaced, setIsPlaced] = useState(enabled);
+  const whole = useRef(records);
+  if (!enabled) whole.current = records;
   const pinned = useMemo(
     () =>
       [focus, drag].map((id) =>
@@ -77,19 +97,25 @@ export function useTableWindow(records: readonly { id: string }[]) {
     getItemKey,
     estimateSize: () => TABLE_ROW_HEIGHT,
     overscan: 10,
+    // Without a size the first paint would have no rows at all.
+    initialRect: readWindow(),
     rangeExtractor: (range) => {
       const indexes = tableRange(range, pinned);
-      if (copyFrom === undefined) return indexes;
+      if (copyFrom === undefined && isPlaced) return indexes;
       const both = new Set(indexes);
-      for (let i = copyFrom; i < Math.min(copyFrom + 50, range.count); i++)
-        both.add(i);
+      if (!isPlaced) {
+        const kept = new Set(whole.current.map(({ id }) => id));
+        records.forEach(({ id }, i) => kept.has(id) && both.add(i));
+      }
+      if (copyFrom !== undefined)
+        for (let i = copyFrom; i < Math.min(copyFrom + 50, range.count); i++)
+          both.add(i);
       return [...both].sort((a, b) => a - b);
     },
     // Embedded tables scroll with the surrounding page. Measure relative
     // to the window, including changes in the height of content above us.
     observeElementRect: (_, notify) => {
-      const resize = () =>
-        notify({ width: window.innerWidth, height: window.innerHeight });
+      const resize = () => notify(readWindow());
       resize();
       window.addEventListener('resize', resize);
       return () => window.removeEventListener('resize', resize);
@@ -115,6 +141,8 @@ export function useTableWindow(records: readonly { id: string }[]) {
     // The browser anchors normal-flow rows in the surrounding scroll area.
     scrollToFn: () => {},
   });
+  // After the effect of the virtualizer, which reads the place on the screen.
+  useLayoutEffect(() => setIsPlaced(enabled), [enabled]);
   const items = enabled ? virtual.getVirtualItems() : [];
   let end = 0;
   const rows = enabled
