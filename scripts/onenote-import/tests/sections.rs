@@ -92,7 +92,14 @@ fn compare_toc_files_and_output() {
                     "New Section 1.one"
                 };
                 assert!(err.contains(name), "{err}");
-                assert!(m["notes"].to_string().contains(name));
+                let missing = m["notes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|note| note["code"] == "source-part-missing")
+                    .collect::<Vec<_>>();
+                assert_eq!(missing.len(), 1, "{missing:?}");
+                assert!(missing[0]["detail"].as_str().unwrap().contains(name));
             }
         }
     }
