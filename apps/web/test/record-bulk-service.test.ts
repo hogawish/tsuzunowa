@@ -83,6 +83,7 @@ const setup = async (role = 'editor') => {
     account: {
       token: 'token',
       server: { isAvailable: true },
+      socket: { wake: () => undefined },
       client: { post },
       app: { jobs: { addJob } },
     },
