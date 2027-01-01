@@ -5,7 +5,10 @@ import dotenv from 'dotenv';
 import { AccountStatus } from '@colanode/core';
 import { database, migrate } from '@colanode/server/data/database';
 import { initRedis, redis } from '@colanode/server/data/redis';
-import { suspendAccount } from '@colanode/server/lib/account-suspension';
+import {
+  retiredAccountIds,
+  suspendAccount,
+} from '@colanode/server/lib/account-suspension';
 import { runAsActor } from '@colanode/server/lib/change-actor';
 import { config } from '@colanode/server/lib/config';
 import { eventBus } from '@colanode/server/lib/event-bus';
@@ -38,6 +41,7 @@ const exportList = async () => {
     .selectFrom('accounts')
     .select('email')
     .where('status', '=', AccountStatus.Suspended)
+    .where('id', 'not in', retiredAccountIds(database))
     .orderBy('email')
     .execute();
   for (const { email } of accounts) print(email);

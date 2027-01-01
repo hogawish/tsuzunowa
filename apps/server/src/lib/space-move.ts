@@ -375,8 +375,12 @@ const writeMoveToSpace = async (
   await renewHistory(trx, ids, toId, node.id);
   await persistRepairAttributes(ctx, { ...node, root_id: toId }, attributes);
 
+  const { rows: interactions } = await sql<{ collaborator_id: string }>`
+    UPDATE node_interactions SET root_id = ${toId}
+    WHERE node_id = any(${ids}::varchar[])
+    RETURNING collaborator_id
+  `.execute(trx);
   for (const [table, owner] of [
-    ['node_interactions', 'node_id'],
     ['node_reactions', 'node_id'],
     ['uploads', 'file_id'],
   ] as const)
@@ -403,12 +407,15 @@ const writeMoveToSpace = async (
       documentId: recordId ?? node.id,
       ...place,
     },
-    {
-      type: 'node.interaction.updated',
-      nodeId: node.id,
-      collaboratorId: user.id,
-      ...place,
-    },
+    ...Array.from(
+      new Set(interactions.map(({ collaborator_id }) => collaborator_id)),
+      (collaboratorId): Event => ({
+        type: 'node.interaction.updated',
+        nodeId: node.id,
+        collaboratorId,
+        ...place,
+      })
+    ),
     {
       type: 'node.reaction.created',
       nodeId: node.id,

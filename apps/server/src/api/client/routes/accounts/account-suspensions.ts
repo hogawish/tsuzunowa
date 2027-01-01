@@ -7,6 +7,7 @@ import { database } from '@colanode/server/data/database';
 import {
   findOnlyOwnedWorkspaces,
   resumeAccount,
+  retiredAccountIds,
   suspendAccount,
 } from '@colanode/server/lib/account-suspension';
 import { countSpacesOnlyManagedByAccounts } from '@colanode/server/lib/active-space-admins';
@@ -68,6 +69,7 @@ export const accountSuspensionRoutes: FastifyPluginCallbackZod = (
             'suspension.suspended_at',
             'actor.name as suspended_by_name',
           ])
+          .where('account.id', 'not in', retiredAccountIds(tx))
           .$if(search !== '', (query) =>
             query.where((eb) =>
               eb.or([
@@ -95,6 +97,7 @@ export const accountSuspensionRoutes: FastifyPluginCallbackZod = (
               'suspended'
             )
           )
+          .where('id', 'not in', retiredAccountIds(tx))
           .executeTakeFirstOrThrow();
         return {
           items: page.map((row) => ({
@@ -181,6 +184,12 @@ export const accountSuspensionRoutes: FastifyPluginCallbackZod = (
         return reply.code(409).send({
           code: ApiErrorCode.AccountNotFound,
           message: 'This account is not suspended.',
+        });
+      if (result.type === 'retired')
+        return reply.code(409).send({
+          code: ApiErrorCode.Forbidden,
+          message:
+            'This account was put aside by the account repair command. Undo the repair on the server instead.',
         });
       return { accountId: request.params.accountId };
     }

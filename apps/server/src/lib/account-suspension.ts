@@ -29,7 +29,7 @@ export type SuspendAccountResult =
 
 export type ResumeAccountResult =
   | { type: 'success' }
-  | { type: 'denied' | 'not-suspended' };
+  | { type: 'denied' | 'not-suspended' | 'retired' };
 
 const SYNC_STOPPED =
   'Automatic sync stopped: the account it ran as was suspended.';
@@ -63,6 +63,16 @@ export const accountStatusBeforeSuspension = sql<AccountStatus>`
       WHERE account_id = accounts.id AND resumed_at IS NULL),
     ${sql.lit(AccountStatus.Active)}
   ) ELSE accounts.status END`;
+
+/**
+ * Accounts that `account-case-repair` put aside. They belong to nobody, and
+ * only its undo may bring one back.
+ */
+export const retiredAccountIds = (db: Kysely<DatabaseSchema>) =>
+  db
+    .selectFrom('account_case_repairs')
+    .select('source_id')
+    .where('undone_at', 'is', null);
 
 /**
  * Whether a role would give a suspended person more than they have now. Their
@@ -345,6 +355,12 @@ export const resumeAccount = async (input: {
     const target = accounts.find((account) => account.id === accountId);
     if (target?.status !== AccountStatus.Suspended)
       return { type: 'not-suspended' };
+    if (
+      await retiredAccountIds(tx)
+        .where('source_id', '=', accountId)
+        .executeTakeFirst()
+    )
+      return { type: 'retired' };
 
     const now = new Date();
     // The database keeps an account suspended until its record is closed.
