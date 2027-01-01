@@ -65,9 +65,15 @@ pub enum Entry {
     Section(Box<Section>),
 }
 
+/// What the preview says about a notebook, under the heading of its code.
+pub struct Note {
+    pub code: &'static str,
+    pub detail: String,
+}
+
 struct Reader<'a> {
     root: &'a Path,
-    notes: Vec<String>,
+    notes: Vec<Note>,
     consumed: BTreeSet<PathBuf>,
     sections: usize,
     recycled: bool,
@@ -83,7 +89,23 @@ fn index(p: &Path) -> bool {
     super::extension_is(p.as_os_str(), ".onetoc2")
 }
 
+fn has_index(dir: &Path) -> io::Result<bool> {
+    for item in fs::read_dir(dir)? {
+        if index(&item?.path()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Reader<'_> {
+    fn note(&mut self, code: &'static str, detail: String) {
+        eprintln!("{detail}");
+        self.notes.push(Note { code, detail });
+    }
+    fn missing(&mut self, detail: String) {
+        self.note("source-part-missing", detail);
+    }
     fn relative(&self, path: &Path) -> String {
         if path == self.root {
             return "Notebook".into();
@@ -113,7 +135,7 @@ impl Reader<'_> {
             let Ok(book) = parser
                 .parse_notebook(TypedPathBuf::from(path.to_string_lossy().as_ref()).to_path())
             else {
-                self.notes.push(format!(
+                self.missing(format!(
                     "Could not read index (damaged, encrypted or unsupported): {}",
                     self.relative(path)
                 ));
@@ -121,8 +143,7 @@ impl Reader<'_> {
             };
             readable = true;
             for warning in book.report().warnings() {
-                self.notes
-                    .push(format!("{}: {}", self.relative(path), warning.message()));
+                self.missing(format!("{}: {}", self.relative(path), warning.message()));
             }
             for target in audit.targets.into_inner().unwrap() {
                 if !seen.insert(target.clone()) {
@@ -156,8 +177,7 @@ impl Reader<'_> {
                 if let Some(p) = matched {
                     selected.push(p);
                 } else {
-                    self.notes
-                        .push(format!("Missing from export: {}", self.relative(&target)));
+                    self.missing(format!("Missing from export: {}", self.relative(&target)));
                 }
             }
         }
@@ -168,22 +188,29 @@ impl Reader<'_> {
             );
         }
         if indexes.is_empty() && !inherited {
-            self.notes.push(format!(
+            self.missing(format!(
                 "Missing section group index: {}",
                 self.relative(dir)
             ));
         }
         if direct && !candidates.is_empty() {
-            self.notes.push(format!(
-                "{}: OneNote order unavailable for unlisted entries. Used filename order.",
-                self.relative(dir)
-            ));
+            // One entry has no order to lose.
+            if selected.len() + candidates.len() > 1 {
+                self.note(
+                    "source-order-unknown",
+                    format!(
+                        "{}: OneNote order unavailable for unlisted entries. Used filename order.",
+                        self.relative(dir)
+                    ),
+                );
+            }
             for p in candidates.into_values() {
                 if p.is_file() {
-                    self.notes.push(format!(
+                    // It is imported, so this is not for the preview.
+                    eprintln!(
                         "Not listed in the index; read directly: {}",
                         self.relative(p)
-                    ));
+                    );
                 }
                 selected.push(p);
             }
@@ -192,7 +219,8 @@ impl Reader<'_> {
         for path in selected {
             if path.is_dir() {
                 let children = self.folder(path, direct, depth + 1)?;
-                if !children.is_empty() {
+                // A group of OneNote can be empty. A folder without an index is none.
+                if !children.is_empty() || has_index(path)? {
                     result.push(Entry::Group(label(path), children));
                 }
                 continue;
@@ -204,12 +232,12 @@ impl Reader<'_> {
             {
                 Ok(section) => {
                     for warning in section.report().warnings() {
-                        self.notes.push(format!("{file}: {}", warning.message()));
+                        self.missing(format!("{file}: {}", warning.message()));
                     }
                     self.sections += 1;
                     result.push(Entry::Section(Box::new(section)));
                 }
-                Err(_) => self.notes.push(format!(
+                Err(_) => self.missing(format!(
                     "Could not read section (damaged or encrypted): {file}"
                 )),
             }
@@ -222,7 +250,7 @@ impl Reader<'_> {
             if path.is_dir() {
                 self.leftovers(&path)?;
             } else if !index(&path) && !self.consumed.contains(&path) {
-                self.notes.push(format!(
+                self.missing(format!(
                     "Not included by the notebook index: {}",
                     self.relative(&path)
                 ));
@@ -236,7 +264,7 @@ pub fn read(
     root: &Path,
     paths: &[PathBuf],
     recycled: bool,
-) -> Result<(Vec<Vec<Entry>>, Vec<String>)> {
+) -> Result<(Vec<Vec<Entry>>, Vec<Note>)> {
     let mut reader = Reader {
         root,
         notes: vec![],
@@ -250,12 +278,10 @@ pub fn read(
     }
     reader.leftovers(root)?;
     if reader.recycled {
-        reader
-            .notes
-            .push("OneNote_RecycleBin: deleted sections were skipped.".into());
-    }
-    for note in &reader.notes {
-        eprintln!("{note}");
+        reader.note(
+            "source-deleted-omitted",
+            "OneNote_RecycleBin: deleted sections were skipped.".into(),
+        );
     }
     ensure!(
         reader.sections > 0,

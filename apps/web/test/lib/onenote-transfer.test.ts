@@ -115,6 +115,8 @@ it('distinguishes flattened structure, omitted content and unresolved links in t
       nodeId,
       detail: 'Missing from export: Book\\Budget.one',
     },
+    { code: 'source-order-unknown', nodeId, detail: 'Book' },
+    { code: 'source-deleted-omitted', nodeId, detail: 'OneNote_RecycleBin' },
     {
       code: 'source-layout-flattened',
       nodeId,
@@ -136,6 +138,11 @@ it('distinguishes flattened structure, omitted content and unresolved links in t
       code: 'source-part-missing',
       places: ['Child · Missing from export: Book\\Budget.one'],
     },
+    { code: 'source-order-unknown', places: ['Child · Book'] },
+    {
+      code: 'source-deleted-omitted',
+      places: ['Child · OneNote_RecycleBin'],
+    },
     {
       code: 'source-layout-flattened',
       places: ['Child · Bullet or number markers'],
@@ -146,5 +153,6 @@ it('distinguishes flattened structure, omitted content and unresolved links in t
       places: ['Child · Unsupported link address'],
     },
   ]);
-  expect(summary[2]!.message).not.toContain('The text is kept');
+  expect(summary[1]!.message).not.toContain('left out');
+  expect(summary[4]!.message).not.toContain('The text is kept');
 });

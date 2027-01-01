@@ -30,7 +30,7 @@ fn broken_and_oversized_zip_leave_no_output() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("broken.zip");
     fs::write(&p, b"broken").unwrap();
-    assert!(run(&p, false).0.contains("Read OneDrive ZIP"));
+    assert!(run(&p, false).0.contains("Cannot read this OneDrive ZIP"));
     File::create(&p)
         .unwrap()
         .set_len(576 * 1024 * 1024 + 1)
@@ -120,10 +120,13 @@ fn reads_self_references_and_two_indexes() {
         let nodes = m["nodes"].as_array().unwrap();
         assert_eq!(nodes.len(), count, "{name}");
         let notes = m["notes"].to_string();
-        assert!(
-            notes.contains("filename order") && err.contains("filename order"),
-            "{name}: {err}"
-        );
+        // Only one of them has more than one section or group in a folder.
+        for text in [&notes, &err] {
+            assert_eq!(text.contains("filename order"), name == "Second", "{text}");
+        }
+        let missing = m["notes"].as_array().unwrap().iter();
+        let missing = missing.filter(|note| note["code"] == "source-part-missing");
+        assert_eq!(missing.count(), usize::from(name == "Second"), "{notes}");
         assert!(!err.contains("Missing from export: Simple notebook"));
         if name == "aaa" {
             assert!(notes.contains("OneNote_RecycleBin") && err.contains("OneNote_RecycleBin"));
@@ -224,5 +227,8 @@ fn nested_damage() {
         let (err, m) = run(&root, true);
         assert!(err.contains("Section B1.one"), "{err}");
         assert!(m["notes"].to_string().contains("Section B1.one"));
+        // A group with an index stays, even when nothing in it can be read.
+        let mut nodes = m["nodes"].as_array().unwrap().iter();
+        assert_eq!(nodes.any(|n| n["name"] == "Section B"), step < 2);
     }
 }

@@ -175,7 +175,7 @@ pub fn write_notebooks(
         "No readable pages. Check for damaged, encrypted or unsupported sections."
     );
     for note in notes {
-        conversion.note("n0", "source-part-missing", &note);
+        conversion.note("n0", note.code, &note.detail);
     }
     let imported = nodes.iter().enumerate().map(|(index, node)| {
         let id = node_id(index);
