@@ -29,6 +29,7 @@ import {
   useWorkspace,
   WorkspaceContext,
 } from '@colanode/ui/contexts/workspace';
+import { useCreateSharedChild } from '@colanode/ui/hooks/use-create-shared-child';
 import { createSharedRows } from '@colanode/ui/lib/shared-rows';
 
 type ChildDatabase = NonNullable<SharedPage['databases']>[number];
@@ -161,6 +162,7 @@ const SharedDatabaseView = ({
   closeRecord?: () => void;
 }) => {
   const { userId } = useWorkspace();
+  const children = useCreateSharedChild(userId);
   const [attempt, setAttempt] = useState(0);
   const readAgain = useRef(() => {});
   const reload = useCallback(() => readAgain.current(), []);
@@ -239,6 +241,24 @@ const SharedDatabaseView = ({
         <h1 className="shared-database-title mb-4 text-3xl font-semibold">
           {result.database.name}
         </h1>
+      )}
+      {result.editRootId && !result.database.locked && (
+        <Button
+          size="sm"
+          disabled={children.busy}
+          onClick={async () => {
+            if (
+              await children.create(
+                result.editRootId!,
+                result.database.id,
+                'record'
+              )
+            )
+              reload();
+          }}
+        >
+          Add row
+        </Button>
       )}
       <SharedDatabaseContent
         data={result}

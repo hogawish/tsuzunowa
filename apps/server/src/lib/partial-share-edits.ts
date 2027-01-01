@@ -1,4 +1,5 @@
 import type { Transaction } from 'kysely';
+import { sql } from 'kysely';
 
 import {
   clearCell,
@@ -21,6 +22,8 @@ import {
   fetchNodeUpdates,
   mapNode,
   persistNodeUpdate,
+  persistNodeCreation,
+  publishNodeCreation,
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
 import { readRepairUser } from '@colanode/server/lib/notion-repair-context';
@@ -123,6 +126,78 @@ const lockEditableTree = async (
   const role = extractNodeRole(path.map(mapNode), actor.id, roles);
   if (!role || !hasNodeRole(role, 'editor')) return null;
   return { path, actor };
+};
+
+export const createPartialChild = async (
+  scope: Scope,
+  input: {
+    id: string;
+    kind: 'page' | 'record';
+    name: string;
+  }
+) => {
+  const result = await commitShareEdit(async (trx) => {
+    const access = await lockEditableTree(trx, scope);
+    const parent = access?.path.at(-1);
+    if (
+      !access ||
+      !parent ||
+      ('locked' in parent.attributes && parent.attributes.locked)
+    )
+      return 'denied' as const;
+    if (
+      input.kind === 'record'
+        ? parent.type !== 'database'
+        : !['page', 'folder', 'record'].includes(parent.type)
+    )
+      return 'denied' as const;
+
+    await sql`select pg_advisory_xact_lock(hashtextextended(${'partial-child/' + input.id}, 0))`.execute(
+      trx
+    );
+    const existing = await trx
+      .selectFrom('nodes')
+      .select([
+        'id',
+        'workspace_id',
+        'root_id',
+        'parent_id',
+        'type',
+        'created_by',
+      ])
+      .where('id', '=', input.id)
+      .executeTakeFirst();
+    if (existing)
+      return existing.workspace_id === scope.workspaceId &&
+        existing.root_id === scope.rootId &&
+        existing.parent_id === parent.id &&
+        existing.type === input.kind &&
+        existing.created_by === access.actor.id
+        ? { id: existing.id, created: null }
+        : ('conflict' as const);
+    const deleted = await trx
+      .selectFrom('node_tombstones')
+      .select('id')
+      .where('id', '=', input.id)
+      .executeTakeFirst();
+    if (deleted) return 'conflict' as const;
+    const common = { name: input.name, parentId: parent.id };
+    const created = await persistNodeCreation(trx, {
+      nodeId: input.id,
+      rootId: scope.rootId,
+      workspaceId: scope.workspaceId,
+      userId: access.actor.id,
+      attributes:
+        input.kind === 'record'
+          ? { ...common, type: 'record', databaseId: parent.id, fields: {} }
+          : { ...common, type: 'page' },
+    });
+    if (!created) throw new Error('Could not create the shared child.');
+    return { id: created.createdNode.id, created };
+  });
+  if (typeof result === 'string') return result;
+  if (result.created) publishNodeCreation(result.created);
+  return { id: result.id };
 };
 
 export const savePartialPageBody = async (

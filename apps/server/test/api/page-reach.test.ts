@@ -741,6 +741,69 @@ describe('a page share that reaches everything below', () => {
     }
   });
 
+  it('adds shared pages and records once per ID and rechecks the destination', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      const pageId = generateId(IdType.Page);
+      const recordId = generateId(IdType.Record);
+      const add = (
+        parent: string,
+        childId: string,
+        kind: 'page' | 'record',
+        rootId = f.space
+      ) =>
+        app.inject({
+          method: 'PUT',
+          url: `/client/v1/workspaces/${f.workspaceId}/page-shares/${parent}/shared-child/${childId}`,
+          headers: f.outside.headers,
+          payload: { rootId, kind, name: 'New item' },
+        });
+      expect((await f.share(f.given, f.outside.id)).statusCode).toBe(200);
+      expect(
+        (
+          await f.share(f.given, f.outside.id, {
+            includeEverything: true,
+            confirmPartialSync: 'viewer',
+          })
+        ).statusCode
+      ).toBe(200);
+      expect((await add(f.folder, pageId, 'page')).statusCode).toBe(403);
+      expect(
+        (await f.share(f.given, f.outside.id, { role: 'editor' })).statusCode
+      ).toBe(200);
+      const responses = await Promise.all([
+        add(f.folder, pageId, 'page'),
+        add(f.folder, pageId, 'page'),
+      ]);
+      for (const response of responses)
+        expect(response.json()).toEqual({ id: pageId });
+      expect(await fetchNode(pageId)).toMatchObject({
+        parent_id: f.folder,
+        created_by: f.outside.id,
+      });
+      expect((await fetchNodeUpdates(pageId)).length).toBe(1);
+      expect((await add(f.table, recordId, 'record')).json()).toEqual({
+        id: recordId,
+      });
+      expect(
+        (await add(recordId, generateId(IdType.Page), 'page')).statusCode
+      ).toBe(200);
+      expect((await add(f.given, pageId, 'page')).statusCode).toBe(409);
+      expect(
+        (await add(f.besideTable, generateId(IdType.Record), 'record'))
+          .statusCode
+      ).toBe(403);
+      config.partialPageSync = false;
+      expect(
+        (await add(f.folder, generateId(IdType.Page), 'page')).statusCode
+      ).toBe(403);
+    } finally {
+      config.partialPageSync = original;
+    }
+  });
+
   it('edits descendants with a confirmed editor grant and rejects stale or revoked saves', async () => {
     const original = config.partialPageSync;
     config.partialPageSync = true;

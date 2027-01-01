@@ -228,6 +228,16 @@ export class PageShareMutationHandler
             .json<{ revision?: string; locked?: boolean }>();
           return { action: 'edit', revision, ...(locked && { locked }) };
         }
+        case 'create-shared-child': {
+          const { rootId, childId, kind, name } = input;
+          const { id } = await client
+            .put(`${path}/shared-child/${encodeURIComponent(childId)}`, {
+              json: { rootId, kind, name },
+              retry: 0,
+            })
+            .json<{ id: string }>();
+          return { action: input.action, id };
+        }
         case 'read-shared-record': {
           const record = await client
             .get(`${path}/shared-record`, {

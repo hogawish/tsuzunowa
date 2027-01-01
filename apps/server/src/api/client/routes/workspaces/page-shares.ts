@@ -68,6 +68,7 @@ import {
   sharedPageBody,
 } from '@colanode/server/lib/page-shares';
 import {
+  createPartialChild,
   savePartialPageBody,
   savePartialRecord,
 } from '@colanode/server/lib/partial-share-edits';
@@ -93,14 +94,15 @@ import { includesSuspendedMember } from '@colanode/server/lib/suspended-members'
 
 const params = z.object({ workspaceId: z.string(), pageId: z.string() });
 
-const partialFolderDatabaseIds = (
+const partialFolderTargets = (
   nodes: { id: string; parent_id: string | null; type: string }[],
-  pageId: string
+  pageId: string,
+  kind: 'database' | 'folder' = 'database'
 ) => {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   return nodes
     .filter(({ type, parent_id }) => {
-      if (type !== 'database') return false;
+      if (type !== kind) return false;
       let parent = parent_id ? byId.get(parent_id) : undefined;
       while (parent?.type === 'folder') {
         parent = parent.parent_id ? byId.get(parent.parent_id) : undefined;
@@ -499,7 +501,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     }
     if (partial) {
       const listed = new Set(databases.map(({ id }) => id));
-      const ids = partialFolderDatabaseIds(partial.nodes, pageId).filter(
+      const ids = partialFolderTargets(partial.nodes, pageId).filter(
         (id) => !listed.has(id)
       );
       if (ids.length) {
@@ -568,10 +570,29 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         extractNodeRole(tree, user.id, partial.roles) ?? 'viewer',
         'editor'
       );
+    const folderIds =
+      partialEditor && partial
+        ? partialFolderTargets(partial.nodes, pageId, 'folder')
+        : [];
+    const createFolders = folderIds.length
+      ? (
+          await database
+            .selectFrom('nodes')
+            .select(['id', 'attributes'])
+            .where('workspace_id', '=', workspaceId)
+            .where('root_id', '=', page.rootId)
+            .where('id', 'in', folderIds)
+            .where('type', '=', 'folder')
+            .orderBy('id')
+            .execute()
+        ).flatMap(({ id, attributes }) =>
+          attributes.type === 'folder' ? [{ id, name: attributes.name }] : []
+        )
+      : [];
     const response = {
       name: page.name,
       ...(partial && { partialSync: true as const }),
-      ...(partialEditor && { editRootId: page.rootId }),
+      ...(partialEditor && { editRootId: page.rootId, createFolders }),
       location: partialIds
         ? {
             spaceName: null,
@@ -967,7 +988,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       if (
         (!role && !shareRole && !partial) ||
         (partial &&
-          !partialFolderDatabaseIds(partial.nodes, pageId).includes(databaseId))
+          !partialFolderTargets(partial.nodes, pageId).includes(databaseId))
       )
         return unavailable();
 
@@ -1669,6 +1690,59 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           code: ApiErrorCode.BadRequest,
           message: 'Choose a supported field in this database.',
         });
+      return result;
+    }
+  );
+
+  instance.put(
+    '/:pageId/shared-child/:childId',
+    {
+      schema: {
+        params: params.extend({
+          childId: z.string().regex(/^[0-7][0-9a-hjkmnp-tv-z]{25}(pg|rc)$/),
+        }),
+        body: z
+          .object({
+            rootId: z.string().min(1).max(30),
+            kind: z.enum(['page', 'record']),
+            name: z.string().trim().max(256),
+          })
+          .strict(),
+      },
+    },
+    async (request, reply) => {
+      const { pageId, childId } = request.params;
+      const { rootId, kind, name } = request.body;
+      if (!childId.endsWith(kind === 'page' ? 'pg' : 'rc'))
+        return reply
+          .code(400)
+          .send({
+            code: ApiErrorCode.BadRequest,
+            message: 'The child ID has the wrong type.',
+          });
+      const result = await createPartialChild(
+        {
+          workspaceId: request.workspace.id,
+          account: request.account,
+          rootId,
+          nodeId: pageId,
+        },
+        { id: childId, kind, name }
+      );
+      if (result === 'denied')
+        return reply
+          .code(403)
+          .send({
+            code: ApiErrorCode.Forbidden,
+            message: 'You cannot add to this shared item.',
+          });
+      if (result === 'conflict')
+        return reply
+          .code(409)
+          .send({
+            code: ApiErrorCode.BadRequest,
+            message: 'This item ID cannot be reused.',
+          });
       return result;
     }
   );

@@ -16,6 +16,8 @@ import {
 import { useDatabase } from '@colanode/ui/contexts/database';
 import type { SaveSharedRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useCreateSharedChild } from '@colanode/ui/hooks/use-create-shared-child';
+import { Button } from '@colanode/ui/components/ui/button';
 
 export const SharedRecordDialog = ({
   recordId,
@@ -32,6 +34,8 @@ export const SharedRecordDialog = ({
 }) => {
   const database = useDatabase();
   const workspace = useWorkspace();
+  const childrenAdd = useCreateSharedChild(workspace.userId);
+  const [readAttempt, setReadAttempt] = useState(0);
   const [open, setOpen] = useState(initialOpen);
   const [snapshot, setSnapshot] = useState<
     PageExportSnapshot | SharedRecordView | null
@@ -124,7 +128,15 @@ export const SharedRecordDialog = ({
     return () => {
       active = false;
     };
-  }, [open, inDatabase, recordId, workspace.userId, rootId, database.id]);
+  }, [
+    open,
+    inDatabase,
+    recordId,
+    workspace.userId,
+    rootId,
+    database.id,
+    readAttempt,
+  ]);
 
   if (!inDatabase) return null;
   return (
@@ -163,6 +175,18 @@ export const SharedRecordDialog = ({
             >
               <RecordAttributes />
             </RecordProvider>
+            {rootId && database.partialShare?.canEdit && !database.isLocked && (
+              <Button
+                size="sm"
+                disabled={childrenAdd.busy}
+                onClick={async () => {
+                  if (await childrenAdd.create(rootId, recordId, 'page'))
+                    setReadAttempt((value) => value + 1);
+                }}
+              >
+                Add page
+              </Button>
+            )}
             <SharedPageDocument
               pageId={recordId}
               content={snapshot.content}

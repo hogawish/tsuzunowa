@@ -19,6 +19,7 @@ import { DeletedNotice } from '@colanode/ui/components/trash/deleted-notice';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useFollowBlockLink } from '@colanode/ui/hooks/use-follow-block-link';
+import { useCreateSharedChild } from '@colanode/ui/hooks/use-create-shared-child';
 import { useReadingPosition } from '@colanode/ui/hooks/use-reading-position';
 import {
   readSharedPage,
@@ -49,6 +50,8 @@ export const SharedPageView = ({ pageId }: { pageId: string }) => {
 
 const SharedPageContent = ({ pageId }: { pageId: string }) => {
   const { userId, workspaceId } = useWorkspace();
+  const children = useCreateSharedChild(userId);
+  const [destination, setDestination] = useState('');
   const [page, setPage] = useState<SharedPage | null>(null);
   const [busy, setBusy] = useState(true);
   /** Counts the bodies that came from the server, each for a new editor. */
@@ -144,7 +147,10 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
     );
 
   const folderPages = page.pages.filter(
-    (child) => page.folderPaths?.[child.id]?.length
+    (child) =>
+      page.folderPaths?.[child.id]?.length ||
+      (page.partialSync &&
+        !page.pagePlacements?.some(({ id }) => id === child.id))
   );
   /** Returns whether the page has been locked in the meantime. */
   const save = async (content: RichTextContent): Promise<boolean> => {
@@ -203,6 +209,44 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
             </div>
             <div className="flex items-center gap-2">
               <PageExportSettings />
+              {page.canEdit && page.editRootId && (
+                <>
+                  {!!page.createFolders?.length && (
+                    <select
+                      aria-label="Add page to"
+                      value={destination}
+                      onChange={(event) => setDestination(event.target.value)}
+                    >
+                      <option value="">This page</option>
+                      {page.createFolders.map(({ id, name }) => (
+                        <option key={id} value={id}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <Button
+                    disabled={children.busy}
+                    onClick={async () => {
+                      const parentId = page.createFolders?.some(
+                        ({ id }) => id === destination
+                      )
+                        ? destination
+                        : pageId;
+                      if (
+                        await children.create(
+                          page.editRootId!,
+                          parentId,
+                          'page'
+                        )
+                      )
+                        void refresh();
+                    }}
+                  >
+                    Add page
+                  </Button>
+                </>
+              )}
               {!page.canEdit && (
                 <Button variant="ghost" onClick={() => void refresh()}>
                   Reload
@@ -216,7 +260,9 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
               data-export-exclude
               className="my-4 space-y-1 border-y py-3 text-sm"
             >
-              <h2 className="font-medium">Pages in folders</h2>
+              <h2 className="font-medium">
+                {page.partialSync ? 'Pages' : 'Pages in folders'}
+              </h2>
               {!page.partialSync && (
                 <p className="text-xs text-muted-foreground">
                   Folder access is view only. Other permissions may also apply.

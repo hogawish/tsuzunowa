@@ -44,6 +44,7 @@ export type SharedFile = NamedItem & {
 export type SharedPage = {
   partialSync?: true;
   editRootId?: string;
+  createFolders?: NamedItem[];
   name: string;
   location?: SharedPageLocation;
   content: RichTextContent | null;
@@ -141,7 +142,14 @@ type PageShareAction =
       rootId?: string;
     }
   | ({ action: 'edit-shared-record' } & SharedRecordPatch)
-  | { action: 'read-shared-record'; rootId: string; databaseId: string };
+  | { action: 'read-shared-record'; rootId: string; databaseId: string }
+  | {
+      action: 'create-shared-child';
+      rootId: string;
+      childId: string;
+      kind: 'page' | 'record';
+      name: string;
+    };
 
 export type SharedRecordPatch = {
   rootId: string;
@@ -199,7 +207,8 @@ export type PageShareMutationOutput =
   | { action: 'set' | 'cancel-invitation' }
   | { action: 'edit'; revision?: string; locked?: boolean }
   | { action: 'edit-shared-record'; revision: string }
-  | { action: 'read-shared-record'; record: SharedRecordView };
+  | { action: 'read-shared-record'; record: SharedRecordView }
+  | { action: 'create-shared-child'; id: string };
 
 declare module '@colanode/client/mutations' {
   interface MutationMap {
