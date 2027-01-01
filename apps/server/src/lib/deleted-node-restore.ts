@@ -1,7 +1,7 @@
 import { sql } from 'kysely';
 
 import {
-  type DeletedNodeRestoreResult,
+  type DeletedNodeResult,
   extractNodeCollaborators,
   getIdType,
   getNodeModel,
@@ -80,7 +80,7 @@ export const restoreDeletedNode = async (
   workspaceId: string,
   account: AccountContext,
   nodeId: string
-): Promise<DeletedNodeRestoreResult> => {
+): Promise<Pick<DeletedNodeResult, 'status' | 'movedTo'>> => {
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     if (await isRestored(workspaceId, account, nodeId))
       return { status: 'unchanged', movedTo: null };

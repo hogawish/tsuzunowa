@@ -31,9 +31,9 @@ import {
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
-  deleteForever,
+  deleteAllForever,
   nameTrash,
-  restoreTrashed,
+  restoreAllTrashed,
 } from '@colanode/ui/lib/trash';
 import { cn } from '@colanode/ui/lib/utils';
 
@@ -93,27 +93,23 @@ export const TrashGroup = ({
   const isGroup = items.length > 1;
   const Icon = icons[first.type] ?? File;
 
-  /** One after another, so that what is done stays done if one fails. */
-  const runAll = async <Result,>(
-    label: string,
-    run: (userId: string, nodeId: string) => Promise<Result>
-  ): Promise<Result[] | null> => {
-    const results: Result[] = [];
+  const runAll = async (label: string, run: typeof restoreAllTrashed) => {
+    const show = (done: number) =>
+      setBusy(isGroup ? `${label} ${done}/${items.length}` : label);
+    show(0);
     try {
-      for (const item of items) {
-        setBusy(
-          isGroup ? `${label} ${results.length + 1}/${items.length}` : label
-        );
-        results.push(await run(userId, item.id));
-      }
-      return results;
-    } catch (error) {
-      const reason =
-        error instanceof Error ? error.message : 'Something went wrong.';
+      const results = await run(
+        userId,
+        items.map(({ id }) => id),
+        show
+      );
+      const failed = results.filter(({ status }) => status === 'failed');
+      if (failed.length === 0) return results;
+      const { message } = failed[0]!;
       toast.error(
         isGroup
-          ? `${results.length} of ${items.length} done. ${reason}`
-          : reason
+          ? `${items.length - failed.length} of ${items.length} done. ${message}`
+          : message
       );
       return null;
     } finally {
@@ -123,7 +119,7 @@ export const TrashGroup = ({
   };
 
   const restore = async () => {
-    const results = await runAll('Restoring…', restoreTrashed);
+    const results = await runAll('Restoring…', restoreAllTrashed);
     if (!results) return;
     const movedTo = results.find((result) => result.movedTo)?.movedTo;
     toast.success(
@@ -134,7 +130,7 @@ export const TrashGroup = ({
   };
   const remove = async () => {
     setIsConfirming(false);
-    if (await runAll('Deleting…', deleteForever))
+    if (await runAll('Deleting…', deleteAllForever))
       toast.success(`Deleted “${name}” forever`);
   };
 
