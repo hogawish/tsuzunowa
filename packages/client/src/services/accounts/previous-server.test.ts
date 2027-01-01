@@ -77,7 +77,7 @@ let unsent: AccountUnsentChanges | null;
 let database: Kysely<AppDatabaseSchema>;
 let close = () => {};
 
-const answer = async (input: RequestInfo | URL, init?: RequestInit) => {
+const answer = async (input: string | URL | Request, init?: RequestInit) => {
   const request = new Request(input, init);
   const { pathname } = new URL(request.url);
   if (typeof live === 'function') return live();
