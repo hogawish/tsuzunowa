@@ -29,6 +29,7 @@ import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface TableViewRowProps {
+  measure?: (element: HTMLDivElement | null) => void;
   index: number;
   record: LocalRecordNode;
   selectedIds?: string[];
@@ -91,6 +92,7 @@ const RowKeptValueMark = (
 ) => <KeptValueMark {...props} canEdit={useRecord().canEdit} />;
 
 export const TableViewRow = ({
+  measure,
   index,
   record,
   onReorder,
@@ -130,7 +132,12 @@ export const TableViewRow = ({
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
-            ref={row}
+            ref={(element) => {
+              row.current = element;
+              measure?.(element);
+            }}
+            data-index={index}
+            data-window-row={record.id}
             data-selected={selection.selected.has(record.id)}
             className={cn(
               'database-table-row relative has-[textarea:focus]:z-20 animate-fade-in flex flex-row gap-0.5 border-b data-[selected=true]:bg-accent/50',

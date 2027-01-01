@@ -1,6 +1,6 @@
 // Modified in the Tsuzunowa fork.
 import { inArray, useLiveQuery } from '@tanstack/react-db';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import type { LocalRecordNode } from '@colanode/client/types';
@@ -11,6 +11,7 @@ import { TableViewEmptyPlaceholder } from '@colanode/ui/components/databases/tab
 import { TableViewHeader } from '@colanode/ui/components/databases/tables/table-view-header';
 import { TableViewRecordCreateRow } from '@colanode/ui/components/databases/tables/table-view-record-create-row';
 import { TableViewRow } from '@colanode/ui/components/databases/tables/table-view-row';
+import { useTableWindow } from '@colanode/ui/components/databases/tables/table-window';
 import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
@@ -277,7 +278,7 @@ const SelectableTableBody = ({
     isError,
   } = query;
   const newRowsLeftOut = useNewRowsLeftOut(data);
-  const records = [...data, ...newRowsLeftOut];
+  const records = newRowsLeftOut.length ? [...data, ...newRowsLeftOut] : data;
   const view = useDatabaseView();
   const rowsPerPage = useRowsPerPage();
   const { inline } = useDatabaseViews();
@@ -374,7 +375,10 @@ const SelectableTableBody = ({
     isFetchingNextPage,
     syncing,
   ]);
-  const selectedRecords = records.filter((record) => selected.has(record.id));
+  const windowed = useTableWindow(records);
+  const selectedRecords = selected.size
+    ? records.filter((record) => selected.has(record.id))
+    : [];
   const selectedIds = selectedRecords.map((record) => record.id);
   useRowClipboard(table, selectedRecords);
   const toggle = (record: LocalRecordNode, shift = false) => {
@@ -472,7 +476,7 @@ const SelectableTableBody = ({
               />
             }
           />
-          <div className="border-t">
+          <div ref={windowed.body} className="border-t">
             {isError ? (
               <p
                 role="alert"
@@ -506,15 +510,26 @@ const SelectableTableBody = ({
             ) : (
               <TableViewEmptyPlaceholder />
             )}
-            {records.map((record, index) => (
-              <TableViewRow
-                key={record.id}
-                index={index}
-                record={record}
-                onReorder={onReorder}
-                selectedIds={selected.has(record.id) ? selectedIds : undefined}
-              />
-            ))}
+            {windowed.rows.map(({ index, gap }) => {
+              const record = records[index]!;
+              return (
+                <Fragment key={record.id}>
+                  {gap > 0 && <div aria-hidden style={{ height: gap }} />}
+                  <TableViewRow
+                    measure={windowed.measure}
+                    index={index}
+                    record={record}
+                    onReorder={onReorder}
+                    selectedIds={
+                      selected.has(record.id) ? selectedIds : undefined
+                    }
+                  />
+                </Fragment>
+              );
+            })}
+            {windowed.bottom > 0 && (
+              <div aria-hidden style={{ height: windowed.bottom }} />
+            )}
           </div>
           {newRowsLeftOut.length > 0 && (
             <p
