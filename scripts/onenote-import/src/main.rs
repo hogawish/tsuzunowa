@@ -33,6 +33,7 @@ fn main() -> Result<()> {
     // A private staging directory keeps TOC traversal inside the chosen files.
     let staging = tempfile::tempdir()?;
     let mut remaining = INPUT_BYTES;
+    let mut recycled = false;
     if input.is_dir() {
         let root = input.canonicalize()?;
         let label = input
@@ -44,6 +45,7 @@ fn main() -> Result<()> {
             &staging.path().join(label),
             &mut remaining,
             &mut 0,
+            &mut recycled,
             0,
         )?;
     } else {
@@ -52,7 +54,7 @@ fn main() -> Result<()> {
             file.metadata()?.len() <= 576 * 1024 * 1024,
             "OneNote ZIP exceeds 576 MB"
         );
-        stage_zip(file, staging.path(), &mut remaining)?;
+        stage_zip(file, staging.path(), &mut remaining, &mut recycled)?;
     }
     let mut notebooks = Vec::new();
     let staged = staging.path().canonicalize()?;
@@ -68,7 +70,7 @@ fn main() -> Result<()> {
         .unwrap_or(Path::new("."));
     let mut temporary = NamedTempFile::new_in(output_dir)?;
     let mut archive = ZipWriter::new(temporary.as_file_mut());
-    let manifest = convert::write_notebooks(&notebooks, &mut archive, &staged, input)?;
+    let manifest = convert::write_notebooks(&notebooks, &mut archive, &staged, input, recycled)?;
     let manifest = serde_json::to_vec(&manifest)?;
     ensure!(
         manifest.len() <= 64 * 1024 * 1024,
@@ -115,6 +117,7 @@ fn stage_folder(
     output: &Path,
     remaining: &mut u64,
     entries: &mut usize,
+    recycled: &mut bool,
     depth: usize,
 ) -> Result<()> {
     ensure!(depth < 64, "OneNote directory is nested too deeply");
@@ -129,6 +132,7 @@ fn stage_folder(
         let name = entry.file_name();
         let kind = entry.file_type()?;
         if recycle_bin(&name) {
+            *recycled = true;
             continue;
         }
         if kind.is_dir() || (kind.is_file() && notebook_file(&name)) {
@@ -139,7 +143,14 @@ fn stage_folder(
             );
             let destination = output.join(name);
             if kind.is_dir() {
-                stage_folder(&source, &destination, remaining, entries, depth + 1)?;
+                stage_folder(
+                    &source,
+                    &destination,
+                    remaining,
+                    entries,
+                    recycled,
+                    depth + 1,
+                )?;
             } else {
                 copy_bounded(File::open(source)?, &destination, remaining)?;
             }
@@ -184,7 +195,7 @@ fn zip_path(name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn stage_zip(source: File, root: &Path, remaining: &mut u64) -> Result<()> {
+fn stage_zip(source: File, root: &Path, remaining: &mut u64, recycled: &mut bool) -> Result<()> {
     let mut archive = ZipArchive::new(source).context("Read OneDrive ZIP")?;
     ensure!(
         archive.len() <= INPUT_ENTRIES,
@@ -196,10 +207,11 @@ fn stage_zip(source: File, root: &Path, remaining: &mut u64) -> Result<()> {
             .by_index(index)
             .context("Cannot open this ZIP entry. Check for encryption or damage.")?;
         let path = zip_path(entry.name())?;
-        if path.iter().any(recycle_bin)
-            || !path.file_name().is_some_and(notebook_file)
-            || entry.is_dir()
-        {
+        if path.iter().any(recycle_bin) {
+            *recycled = true;
+            continue;
+        }
+        if !path.file_name().is_some_and(notebook_file) || entry.is_dir() {
             continue;
         }
         ensure!(
@@ -228,11 +240,6 @@ fn find_notebooks(directory: &Path, notebooks: &mut Vec<PathBuf>) -> Result<()> 
         .iter()
         .filter(|entry| extension_is(&entry.file_name(), ".onetoc2") && entry.path().is_file());
     if let Some(index) = indexes.next() {
-        ensure!(
-            indexes.next().is_none(),
-            "Multiple notebook indexes in {}",
-            Path::new(directory.file_name().unwrap_or_default()).display()
-        );
         notebooks.push(index.path());
         return Ok(()); // TOCs below it describe section groups, not separate notebooks.
     }

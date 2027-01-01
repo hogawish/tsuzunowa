@@ -1,11 +1,10 @@
-use anyhow::{Context, Result, ensure};
+use crate::audit::Entry as SectionEntry;
+use anyhow::{Result, ensure};
 use onenote_parser::{
-    Parser,
     contents::{
         Content, EmbeddedFile, FileDataStatus, Image, OutlineElement, OutlineItem, RichText,
     },
     page::{Page, PageContent},
-    section::SectionEntry,
 };
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
@@ -15,7 +14,6 @@ use std::{
     io::{self, BufRead, BufReader, Read},
     path::PathBuf,
 };
-use typed_path::TypedPathBuf;
 use uuid::Uuid;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -69,9 +67,9 @@ fn collect_entries<'a>(
     ensure!(depth < 55, "OneNote section groups are nested too deeply");
     for entry in entries {
         match entry {
-            SectionEntry::SectionGroup(group) => {
-                let group_id = add_node(nodes, Some(parent), group.display_name(), None)?;
-                collect_entries(group.entries(), group_id, nodes, depth + 1)?;
+            SectionEntry::Group(name, children) => {
+                let group_id = add_node(nodes, Some(parent), name, None)?;
+                collect_entries(children, group_id, nodes, depth + 1)?;
             }
             SectionEntry::Section(section) => {
                 let section_id = add_node(nodes, Some(parent), section.display_name(), None)?;
@@ -134,24 +132,9 @@ pub fn write_notebooks(
     output: &mut ZipWriter<&mut File>,
     staging: &std::path::Path,
     input: &std::path::Path,
+    recycled: bool,
 ) -> Result<Value> {
-    let audit = crate::audit::Audit::default();
-    let parser = Parser::new_with_fs(crate::audit::Observed(&audit));
-    let books = paths
-        .iter()
-        .map(|path| {
-            parser
-                .parse_notebook(TypedPathBuf::from(path.to_string_lossy().as_ref()).to_path())
-                .with_context(|| {
-                    format!(
-                        "Could not read index {} (damaged, encrypted or unsupported)",
-                        path.strip_prefix(staging).unwrap_or(path).display()
-                    )
-                })
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    let notes = audit.check(staging, &books, paths)?;
+    let (books, notes) = crate::audit::read(staging, paths, recycled)?;
     let mut nodes = Vec::new();
     if books.len() > 1 {
         add_node(&mut nodes, None, "OneNote import", None)?;
@@ -165,7 +148,7 @@ pub fn write_notebooks(
         .and_then(|name| name.to_str())
         .unwrap_or("OneNote");
         let root = add_node(&mut nodes, (books.len() > 1).then_some(0), label, None)?;
-        collect_entries(book.entries(), root, &mut nodes, 0)?;
+        collect_entries(book, root, &mut nodes, 0)?;
     }
 
     let mut targets = HashMap::new();
