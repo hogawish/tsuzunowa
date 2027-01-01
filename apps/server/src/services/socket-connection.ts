@@ -373,12 +373,6 @@ export class SocketConnection {
     const ownsRequest = () =>
       user.synchronizers.get(synchronizer.id) === pending;
     if (!pending.waitingForEvent || !ownsRequest()) return;
-    const readAccess = await this.getSynchronizerAccess(user, synchronizer);
-    if (!ownsRequest()) return;
-    if (!readAccess) {
-      this.removePending(user, synchronizer.id);
-      return;
-    }
     const output = event
       ? await synchronizer.fetchDataFromEvent(event)
       : await synchronizer.fetchData();
