@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 import type { LocalDatabaseNode } from '@colanode/client/types';
@@ -11,6 +12,22 @@ import { createExportReader } from '@colanode/ui/lib/transfer/client';
 import { TransferWorkspace } from '../helpers/transfer-workspace';
 
 const viewer = vi.hoisted(() => ({ role: 'collaborator' }));
+// The link needs a router, and only where it leads is of interest here.
+vi.mock('@colanode/ui/components/nodes/node-link', () => ({
+  NodeLink: ({
+    nodeId,
+    onOpen,
+    children,
+  }: {
+    nodeId: string;
+    onOpen: () => void;
+    children: ReactNode;
+  }) => (
+    <a href={`/here/${nodeId}`} onClick={onOpen}>
+      {children}
+    </a>
+  ),
+}));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({
     ...viewer,

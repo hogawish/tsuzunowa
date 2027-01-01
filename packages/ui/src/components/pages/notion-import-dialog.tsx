@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 
+import { NodeLink } from '@colanode/ui/components/nodes/node-link';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import {
@@ -285,13 +286,13 @@ export const NotionImportDialog = ({
         )}
         {root && !busy && (
           <p>
-            <a className="underline" href={`/${workspaceId}/${root}`}>
+            <NodeLink nodeId={root} className="underline" onOpen={onClose}>
               {!createWrapper
                 ? 'Open destination'
                 : complete
                   ? 'Open imported pages'
                   : 'Open partially imported pages'}
-            </a>
+            </NodeLink>
             {complete &&
               (hasServer
                 ? ' · Saved locally; syncing to server.'
@@ -307,7 +308,7 @@ export const NotionImportDialog = ({
             {missingIcons.length > 5 && ', …'}
           </p>
         )}
-        {root && mappings.length > 0 && (
+        {hasServer && root && mappings.length > 0 && (
           <div className="space-y-2 text-sm">
             <p>
               {logsQueued

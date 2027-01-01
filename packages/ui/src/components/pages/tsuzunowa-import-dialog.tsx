@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { LocalDatabaseNode, User } from '@colanode/client/types';
+import { NodeLink } from '@colanode/ui/components/nodes/node-link';
 import { TsuzunowaNotes } from '@colanode/ui/components/pages/tsuzunowa-notes';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -10,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   applyTransfer,
@@ -83,6 +85,7 @@ export const TsuzunowaImportDialog = ({
   onClose: () => void;
 }) => {
   const { userId, accountId, workspaceId } = useWorkspace();
+  const hasServer = useHasServer();
   const [opened, setOpened] = useState<Opened | null>(null);
   const [people, setPeople] = useState<Map<string, string | null>>(new Map());
   const [addRows, setAddRows] = useState(true);
@@ -520,10 +523,12 @@ export const TsuzunowaImportDialog = ({
         )}
         {root && !busy && (
           <p>
-            <a className="underline" href={`/${workspaceId}/${root}`}>
+            <NodeLink nodeId={root} className="underline" onOpen={onClose}>
               {plan?.into ? 'Open the database' : 'Open imported page'}
-            </a>
-            {' · Saved on this device; keep the tab open until it has synced.'}
+            </NodeLink>
+            {hasServer
+              ? ' · Saved on this device; keep the tab open until it has synced.'
+              : ' · Saved.'}
           </p>
         )}
       </DialogContent>

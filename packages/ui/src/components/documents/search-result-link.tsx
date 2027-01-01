@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 
+import { NodeLink } from '@colanode/ui/components/nodes/node-link';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
@@ -27,17 +28,9 @@ export const SearchResultLink = ({
   const props = { className, onClick: onOpen };
   if (target.mode === 'normal')
     return (
-      <Link
-        {...props}
-        to="/workspace/$userId/$nodeId"
-        params={{ userId, nodeId: target.id }}
-        mask={{
-          to: '/$workspaceId/$nodeId',
-          params: { workspaceId, nodeId: target.id },
-        }}
-      >
+      <NodeLink nodeId={target.id} className={className} onOpen={onOpen}>
         {children}
-      </Link>
+      </NodeLink>
     );
   if (target.kind === 'page')
     return (

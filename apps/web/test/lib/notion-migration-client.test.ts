@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 
 import { NotionMigrationHandler } from '@colanode/client/handlers/mutations/workspaces/notion-migration';
 import { NotionZipLogHandler } from '@colanode/client/jobs/notion-zip-log';
+import { LIBRARY_DOMAIN } from '@colanode/client/types';
 
 it('streams a report to local storage instead of loading its text into memory', async () => {
   const chunks: Uint8Array[] = [];
@@ -53,7 +54,7 @@ it('retries a pending ZIP mapping after sync and stops after an explicitly delet
   const handler = new NotionZipLogHandler({
     getWorkspace: () => ({
       workspaceId: 'workspace',
-      account: { client: { post } },
+      account: { client: { post }, server: { domain: 'server.test' } },
     }),
   } as never);
   const input = {
@@ -73,4 +74,24 @@ it('retries a pending ZIP mapping after sync and stops after an explicitly delet
   expect(
     post.mock.calls.every(([, options]) => options.json.runId === 'fixed-run')
   ).toBe(true);
+});
+
+it('drops a ZIP mapping of a library, which has no server to send it to', async () => {
+  const post = vi.fn();
+  const handler = new NotionZipLogHandler({
+    getWorkspace: () => ({
+      workspaceId: 'workspace',
+      account: { client: { post }, server: { domain: LIBRARY_DOMAIN } },
+    }),
+  } as never);
+  expect(
+    await handler.handleJob({
+      type: 'notion.zip-log',
+      action: 'zip-records',
+      userId: 'editor',
+      databaseId: 'database',
+      entries: [],
+    })
+  ).toEqual({ type: 'cancel' });
+  expect(post).not.toHaveBeenCalled();
 });
