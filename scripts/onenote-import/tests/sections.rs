@@ -39,7 +39,8 @@ fn broken_and_oversized_zip_leave_no_output() {
 }
 
 // External public fixtures, never copied into this repository. Set ONENOTE_SAMPLES
-// to crates/parser/tests/samples from msiemens/onenote.rs at 11026f2.
+// to crates/parser/tests/samples from https://github.com/msiemens/onenote.rs
+// at 11026f2 (MPL-2.0). No sample binaries are distributed here.
 fn samples() -> PathBuf {
     std::env::var_os("ONENOTE_SAMPLES").unwrap().into()
 }
@@ -103,7 +104,95 @@ fn compare_toc_files_and_output() {
             }
         }
     }
-    run(&samples().join("joplin/Simple notebook"), false);
+}
+
+#[test]
+#[ignore = "requires ONENOTE_SAMPLES"]
+fn reads_self_references_and_two_indexes() {
+    for (name, count) in [
+        ("aaa", 8),
+        ("audio-test", 3),
+        ("Notebook with subsections and subpages", 11),
+        ("Second", 9),
+        ("Simple notebook", 3),
+    ] {
+        let (err, m) = run(&samples().join("joplin").join(name), true);
+        let nodes = m["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), count, "{name}");
+        let notes = m["notes"].to_string();
+        // Only one of them has more than one section or group in a folder.
+        for text in [&notes, &err] {
+            assert_eq!(text.contains("filename order"), name == "Second", "{text}");
+        }
+        let missing = m["notes"].as_array().unwrap().iter();
+        let missing = missing.filter(|note| note["code"] == "source-part-missing");
+        assert_eq!(missing.count(), usize::from(name == "Second"), "{notes}");
+        assert!(!err.contains("Missing from export: Simple notebook"));
+        if name == "aaa" {
+            assert!(notes.contains("OneNote_RecycleBin") && err.contains("OneNote_RecycleBin"));
+        }
+        if name == "Second" {
+            let parent = nodes
+                .iter()
+                .find(|n| n["name"] == "Group Section 1-a")
+                .unwrap();
+            assert!(
+                nodes
+                    .iter()
+                    .any(|n| n["name"] == "Subsection 3" && n["parentId"] == parent["id"])
+            );
+        }
+        if name == "audio-test" {
+            assert_eq!(m["files"].as_array().unwrap().len(), 1);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ONENOTE_SAMPLES"]
+fn self_index_zip_sorts_files_excludes_trash_and_reports_damage() {
+    let source = samples();
+    for broken in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("Renamed.zip");
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        for (name, source_name) in [
+            (".onetoc2", "joplin/Simple notebook/.onetoc2"),
+            ("Z.one", "New Section Group/New Section 2.one"),
+            ("A.one", "New Section Group/New Section 1.one"),
+            (
+                "OneNote_RecycleBin/Deleted.one",
+                "joplin/Simple notebook/Quick Notes.one",
+            ),
+            ("Damaged.one", ""),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            if !source_name.is_empty()
+                && (!broken || name == ".onetoc2" || name.starts_with("OneNote_RecycleBin"))
+            {
+                zip.write_all(&fs::read(source.join(source_name)).unwrap())
+                    .unwrap();
+            }
+        }
+        drop(zip.finish().unwrap());
+        let (err, m) = run(&path, !broken);
+        for name in ["OneNote_RecycleBin", "Damaged.one", "filename order"] {
+            assert!(err.contains(name), "{err}");
+            if !broken {
+                assert!(m["notes"].to_string().contains(name));
+            }
+        }
+        if !broken {
+            let nodes = m["nodes"].as_array().unwrap();
+            assert_eq!(nodes[0]["name"], "Renamed");
+            let sections = nodes
+                .iter()
+                .filter(|n| n["parentId"] == "n0")
+                .map(|n| n["name"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(sections, ["A", "Z"]);
+        }
+    }
 }
 
 #[test]
@@ -138,5 +227,8 @@ fn nested_damage() {
         let (err, m) = run(&root, true);
         assert!(err.contains("Section B1.one"), "{err}");
         assert!(m["notes"].to_string().contains("Section B1.one"));
+        // A group with an index stays, even when nothing in it can be read.
+        let mut nodes = m["nodes"].as_array().unwrap().iter();
+        assert_eq!(nodes.any(|n| n["name"] == "Section B"), step < 2);
     }
 }
