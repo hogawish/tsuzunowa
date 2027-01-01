@@ -33,12 +33,16 @@ export class CollaborationService {
     }
   }
 
+  /** Roles by the space or page from which they reach down. */
   public getGroupRoles(): Record<string, import('@colanode/core').NodeRole> {
-    return Object.fromEntries(
-      this.getActiveCollaborations().flatMap((row) =>
-        row.group_role ? [[row.node_id, row.group_role]] : []
-      )
-    );
+    return {
+      ...this.workspace.pageRoles,
+      ...Object.fromEntries(
+        this.getActiveCollaborations().flatMap((row) =>
+          row.group_role ? [[row.node_id, row.group_role]] : []
+        )
+      ),
+    };
   }
 
   public getActiveCollaborations() {

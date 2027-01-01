@@ -128,10 +128,10 @@ beforeAll(async () => {
     CREATE TABLE users(id text primary key,account_id text,workspace_id text,status int,role text,name text DEFAULT 'User',email text DEFAULT 'synthetic@example.invalid');
     CREATE TABLE nodes(id text primary key,workspace_id text,root_id text,parent_id text,type text,attributes jsonb,revision text NOT NULL DEFAULT '1',created_at timestamptz DEFAULT now(),created_by text DEFAULT 'admin');
     CREATE TABLE space_download_limits(space_id text primary key,downloads text);
-    CREATE TABLE page_shares(page_id text,viewer_id text,role text DEFAULT 'viewer',PRIMARY KEY(page_id,viewer_id));
+    CREATE TABLE page_shares(page_id text,viewer_id text,role text DEFAULT 'viewer',include_everything boolean NOT NULL DEFAULT false,PRIMARY KEY(page_id,viewer_id));
     CREATE TABLE workspace_groups(id text,workspace_id text,name text);
     CREATE TABLE workspace_group_members(workspace_id text,group_id text,user_id text);
-    CREATE TABLE workspace_group_grants(workspace_id text,group_id text,target_id text,role text,created_by text,PRIMARY KEY(group_id,target_id));`);
+    CREATE TABLE workspace_group_grants(workspace_id text,group_id text,target_id text,role text,created_by text,include_everything boolean NOT NULL DEFAULT false,PRIMARY KEY(group_id,target_id));`);
   await pg.exec(`CREATE TABLE documents(id text primary key,workspace_id text,content jsonb,revision text);
     CREATE TABLE uploads(file_id text,path text,uploaded_at timestamptz,created_by text DEFAULT 'admin',mime_type text DEFAULT 'text/plain');`);
   await migration.up(db);

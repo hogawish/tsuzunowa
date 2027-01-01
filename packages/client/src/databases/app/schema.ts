@@ -139,6 +139,12 @@ interface WorkspacesTable {
     WorkspaceKind | null | undefined,
     WorkspaceKind | null | undefined
   >;
+  /** JSON: the role by page, from which it reaches down. */
+  page_roles: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null | undefined
+  >;
 }
 
 export type SelectWorkspace = Selectable<WorkspacesTable>;

@@ -1,5 +1,28 @@
 # Sharing pages below folders
 
+## Everything below a page
+
+For people who can already see the Space, a share can reach **Everything below**
+its page: child pages, folders, databases, rows and what is in them, now and
+later. **Can edit** then means the same there as for an editor of the Space:
+creating, renaming, editing rows and adding files. It does not include deleting
+pages and folders, moving, or managing access. Links and references to other
+pages and databases are not followed.
+
+New shares made in the dialog start with it on. Every share from before migration
+`00105` keeps the reach it had until a page administrator turns it on. A group
+can have it while all of its members see the Space.
+
+Somebody who cannot see the Space, or stops seeing it, has the same share
+without this reach: the scope described below. Agent keys and imports never use
+it. The place of an item decides: once it is moved out from below the page, the
+share no longer applies there, and the review before a move counts that.
+
+The server decides from the database for each request. Devices learn the roles
+with the account, to show what can be edited while offline.
+
+## Pages in folders
+
 Page sharing keeps its existing scope by default. Every individual and group
 grant starts with **Pages in folders: Off**, including existing grants and
 invitations. Changing a role preserves this setting.

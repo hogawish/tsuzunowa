@@ -12,6 +12,7 @@ import {
   hideEmailAddresses,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { getPageRoles, readUserGrants } from '@colanode/server/lib/groups';
 import { readServerInstanceId } from '@colanode/server/lib/server-instance';
 
 export const accountSyncRoute: FastifyPluginCallbackZod = (
@@ -101,6 +102,9 @@ export const accountSyncRoute: FastifyPluginCallbackZod = (
             continue;
           }
 
+          const pageRoles = getPageRoles(
+            (await readUserGrants(workspace.id, user.id)).pages
+          );
           workspaceOutputs.push({
             id: workspace.id,
             kind: workspace.kind ?? undefined,
@@ -112,6 +116,7 @@ export const accountSyncRoute: FastifyPluginCallbackZod = (
               id: user.id,
               accountId: user.account_id,
               role: user.role as WorkspaceRole,
+              ...(Object.keys(pageRoles).length > 0 && { pageRoles }),
               invitedBy:
                 user.invited_by &&
                 !canSeeEmailAddresses(user.role as WorkspaceRole)

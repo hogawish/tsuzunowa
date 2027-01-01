@@ -20,17 +20,24 @@ import {
   publishGuestJoined,
 } from '@colanode/server/lib/guest-invitations';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
+import { canReachEverything } from '@colanode/server/lib/page-share-reach';
 import type { PageShareRole } from '@colanode/server/lib/page-shares';
 
 export const setPageGrant = (
   trx: Transaction<DatabaseSchema>,
   pageId: string,
   memberId: string,
-  role: PageShareRole
+  role: PageShareRole,
+  includeEverything = false
 ) =>
   trx
     .insertInto('page_shares')
-    .values({ page_id: pageId, viewer_id: memberId, role })
+    .values({
+      page_id: pageId,
+      viewer_id: memberId,
+      role,
+      include_everything: includeEverything,
+    })
     .onConflict((conflict) =>
       conflict.columns(['page_id', 'viewer_id']).doUpdateSet({ role })
     )
@@ -45,6 +52,8 @@ export const inviteToPage = async (input: {
   role: PageShareRole;
   /** Adds someone registered at once, or refuses. Never makes a link. */
   direct?: boolean;
+  /** Reaches everything below the page, if they can see its space already. */
+  includeEverything?: boolean;
 }) => {
   const result = await database.transaction().execute(async (trx) => {
     const email = input.email.trim().toLowerCase();
@@ -62,7 +71,19 @@ export const inviteToPage = async (input: {
         .where('page_id', '=', input.pageId)
         .where('email', '=', email)
         .execute();
-      await setPageGrant(trx, input.pageId, member.id, input.role);
+      await setPageGrant(
+        trx,
+        input.pageId,
+        member.id,
+        input.role,
+        input.includeEverything === true &&
+          (await canReachEverything(
+            input.workspaceId,
+            input.pageId,
+            { kind: 'viewer', viewerId: member.id },
+            trx
+          ))
+      );
       return { type: 'shared' as const, added: undefined };
     }
     if (input.direct) {

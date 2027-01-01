@@ -10,7 +10,7 @@ import {
 } from '@colanode/core';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { updateDocumentFromMutation } from '@colanode/server/lib/documents';
-import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
+import { getUserGrantRoles } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
   NodeCreateTiming,
@@ -78,7 +78,7 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
         (mutation) => mutation.type !== 'document.update'
       );
       if (needsGroupRoles) {
-        workspace.user.groupRoles = await getUserSpaceGroupRoles(
+        workspace.user.groupRoles = await getUserGrantRoles(
           workspace.id,
           workspace.user.id
         );
@@ -91,7 +91,7 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
       for (const mutation of input.mutations) {
         try {
           if (needsGroupRoles && withSameRoles === MUTATIONS_WITH_SAME_ROLES) {
-            workspace.user.groupRoles = await getUserSpaceGroupRoles(
+            workspace.user.groupRoles = await getUserGrantRoles(
               workspace.id,
               workspace.user.id
             );

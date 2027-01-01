@@ -57,6 +57,7 @@ export const getUserGroupGrants = async (
       'grant.target_id',
       'grant.role',
       'grant.include_folder_descendants',
+      'grant.include_everything',
       'grant.group_id',
       'group.name',
       'target.type',
@@ -89,6 +90,128 @@ export const getUserSpaceGroupRoles = async (
   return roles;
 };
 
+/** A page given with everything below it, to a person or one of their groups. */
+export type ReachingGrant = {
+  page_id: string;
+  role: GroupRole;
+  groupId?: string;
+  name?: string;
+};
+
+/**
+ * What this person holds in the workspace: roles on spaces through groups, and
+ * the pages that were given with everything below them.
+ *
+ * Such a page counts only for people who can see its space. For anybody else
+ * the same share keeps the reach it has without `include_everything`.
+ */
+export const readUserGrants = async (
+  workspaceId: string,
+  userId: string,
+  db: Kysely<DatabaseSchema> = database,
+  lock = false
+): Promise<{ spaceRoles: GroupRoles; pages: ReachingGrant[] }> => {
+  const grants = await getUserGroupGrants(workspaceId, userId, db, lock);
+  const spaceRoles: GroupRoles = {};
+  for (const grant of grants)
+    if (grant.type === 'space')
+      spaceRoles[grant.target_id] = strongestRole(
+        spaceRoles[grant.target_id],
+        grant.role
+      ) as GroupRole;
+
+  const shares = db
+    .selectFrom('page_shares as share')
+    .innerJoin('users as user', 'user.id', 'share.viewer_id')
+    .innerJoin('workspaces as workspace', 'workspace.id', 'user.workspace_id')
+    .select(['share.page_id', 'share.role'])
+    .where('share.viewer_id', '=', userId)
+    .where('share.include_everything', '=', true)
+    .where('user.workspace_id', '=', workspaceId)
+    .where('user.status', '=', UserStatus.Active)
+    .where('user.role', '!=', 'none')
+    .where('workspace.status', '=', WorkspaceStatus.Active);
+  const reaching: ReachingGrant[] = [
+    ...(await (lock ? shares.forShare(['share']) : shares).execute()),
+    ...grants
+      .filter((grant) => grant.type === 'page' && grant.include_everything)
+      .map(({ target_id, role, group_id, name }) => ({
+        page_id: target_id,
+        role,
+        groupId: group_id,
+        name,
+      })),
+  ];
+  if (!reaching.length) return { spaceRoles, pages: [] };
+
+  const spaces = await db
+    .selectFrom('nodes as page')
+    .innerJoin('nodes as space', (join) =>
+      join
+        .onRef('space.id', '=', 'page.root_id')
+        .onRef('space.workspace_id', '=', 'page.workspace_id')
+    )
+    .select(['page.id', 'space.id as space_id', 'space.attributes'])
+    .where('page.id', 'in', [...new Set(reaching.map((it) => it.page_id))])
+    .where('page.workspace_id', '=', workspaceId)
+    .where('page.type', '=', 'page')
+    .where('space.type', '=', 'space')
+    .execute();
+  const seen = new Set(
+    spaces
+      .filter(({ space_id, attributes }) =>
+        extractNodeRole(
+          { ...attributes, id: space_id } as Node,
+          userId,
+          spaceRoles
+        )
+      )
+      .map(({ id }) => id)
+  );
+  return { spaceRoles, pages: reaching.filter((it) => seen.has(it.page_id)) };
+};
+
+/** The strongest role on each page that was given with everything below it. */
+export const getPageRoles = (pages: readonly ReachingGrant[]): GroupRoles => {
+  const roles: GroupRoles = {};
+  for (const { page_id, role } of pages)
+    roles[page_id] = strongestRole(roles[page_id], role) as GroupRole;
+  return roles;
+};
+
+/**
+ * The roles of this person, by the space or page from which they reach down.
+ * `extractNodeRole` applies them to everything below, whatever lies between,
+ * so there is one answer for pages, folders, databases and rows.
+ *
+ * This is the one place that decides what somebody may do somewhere:
+ *
+ *   const roles = await getUserGrantRoles(workspaceId, userId, db);
+ *   const role = extractNodeRole(pathFromSpaceToNode, userId, roles);
+ *
+ * Null means none from here. Shares without `include_everything` still open
+ * single pages to read, which `readPageAccess` answers. The path has to be
+ * whole, as from `fetchNodeTree`. Read the roles once for many nodes, and again right
+ * before sending: they are not kept anywhere, so they are never out of date.
+ *
+ * Agent keys and imports ask `getUserSpaceGroupRoles` instead: a page given to
+ * a person is not given to what works in their name.
+ */
+export const getUserGrantRoles = async (
+  workspaceId: string,
+  userId: string,
+  db: Kysely<DatabaseSchema> = database,
+  lock = false
+): Promise<GroupRoles> => {
+  const { spaceRoles, pages } = await readUserGrants(
+    workspaceId,
+    userId,
+    db,
+    lock
+  );
+  return { ...spaceRoles, ...getPageRoles(pages) };
+};
+
 export const getGroupPageGrants = async (
   workspaceId: string,
   userId: string,
@@ -103,6 +226,7 @@ export const getGroupPageGrants = async (
       page_id: grant.target_id,
       role: grant.role,
       include_folder_descendants: grant.include_folder_descendants,
+      include_everything: grant.include_everything,
       groupId: grant.group_id,
       name: grant.name,
     }));

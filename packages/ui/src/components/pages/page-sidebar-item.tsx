@@ -1,6 +1,6 @@
 import { eq, inArray, useLiveQuery } from '@tanstack/react-db';
 import { ChevronRight } from 'lucide-react';
-import { useMemo } from 'react';
+import { useContext, useMemo } from 'react';
 
 import {
   LocalFolderNode,
@@ -10,6 +10,7 @@ import {
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { SidebarChildList } from '@colanode/ui/components/layouts/sidebars/sidebar-child-list';
 import { useDragHold } from '@colanode/ui/components/layouts/sidebars/sidebar-drag';
+import { SidebarPathContext } from '@colanode/ui/components/layouts/sidebars/sidebar-role';
 import { useSidebarSpace } from '@colanode/ui/components/layouts/sidebars/use-sidebar-space';
 import {
   Collapsible,
@@ -43,6 +44,8 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
   const openWhenHeld = useDragHold(() => setOpen(true), !open);
   const { currentId } = useActiveNodePath();
   const space = useSidebarSpace(page.rootId);
+  const above = useContext(SidebarPathContext);
+  const path = useMemo(() => [...above, page], [above, page]);
 
   // A folder can hold thousands of files, which have no row here.
   const isFolder = page.type === 'folder';
@@ -155,7 +158,11 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
       </Link>
       {hasChildren && (
         <CollapsibleContent>
-          {open && <SidebarChildList nodes={children} siblings={siblings} />}
+          {open && (
+            <SidebarPathContext.Provider value={path}>
+              <SidebarChildList nodes={children} siblings={siblings} />
+            </SidebarPathContext.Provider>
+          )}
         </CollapsibleContent>
       )}
     </Collapsible>

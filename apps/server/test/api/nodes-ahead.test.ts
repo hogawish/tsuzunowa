@@ -97,14 +97,14 @@ const setUp = async (count: number, inside?: NodeAttributes['type']) => {
       )
     );
 
-  const rename = async (nodeId: string, name: string) => {
+  const change = async (nodeId: string, value: object) => {
     const doc = new YDoc();
     for (const { data } of await updatesOf(nodeId)) doc.applyUpdate(data);
     const attributes = doc.getObject<RecordAttributes>();
     const data = doc.update(getNodeModel(attributes.type).attributesSchema, {
       ...attributes,
-      name,
-    })!;
+      ...value,
+    } as NodeAttributes)!;
     const createdAt = new Date().toISOString();
     return {
       id: generateId(IdType.Mutation),
@@ -118,6 +118,7 @@ const setUp = async (count: number, inside?: NodeAttributes['type']) => {
       },
     };
   };
+  const rename = (nodeId: string, name: string) => change(nodeId, { name });
   const send = async (mutations: object[]) => {
     const response = await app.inject({
       method: 'POST',
@@ -159,6 +160,8 @@ const setUp = async (count: number, inside?: NodeAttributes['type']) => {
     spaceId,
     databaseId,
     rowIds,
+    add,
+    change,
     rename,
     send,
     setRole,
@@ -315,6 +318,72 @@ it('stops within 50 rows when the person has left the group', async () => {
     MutationStatus.FORBIDDEN,
   ]);
   expect(await nameOf(rowIds[51]!)).toBe('Row 51');
+});
+
+it('refuses only what is outside of the page that was given', async () => {
+  const f = await setUp(2);
+  await f.setRole('viewer');
+  const given = await f.add(
+    IdType.Page,
+    { type: 'page', name: 'Given', parentId: f.spaceId },
+    f.spaceId
+  );
+  const databaseId = await f.add(
+    IdType.Database,
+    { type: 'database', name: 'Below', parentId: given, fields: {} },
+    f.spaceId
+  );
+  const below: string[] = [];
+  for (let n = 0; n < 52; n++)
+    below.push(
+      await f.add(
+        IdType.Record,
+        {
+          type: 'record',
+          name: `Below ${n}`,
+          parentId: databaseId,
+          databaseId,
+          fields: {},
+        },
+        f.spaceId
+      )
+    );
+  await database
+    .insertInto('page_shares')
+    .values({
+      page_id: given,
+      viewer_id: f.person.id,
+      role: 'editor',
+      include_everything: true,
+    })
+    .execute();
+
+  const named = below.pop()!;
+  const mutations = await Promise.all(below.map((id) => f.rename(id, 'New')));
+  // One is not below the page, and one would be listed where it may not be.
+  mutations.splice(1, 0, await f.rename(f.rowIds[0]!, 'No'));
+  mutations.splice(
+    3,
+    0,
+    await f.change(named, { name: 'No', databaseId: f.databaseId })
+  );
+  mutations.push(await f.rename(f.rowIds[1]!, 'No'));
+  const found = afterReading();
+  expect(await f.send(mutations)).toEqual(
+    mutations.map((_, n) =>
+      [1, 3, mutations.length - 1].includes(n)
+        ? MutationStatus.FORBIDDEN
+        : MutationStatus.OK
+    )
+  );
+  expect(found).toEqual(mutations.map(() => true));
+  expect(new Set(await Promise.all(below.map(nameOf)))).toEqual(
+    new Set(['New'])
+  );
+  for (const id of [...f.rowIds, named]) {
+    expect(await nameOf(id)).not.toBe('No');
+    expect(await updatesOf(id)).toHaveLength(1);
+  }
 });
 
 it('notices a change of the database also for a row that is created', async () => {

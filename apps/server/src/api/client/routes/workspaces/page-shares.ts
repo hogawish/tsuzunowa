@@ -50,6 +50,12 @@ import {
   PageShareScopeError,
 } from '@colanode/server/lib/page-share-folder-scope';
 import {
+  canReachEverything,
+  reachRefusals,
+  readSpaceReaders,
+  setPageReach,
+} from '@colanode/server/lib/page-share-reach';
+import {
   getPageAncestors,
   getSharedPageRole,
   isInSharedPageBody,
@@ -950,11 +956,18 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           'users.email',
           'page_shares.role',
           'page_shares.include_folder_descendants as includeFolderDescendants',
+          'page_shares.include_everything as includeEverything',
         ])
         .where('page_shares.page_id', '=', pageId)
         .where('users.workspace_id', '=', workspaceId)
         .orderBy('users.name')
         .execute();
+      const readers = await readSpaceReaders(workspaceId, pageId);
+      const listed = viewers.map((viewer) => ({
+        ...viewer,
+        /** Only for them can a share reach everything below the page. */
+        seesSpace: readers.has(viewer.id),
+      }));
       const invitations = await database
         .selectFrom('page_invitations')
         .select(['email', 'role'])
@@ -969,8 +982,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         .execute();
       return {
         viewers: showEmailAddresses
-          ? viewers
-          : viewers.map((viewer) =>
+          ? listed
+          : listed.map((viewer) =>
               viewer.id === user.id ? viewer : hideContactDetails(viewer)
             ),
         invitations,
@@ -989,12 +1002,19 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
             enabled: z.boolean(),
             role: z.enum(['viewer', 'editor']).optional(),
             includeFolderDescendants: z.boolean().optional(),
+            /**
+             * Together with a role, or for somebody new, it applies as far as
+             * it can. Alone it changes a share, or tells why it cannot.
+             */
+            includeEverything: z.boolean().optional(),
             previewToken: z.string().min(1).max(256).optional(),
           })
           .refine(
             (input) =>
               input.includeFolderDescendants === undefined ||
-              (input.enabled && input.role === undefined),
+              (input.enabled &&
+                input.role === undefined &&
+                input.includeEverything === undefined),
             'Change the role or the folder scope separately.'
           ),
       },
@@ -1002,6 +1022,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     async (request, reply) => {
       const { pageId } = request.params;
       const { viewerId, enabled, role: pageRole } = request.body;
+      const { includeEverything } = request.body;
       const { id: workspaceId, user } = request.workspace;
       if (request.body.includeFolderDescendants !== undefined) {
         try {
@@ -1069,15 +1090,36 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
               .executeTakeFirst();
             return updated ? null : ('not-shared' as const);
           }
-          await trx
+          const subject = { kind: 'viewer', viewerId: viewer.id } as const;
+          const added = await trx
             .insertInto('page_shares')
-            .values({ page_id: pageId, viewer_id: viewer.id })
+            .values({
+              page_id: pageId,
+              viewer_id: viewer.id,
+              include_everything:
+                includeEverything === true &&
+                (await canReachEverything(workspaceId, pageId, subject, trx)),
+            })
             .onConflict((conflict) =>
               conflict.columns(['page_id', 'viewer_id']).doNothing()
             )
-            .execute();
-          return null;
+            .returning('viewer_id')
+            .executeTakeFirst();
+          if (added || includeEverything === undefined) return null;
+          const reach = await setPageReach(
+            trx,
+            workspaceId,
+            pageId,
+            subject,
+            includeEverything
+          );
+          return reach === 'done' ? null : reach;
         });
+        if (outcome === 'cannot-see-space')
+          return reply.code(409).send({
+            code: ApiErrorCode.ValidationError,
+            message: reachRefusals[outcome],
+          });
         if (outcome) {
           return reply.code(404).send({
             code: ApiErrorCode.NotFound,
@@ -1138,6 +1180,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           email: z.string().trim().max(256).pipe(z.email()),
           role: z.enum(['viewer', 'editor']),
           direct: z.boolean().optional(),
+          /** For a new share, as far as it can. */
+          includeEverything: z.boolean().optional(),
         }),
       },
     },
@@ -1172,6 +1216,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
             ? directGuestUnavailable
             : 'An active member is required. Workspace administrators can invite new guests.',
         });
+      if (result.type === 'shared')
+        eventBus.publish({ type: 'workspace.updated', workspaceId });
       return result;
     }
   );
