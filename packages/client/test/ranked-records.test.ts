@@ -173,6 +173,9 @@ it('uses SQLite rank order and returns only the requested prefix of a large data
       ).toEqual(ids(expected.slice(0, limit)));
     }
     expect(f.readSizes).toEqual([11, 21, 41]);
+    expect(await fetchRankedRecords(f.database, input, true, true)).toEqual(
+      ids(expected)
+    );
     expect(
       f.statements.every((statement) => !statement.text.includes("x'quote"))
     ).toBe(true);
@@ -367,6 +370,7 @@ it('searches all local names before limiting, including saved order and OR filte
       );
     }
     expect(f.readSizes).toEqual([11, 21, 41]);
+
     expect(ids(await search('あ row-012034'))).toEqual(['row-012034']);
     expect(await search('Other')).toEqual([]);
     expect(await search('%_')).toEqual([]);

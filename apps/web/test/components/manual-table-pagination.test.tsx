@@ -172,8 +172,24 @@ beforeEach(() => {
   vi.stubGlobal('IntersectionObserver', Observer);
 });
 
-const rows = () =>
-  screen.queryAllByTestId('record').map((row) => row.textContent);
+// Pagination covers the loaded order, including records outside the viewport.
+const loaded = vi.hoisted(() => ({ ids: [] as string[] }));
+vi.mock(
+  '@colanode/ui/components/databases/tables/table-window',
+  async (original) => {
+    const actual =
+      await original<
+        typeof import('@colanode/ui/components/databases/tables/table-window')
+      >();
+    return {
+      useTableWindow(records: LocalRecordNode[]) {
+        loaded.ids = records.map((record) => record.id);
+        return actual.useTableWindow(records);
+      },
+    };
+  }
+);
+const rows = () => loaded.ids;
 
 // Reaching the end of the rows no longer reads anything: the table holds
 // still until it is asked. Asking is a click, and the control is drawn both
@@ -224,6 +240,9 @@ it('shows only the first saved-order page until scrolling and preserves order ac
   await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 100)));
   await readMore();
   await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 200)));
+  await waitFor(() =>
+    expect(screen.getAllByTestId('record').length).toBeLessThan(100)
+  );
   await readMore();
   await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 300)));
   await readMore();

@@ -386,11 +386,23 @@ export async function fetchMatchingRecords(
 // locale-aware text or array comparisons, use the existing comparator on
 // bounded batches inside the worker and retain only the requested prefix.
 // A Unicode pattern filter similarly never sends an unfiltered page to UI.
-export async function fetchRankedRecords(
+export function fetchRankedRecords(
   database: Kysely<WorkspaceDatabaseSchema>,
   input: RankedRecordsQueryInput,
   chatEnabled: boolean | undefined
-): Promise<LocalRecordNode[]> {
+): Promise<LocalRecordNode[]>;
+export function fetchRankedRecords(
+  database: Kysely<WorkspaceDatabaseSchema>,
+  input: RankedRecordsQueryInput,
+  chatEnabled: boolean | undefined,
+  idsOnly: true
+): Promise<string[]>;
+export async function fetchRankedRecords(
+  database: Kysely<WorkspaceDatabaseSchema>,
+  input: RankedRecordsQueryInput,
+  chatEnabled: boolean | undefined,
+  idsOnly = false
+): Promise<LocalRecordNode[] | string[]> {
   if (!Number.isSafeInteger(input.limit) || input.limit < 1)
     throw new Error('Invalid record page size');
   const { fields, rollups, isExact, from } = await selectMatching(
@@ -400,6 +412,11 @@ export async function fetchRankedRecords(
   );
   const ordered = !input.manualOrder?.length && hasNativeOrder(input, fields);
   if (ordered && isExact) {
+    if (idsOnly) {
+      const result = await sql<{ id: string }>`SELECT n.id ${from}
+        ORDER BY ${nativeOrder(input, fields, rollups)}`.execute(database);
+      return result.rows.map((row) => row.id);
+    }
     const result = await sql<SelectNode>`SELECT n.* ${from}
       ORDER BY ${nativeOrder(input, fields, rollups)} LIMIT ${input.limit}`.execute(
       database
@@ -429,6 +446,7 @@ export async function fetchRankedRecords(
     // Before locale-aware secondary sorting, SQL can discard whole later
     // option groups. Keep all rows in the group that intersects the limit.
     if (
+      !idsOnly &&
       !input.manualOrder?.length &&
       isExact &&
       primary &&
@@ -462,6 +480,15 @@ export async function fetchRankedRecords(
       const matches = isExact
         ? batch
         : batch.filter(({ view }) => evaluate(input.predicate, view) === true);
+      if (idsOnly) {
+        prefix.push(...matches);
+        if (batch.length < SCAN_BATCH)
+          return prefix
+            .sort((a, b) => compare(a.view, b.view))
+            .map(({ node }) => node.id);
+        after = batch[batch.length - 1]!.node.id;
+        continue;
+      }
       prefix = prefix
         .concat(matches)
         .sort((a, b) => compare(a.view, b.view))

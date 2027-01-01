@@ -15,7 +15,10 @@ import type { LocalNode } from '@colanode/client/types';
 import type { FieldValue, RollupCell, RollupResults } from '@colanode/core';
 import { Database } from '@colanode/ui/components/databases/database';
 import { DatabaseViews } from '@colanode/ui/components/databases/database-views';
-import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
+import {
+  SharedRecordDialog,
+  SharedRecordDialogHost,
+} from '@colanode/ui/components/databases/shared-record-dialog';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { PageLinkContent } from '@colanode/ui/components/pages/page-link-content';
 import { Button } from '@colanode/ui/components/ui/button';
@@ -351,10 +354,12 @@ const SharedDatabaseContent = ({
             {data.database.name || 'Unnamed'}
           </p>
         )}
-        <DatabaseViews
-          instanceId={instanceId}
-          initialViewId={data.initialViewId}
-        />
+        <SharedRecordDialogHost>
+          <DatabaseViews
+            instanceId={instanceId}
+            initialViewId={data.initialViewId}
+          />
+        </SharedRecordDialogHost>
         {recordId && (
           <SharedRecordDialog
             key={recordId}

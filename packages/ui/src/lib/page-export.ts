@@ -9,6 +9,7 @@ import {
   isMovedFile,
   readImageLayout,
 } from './image-layout';
+import { tableExports } from './table-export';
 
 // Export the current reader's page and its referenced images. No traversal
 // of child pages or requests for additional database records or private files.
@@ -416,6 +417,14 @@ export const buildPageExport = async (
       if (data === null) return leaveOut(node.dataset.exportImageName);
       element.setAttribute('src', data);
       element.setAttribute('alt', node.alt);
+    }
+    const table = tableExports.get(node);
+    if (table) {
+      for await (const row of table()) {
+        const result = await clone(row);
+        if (result) element.appendChild(result);
+      }
+      return element;
     }
     // Preserve order while image conversion is asynchronous.
     for (const child of Array.from(node.childNodes)) {

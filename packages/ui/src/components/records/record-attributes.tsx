@@ -33,7 +33,7 @@ export const RecordAttributes = () => {
         )}
       </div>
       <div className="flex flex-col gap-2">
-        {database.fields
+        {[...database.fields]
           .sort((a, b) => a.index.localeCompare(b.index))
           .map((field) => {
             const kept = findKeptCell(keptValues, record, field);

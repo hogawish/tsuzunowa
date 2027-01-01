@@ -2,7 +2,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { LocalNode } from '@colanode/client/types';
-import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
+import {
+  SharedRecordDialog,
+  SharedRecordDialogHost,
+} from '@colanode/ui/components/databases/shared-record-dialog';
 import { createSharedRows } from '@colanode/ui/lib/shared-rows';
 
 const state = vi.hoisted(() => ({
@@ -128,4 +131,30 @@ it('opens a deep-linked record only inside the authorized database snapshot', as
   );
   expect(executeMutation).not.toHaveBeenCalled();
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('stays open when its row leaves the table, and returns the focus', async () => {
+  const executeMutation = vi.fn(async () => ({ success: false }));
+  Object.assign(window, { colanode: { executeMutation } });
+  const table = (isRowShown: boolean) => (
+    <SharedRecordDialogHost>
+      {isRowShown && (
+        <SharedRecordDialog recordId="record">Open card</SharedRecordDialog>
+      )}
+    </SharedRecordDialogHost>
+  );
+  const view = render(table(true));
+  const button = screen.getByRole('button', { name: 'Open card' });
+  button.focus();
+  fireEvent.click(button);
+  expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await waitFor(() => expect(button).toHaveFocus());
+
+  fireEvent.click(button);
+  const dialog = await screen.findByRole('dialog');
+  view.rerender(table(false));
+  expect(screen.queryByText('Open card')).toBeNull();
+  expect(screen.getByRole('dialog')).toBe(dialog);
 });

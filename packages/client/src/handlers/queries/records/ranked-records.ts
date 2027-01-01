@@ -3,6 +3,27 @@ import type { ChangeCheckResult, QueryHandler } from '@colanode/client/lib';
 import { fetchRankedRecords } from '@colanode/client/lib/ranked-records';
 import type { RankedRecordsQueryInput } from '@colanode/client/queries/records/ranked-records';
 
+export class RankedIdsQueryHandler extends WorkspaceQueryHandlerBase {
+  public async handleQuery({
+    query,
+  }: {
+    type: 'record.ranked.ids';
+    query: RankedRecordsQueryInput;
+  }) {
+    const workspace = this.getWorkspace(query.userId);
+    return fetchRankedRecords(
+      workspace.database,
+      query,
+      workspace.chatEnabled,
+      true
+    );
+  }
+
+  public async checkForChanges() {
+    return { hasChanges: false as const };
+  }
+}
+
 export class RankedRecordsQueryHandler
   extends WorkspaceQueryHandlerBase
   implements QueryHandler<RankedRecordsQueryInput>
