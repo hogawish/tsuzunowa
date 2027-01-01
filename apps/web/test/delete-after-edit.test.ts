@@ -726,7 +726,7 @@ describe('a deletion that is undone', () => {
     const id = await device.page();
     const other = await device.page();
     // The first batch is under way while what comes after it is undone.
-    for (let i = 0; i < 50; i++) await device.rename(other, `Name ${i}`);
+    for (let i = 0; i < 200; i++) await device.rename(other, `Name ${i}`);
     await device.nodes.deleteNode(id);
     let undone: Promise<boolean> | undefined;
     device.connect(async (mutations) => {
