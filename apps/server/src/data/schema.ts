@@ -625,7 +625,28 @@ interface UsageMeasurementTable {
   peak_at: Date;
 }
 
+export type AccountCaseMembership = {
+  userId: string;
+  workspaceId: string;
+  originalEmail: string;
+  role: WorkspaceRole;
+  status: UserStatus;
+  action: 'move' | 'retire';
+  revisionAfter: string;
+};
+
 export interface DatabaseSchema {
+  account_case_repairs: {
+    source_id: string;
+    target_id: string;
+    source_email: string;
+    target_email: string;
+    retired_email: string;
+    applied_at: ColumnType<Date, Date | undefined, never>;
+    memberships: JSONColumnType<AccountCaseMembership[], string, never>;
+    source_member_ids: JSONColumnType<string[], string, never>;
+    undone_at: ColumnType<Date | null, Date | null | undefined, Date>;
+  };
   access_history: AccessHistoryTable;
   access_history_state: {
     key: 'started' | 'operators';

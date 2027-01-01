@@ -373,6 +373,8 @@ says in `/config` that it keeps things.
 - Device: [`schema.ts`](../packages/client/src/databases/workspace/schema.ts) and
   [`migrations/`](../packages/client/src/databases/workspace/migrations/).
 
+The server-side [case-variant account recovery command](account-recovery-inventory.md) maintains a PostgreSQL journal for a repaired invitation account and its changed memberships. The HTTP inventory remains read-only.
+
 ### Node types and permissions
 
 Node types are defined in
