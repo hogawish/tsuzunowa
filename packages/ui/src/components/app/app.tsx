@@ -7,6 +7,7 @@ import { AppType } from '@colanode/client/types';
 import { AppProvider } from '@colanode/ui/components/app/app-provider';
 import { Toaster } from '@colanode/ui/components/ui/sonner';
 import { TooltipProvider } from '@colanode/ui/components/ui/tooltip';
+import { useConnectionWake } from '@colanode/ui/hooks/use-connection-wake';
 import { HTML5Backend } from '@colanode/ui/lib/dnd-backend';
 import { buildQueryClient, connectQueryClient } from '@colanode/ui/lib/query';
 
@@ -18,6 +19,7 @@ export const App = ({ type }: AppProps) => {
   const [queryClient] = useState(buildQueryClient);
 
   useEffect(() => connectQueryClient(queryClient), [queryClient]);
+  useConnectionWake();
 
   useEffect(() => {
     const subscription = window.eventBus.subscribe((event) => {

@@ -1,5 +1,10 @@
 import { z } from 'zod/v4';
 
+import {
+  accountProofSchema,
+  accountVerificationSchema,
+} from '@colanode/core/types/sign-in-provider';
+
 export const serverOperatorSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -22,14 +27,12 @@ export type ServerOperator = z.infer<typeof serverOperatorSchema>;
 export const serverOperatorsSchema = z.object({
   operators: z.array(serverOperatorSchema),
   /** How the reader can prove who they are before a change. */
-  verification: z.object({ password: z.boolean(), google: z.boolean() }),
+  verification: accountVerificationSchema,
 });
 export type ServerOperators = z.infer<typeof serverOperatorsSchema>;
 
-export const serverOperatorChangeInputSchema = z.strictObject({
+export const serverOperatorChangeInputSchema = accountProofSchema.extend({
   accountId: z.string().min(1).max(30),
-  currentPassword: z.string().min(1).optional(),
-  googleCode: z.string().min(1).optional(),
 });
 export type ServerOperatorChangeInput = z.infer<
   typeof serverOperatorChangeInputSchema

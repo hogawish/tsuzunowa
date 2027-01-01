@@ -1,11 +1,19 @@
 // Modified in the Tsuzunowa fork.
 import { sql } from 'kysely';
 
+import type { SelectNode } from '@colanode/client/databases/workspace';
 import { eventBus } from '@colanode/client/lib/event-bus';
-import { mapMutation } from '@colanode/client/lib/mappers';
+import { mapMutation, mapNode } from '@colanode/client/lib/mappers';
 import { listNodeEdits } from '@colanode/client/lib/node-edits';
 import { syncMetrics } from '@colanode/client/lib/sync-metrics';
+import {
+  dropSentCopies,
+  keepUndoneChange,
+  readDocumentContent,
+  showRefusedCopies,
+} from '@colanode/client/lib/undone-changes';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
+import type { UndoneChange } from '@colanode/client/types/undone-changes';
 import {
   createDebugger,
   Mutation,
@@ -21,8 +29,6 @@ const BATCH_SIZE = 50;
 const BATCH_BYTES = 8 * 1024 * 1024;
 // A change that the server refused this often is not sent again.
 const REFUSALS_LIMIT = 10;
-// Longer than the notice after a deletion offers to undo it.
-const UNDO_WITHIN = 30_000;
 
 type MutationBatchResult = 'more' | 'complete' | 'retry';
 
@@ -33,6 +39,8 @@ export class MutationService {
   private readonly startedAt = new Date().toISOString();
   // What was sent and is still queued, and whether the server may have it.
   private readonly sentMutations = new Map<string, boolean>();
+  // What is on its way, or was taken and is about to leave the queue.
+  private readonly sending = new Set<string>();
   // What was taken back before it was sent. A sync may have read it already.
   private readonly withdrawn = new Set<string>();
 
@@ -41,6 +49,7 @@ export class MutationService {
   }
 
   public async scheduleSync(): Promise<void> {
+    this.workspace.account.socket.wake('edit');
     await this.workspace.account.app.jobs.addJob(
       {
         type: 'mutations.sync',
@@ -58,11 +67,12 @@ export class MutationService {
 
   /**
    * Keeps a queued change from being sent, for the caller to remove it from
-   * the queue. False if the server may have it.
+   * the queue. False while it is on its way. One whose request failed can be
+   * withdrawn, although the server may have taken it: `mayBeOnServer` tells.
    */
-  public withdraw(mutation: Pick<Mutation, 'id' | 'createdAt'>): boolean {
-    if (this.mayBeOnServer(mutation)) return false;
-    this.withdrawn.add(mutation.id);
+  public withdraw({ id }: Pick<Mutation, 'id'>): boolean {
+    if (this.sending.has(id)) return false;
+    this.withdrawn.add(id);
     return true;
   }
 
@@ -134,16 +144,13 @@ export class MutationService {
     }
 
     const allMutations: Mutation[] = pendingMutations.map(mapMutation);
-    const { validMutations, deletedMutationIds, superseded, isWaiting } =
+    const { validMutations, deletedMutationIds, superseded } =
       this.consolidateMutations(allMutations);
-    if (
-      isWaiting &&
-      validMutations.length === 0 &&
-      deletedMutationIds.size === 0
-    )
-      return 'retry';
 
-    await this.supersedeNodeEdits(validMutations, superseded);
+    const unsendable = await this.supersedeNodeEdits(
+      validMutations,
+      superseded
+    );
 
     if (deletedMutationIds.size > 0) {
       await this.deleteMutations(
@@ -181,7 +188,10 @@ export class MutationService {
         const body: SyncMutationsInput = {
           mutations: batch,
         };
-        for (const { id } of batch) this.sentMutations.set(id, true);
+        for (const { id } of batch) {
+          this.sentMutations.set(id, true);
+          this.sending.add(id);
+        }
 
         const response = await this.workspace.account.client
           .post(`v1/workspaces/${this.workspace.workspaceId}/mutations`, {
@@ -226,6 +236,9 @@ export class MutationService {
           (id) => superseded.get(id) ?? []
         );
         if (supersededIds.length > 0) {
+          await this.keepUnsendable(
+            syncedMutationIds.flatMap((id) => unsendable.get(id) ?? [])
+          );
           await this.deleteMutations(supersededIds, 'consolidated');
         }
 
@@ -248,29 +261,60 @@ export class MutationService {
       );
 
       return 'retry';
+    } finally {
+      this.sending.clear();
     }
 
     return hasServerErrors ? 'retry' : 'more';
   }
 
-  /** Edits of a node go when the server has taken its deletion. */
+  /**
+   * Edits of a node that still wait for its state go when the server has taken
+   * its deletion. Returns what is to be kept of them then, where the node can
+   * be restored: it comes back without them.
+   */
   private async supersedeNodeEdits(
     mutations: Mutation[],
     superseded: Map<string, string[]>
-  ): Promise<void> {
+  ): Promise<Map<string, UndoneChange>> {
+    const unsendable = new Map<string, UndoneChange>();
     const deletions = new Map(
       mutations.flatMap(({ id, type, data }) =>
         type === 'node.delete' ? [[data.nodeId, id] as const] : []
       )
     );
-    if (deletions.size === 0) return;
+    if (deletions.size === 0) return unsendable;
     const edits = await listNodeEdits(this.workspace.database, [
       ...deletions.keys(),
     ]);
     for (const { id, nodeId } of edits) {
       const deletion = deletions.get(nodeId)!;
       superseded.set(deletion, [...(superseded.get(deletion) ?? []), id]);
+      if (!this.workspace.account.server.keepsDeleted) continue;
+      // Read now, as the server's own word of the deletion clears it away.
+      const deleted = await this.workspace.database
+        .selectFrom('tombstones')
+        .select('data')
+        .where('id', '=', nodeId)
+        .executeTakeFirst();
+      if (deleted)
+        unsendable.set(deletion, {
+          type: 'node.gone',
+          node: mapNode(JSON.parse(deleted.data) as SelectNode),
+          content: await readDocumentContent(this.workspace.database, nodeId),
+        });
     }
+    return unsendable;
+  }
+
+  private async keepUnsendable(changes: UndoneChange[]): Promise<void> {
+    if (changes.length === 0) return;
+    for (const change of changes)
+      await keepUndoneChange(this.workspace.database, change);
+    eventBus.publish({
+      type: 'undone.changes.added',
+      userId: this.workspace.userId,
+    });
   }
 
   private reportDocumentFailures(mutations: Mutation[]): void {
@@ -318,6 +362,17 @@ export class MutationService {
     }
 
     if (revertedIds.length > 0) {
+      await showRefusedCopies(
+        this.workspace.database,
+        new Set(
+          invalidMutations
+            .map(mapMutation)
+            .filter(({ id }) => revertedIds.includes(id))
+            .map(({ data }) =>
+              'documentId' in data ? data.documentId : data.nodeId
+            )
+        )
+      );
       await this.deleteMutations(revertedIds, 'invalid');
       eventBus.publish({
         type: 'undone.changes.added',
@@ -365,6 +420,7 @@ export class MutationService {
       .execute();
     // Not before, or what is still queued would look as if it was never sent.
     for (const id of mutationIds) this.sentMutations.delete(id);
+    await dropSentCopies(this.workspace.database);
 
     const documentIds = new Set<string>();
     const syncedMutationIds: string[] = [];
@@ -401,7 +457,6 @@ export class MutationService {
     const supersededMutationIds: Set<string> = new Set();
     // For each deletion of a node, everything queued for that node before it.
     const superseded: Map<string, string[]> = new Map();
-    let isWaiting = false;
 
     for (let i = mutations.length - 1; i >= 0; i--) {
       const mutation = mutations[i];
@@ -417,7 +472,11 @@ export class MutationService {
         continue;
       }
 
-      if (mutation.type === 'node.delete') {
+      // Where a node can be restored, what was written before its deletion is
+      // sent as well, and comes back with it. So is a node that the server never
+      // had: what was made in it could not go there without it.
+      const { keepsDeleted } = this.workspace.account.server;
+      if (mutation.type === 'node.delete' && !keepsDeleted) {
         const { nodeId } = mutation.data;
         const earlier = mutations
           .slice(0, i)
@@ -428,16 +487,7 @@ export class MutationService {
           );
         const create = earlier.find(({ type }) => type === 'node.create');
 
-        if (
-          create &&
-          !this.mayBeOnServer(create) &&
-          this.canStillBeUndone(mutation)
-        ) {
-          // Only this device has it. Dropped now, it could not come back.
-          for (const { id } of earlier) supersededMutationIds.add(id);
-          isWaiting = true;
-          continue;
-        } else if (create && !this.mayBeOnServer(create)) {
+        if (create && !this.mayBeOnServer(create)) {
           deletedMutationIds.add(mutation.id);
           for (const { id } of earlier) deletedMutationIds.add(id);
         } else {
@@ -510,23 +560,15 @@ export class MutationService {
       validMutations: validMutations.reverse(),
       deletedMutationIds,
       superseded,
-      isWaiting,
     };
   }
 
-  private canStillBeUndone({ createdAt }: Mutation): boolean {
-    return (
-      this.workspace.account.server.keepsDeleted &&
-      Date.now() - Date.parse(createdAt) < UNDO_WITHIN
-    );
-  }
-
   /**
-   * Whether the server may have taken a creation that is still queued here. A
+   * Whether the server may have taken a change that is still queued here. A
    * request can reach it and its answer get lost, and one from before the last
    * start may have been under way when that ended.
    */
-  private mayBeOnServer(mutation: Pick<Mutation, 'id' | 'createdAt'>): boolean {
+  public mayBeOnServer(mutation: Pick<Mutation, 'id' | 'createdAt'>): boolean {
     return (
       this.sentMutations.get(mutation.id) ?? mutation.createdAt < this.startedAt
     );

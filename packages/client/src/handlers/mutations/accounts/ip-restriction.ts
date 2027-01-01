@@ -51,11 +51,15 @@ export class IpRestrictionFinishMutationHandler implements MutationHandler<IpRes
     const account = getAccount(this.app, input.accountId);
     // The open connection is older than the change. Only a new one shows that
     // this device still gets in.
-    if (input.keep && !(await account.socket.testConnection(10_000)))
+    if (input.keep && !(await account.socket.testConnection(10_000))) {
+      const wait = account.socket.waitUntil - Date.now();
       throw new MutationError(
         MutationErrorCode.ApiError,
-        'This device could not open a new live connection with these settings. Try again, or undo the change.'
+        wait > 0
+          ? `The server asked this device to wait before it opens a new live connection. Try again in ${Math.ceil(wait / 1000)} seconds, or undo the change.`
+          : 'This device could not open a new live connection with these settings. Try again, or undo the change.'
       );
+    }
     try {
       const raw = await account.client
         .post(`${path}${input.keep ? 'confirm' : 'undo'}`, {

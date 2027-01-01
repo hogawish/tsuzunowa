@@ -32,6 +32,11 @@ import {
   ServerUsageQueryHandler,
   ServerUsageSeriesQueryHandler,
 } from './accounts/server-usage';
+import {
+  OwnSignInProviderQueryHandler,
+  SignInProviderPreviewQueryHandler,
+  SignInProviderQueryHandler,
+} from './accounts/sign-in-provider';
 import { WorkspaceCreationGrantsQueryHandler } from './accounts/workspace-creation-grants';
 import { BrowserStorageUsageQueryHandler } from './apps/browser-storage-usage';
 import { MetadataListQueryHandler } from './apps/metadata-list';
@@ -121,6 +126,9 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'account.verification-settings': new AccountVerificationQueryHandler(app),
     'ip-restriction.get': new IpRestrictionQueryHandler(app),
     'server-operators.get': new ServerOperatorsQueryHandler(app),
+    'sign-in-provider.get': new SignInProviderQueryHandler(app),
+    'sign-in-provider.own': new OwnSignInProviderQueryHandler(app),
+    'sign-in-provider.preview': new SignInProviderPreviewQueryHandler(app),
     'ip-restriction.preview': new IpRestrictionPreviewQueryHandler(app),
     'agent.keys': new AgentKeysQueryHandler(app),
     'server.storage': new ServerStorageQueryHandler(app),

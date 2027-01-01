@@ -143,7 +143,7 @@ export const ipRestrictionRoutes: FastifyPluginCallbackZod = (
         address: ownAddress(request),
         obstacle: findObstacle(request),
         sharedAddress: await findSharedAddress(),
-        verification: await readReauthenticationMethods(request.account.id),
+        verification: await readReauthenticationMethods(request.account),
         waitingServers: await ipRestriction.countWaitingServers(stored.version),
         history: history.slice(0, pageSize).map((entry) => ({
           sequence: entry.sequence,
@@ -181,8 +181,13 @@ export const ipRestrictionRoutes: FastifyPluginCallbackZod = (
     '/',
     { schema: { body: ipRestrictionChangeInputSchema } },
     async (request, reply) => {
-      const { enabled, expectedVersion, currentPassword, googleCode } =
-        request.body;
+      const {
+        enabled,
+        expectedVersion,
+        currentPassword,
+        googleCode,
+        providerConfirmation,
+      } = request.body;
       const checked = checkRanges(request.body.ranges);
       if ('problem' in checked)
         return reply.code(400).send(problem(checked.problem));
@@ -200,10 +205,11 @@ export const ipRestrictionRoutes: FastifyPluginCallbackZod = (
               )
             );
       }
-      const refusal = await refuseReauthentication(request.account.id, {
-        currentPassword,
-        googleCode,
-      });
+      const refusal = await refuseReauthentication(
+        request.account,
+        { currentPassword, googleCode, providerConfirmation },
+        'ip-restriction'
+      );
       if (refusal) {
         const { status, ...error } = refusal;
         return reply.code(status).send(error);

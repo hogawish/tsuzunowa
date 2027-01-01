@@ -160,6 +160,7 @@ const setup = async (role: NodeRole = 'editor') => {
     status: 1,
     maxFileSize: null as string | null,
     account: {
+      socket: { wake: () => undefined },
       token: 'token',
       server,
       client: { get, post },

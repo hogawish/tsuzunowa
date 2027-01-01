@@ -128,6 +128,8 @@ docker compose -p tsuzunowa -f hosting/docker/release.yaml up -d --wait
 
 Setting up a server for an organization? One more setting makes sure that nobody
 registers before you do: see [the first operator](docs/first-operator.md).
+To use the accounts of your organization, see
+[the sign-in provider](docs/sign-in-provider.md).
 
 The built-in Caddy gateway binds to loopback ports 4000 and 4443. HTTP uses
 port 4000 by default. The database and uploaded files use named Docker volumes.
