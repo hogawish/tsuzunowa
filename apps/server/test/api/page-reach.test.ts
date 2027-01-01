@@ -903,6 +903,239 @@ describe('a page share that reaches everything below', () => {
     }
   });
 
+  it.each(['person', 'group'] as const)(
+    'closes what moves to another Space for a %s that has it open',
+    async (kind) => {
+      const original = config.partialPageSync;
+      config.partialPageSync = true;
+      try {
+        const f = await setup();
+        const elsewhere = generateId(IdType.Space);
+        expect(
+          await createNode({
+            workspaceId: f.workspaceId,
+            userId: f.manager.id,
+            nodeId: elsewhere,
+            rootId: elsewhere,
+            attributes: {
+              type: 'space',
+              name: 'Elsewhere',
+              visibility: 'private',
+              collaborators: { [f.manager.id]: 'admin' },
+            },
+          })
+        ).toBe(true);
+
+        const everything = {
+          includeEverything: true,
+          confirmPartialSync: 'viewer' as const,
+        };
+        let groupId = '';
+        if (kind === 'group')
+          groupId = (
+            await f.manage({ action: 'create', name: 'Team', description: '' })
+          ).json<{ groupId: string }>().groupId;
+        const grant = (value: object) =>
+          kind === 'person'
+            ? f.share(f.given, f.outside.id, value)
+            : f.manage({
+                action: 'grant.set',
+                groupId,
+                targetId: f.given,
+                ...value,
+              } as GroupAction);
+        if (kind === 'group')
+          await f.manage({
+            action: 'member.add',
+            groupId,
+            targetUserId: f.outside.id,
+          });
+        const reachBelow = async () => {
+          if (kind === 'person') await f.share(f.given, f.outside.id);
+          for (const value of [
+            { role: 'viewer' },
+            everything,
+            { role: 'editor' },
+          ]) {
+            const response = await grant(value);
+            expect(response.statusCode, response.body).toBe(200);
+          }
+        };
+        const consents = async () =>
+          kind === 'person'
+            ? (
+                await database
+                  .selectFrom('page_shares')
+                  .select('partial_sync_root_id as root_id')
+                  .where('page_id', '=', f.given)
+                  .where('partial_sync_root_id', 'is not', null)
+                  .execute()
+              ).map(({ root_id }) => root_id)
+            : (
+                await database
+                  .selectFrom('group_partial_sync_consents')
+                  .select('root_id')
+                  .where('page_id', '=', f.given)
+                  .execute()
+              ).map(({ root_id }) => root_id);
+
+        const base = `/client/v1/workspaces/${f.workspaceId}`;
+        const ask = async (
+          method: 'GET' | 'POST' | 'PUT' | 'PATCH',
+          path: string,
+          payload?: object
+        ) =>
+          app.inject({
+            method,
+            url: `${base}/${path}`,
+            headers: f.outside.headers,
+            ...(payload && { payload }),
+          });
+        const code = async (...input: Parameters<typeof ask>) =>
+          (await ask(...input)).statusCode;
+        /** What an open screen goes on to ask, with the Space it knows. */
+        const reads = async (rootId = f.space) => ({
+          page: await code('GET', `page-shares/${f.rowPage}`),
+          database: await code(
+            'GET',
+            `page-shares/${f.given}/databases/${f.table}`
+          ),
+          row: await code(
+            'GET',
+            `page-shares/${f.record}/shared-record?rootId=${rootId}&databaseId=${f.table}`
+          ),
+        });
+        const saves = async (rootId = f.space) => {
+          const document = await database
+            .selectFrom('documents')
+            .select('revision')
+            .where('id', '=', f.rowPage)
+            .executeTakeFirst();
+          return {
+            page: await code('PUT', `page-shares/${f.rowPage}`, {
+              rootId,
+              revision: document?.revision ?? null,
+              content: {
+                type: 'rich_text',
+                blocks: {
+                  note: {
+                    id: 'note',
+                    parentId: f.rowPage,
+                    type: 'paragraph',
+                    index: 'a0',
+                    content: [{ type: 'text', text: generateId(IdType.Page) }],
+                  },
+                },
+              },
+            }),
+            row: await code('PATCH', `page-shares/${f.record}/shared-record`, {
+              rootId,
+              databaseId: f.table,
+              expectedRevision: (await fetchNode(f.record))!.revision,
+              name: generateId(IdType.Page),
+              fields: {},
+            }),
+          };
+        };
+        const sync = async (rootId = f.space) =>
+          (
+            await ask('POST', 'partial-sync/v1', { rootId, stream: 'nodes' })
+          ).json<{ status: string; items?: { id: string }[] }>();
+        const roots = async () =>
+          (await ask('GET', 'partial-sync/v1/roots')).json<{
+            roots: { rootId: string; anchors: string[] }[];
+          }>().roots;
+        const move = async (
+          nodeId: string,
+          originalParentId: string,
+          parentId: string
+        ) => {
+          const send = (phase: string, payload: object) =>
+            app.inject({
+              method: 'POST',
+              url: `${base}/space-moves/${phase}`,
+              headers: f.manager.headers,
+              payload,
+            });
+          const candidate = { nodeId, originalParentId, parentId };
+          const preview = await send('preview', candidate);
+          expect(preview.statusCode, preview.body).toBe(200);
+          const moved = await send('apply', {
+            candidate,
+            shares: 'keep',
+            approval: preview.json<{ approval: string }>().approval,
+          });
+          expect(moved.statusCode, moved.body).toBe(200);
+        };
+        const open = { page: 200, database: 200, row: 200 };
+        const closed = { page: 404, database: 404, row: 404 };
+        const saved = { page: 200, row: 200 };
+        const denied = { page: 403, row: 403 };
+        const expectClosed = async () => {
+          const before = (await fetchNode(f.record))!.revision;
+          for (const rootId of [f.space, elsewhere]) {
+            expect(await reads(rootId)).toEqual(closed);
+            expect(await saves(rootId)).toEqual(denied);
+          }
+          expect((await fetchNode(f.record))!.revision).toBe(before);
+        };
+
+        await reachBelow();
+        expect(await reads()).toEqual(open);
+        expect(await saves()).toEqual(saved);
+
+        // A part of it moves out. The rest stays as it was.
+        await move(f.folder, f.given, elsewhere);
+        await expectClosed();
+        expect(await consents()).toEqual([f.space]);
+        expect(await roots()).toMatchObject([
+          { rootId: f.space, anchors: [f.given] },
+        ]);
+        expect((await sync()).items?.map(({ id }) => id)).toEqual([f.given]);
+        expect(await sync(elsewhere)).toEqual({ status: 'unavailable' });
+        await move(f.folder, elsewhere, f.given);
+        expect(await reads()).toEqual(open);
+        expect(await saves()).toEqual(saved);
+
+        // All of it moves, with its shares. The reach below ends there.
+        const expectEnded = async () => {
+          await expectClosed();
+          expect(await roots()).toEqual([]);
+          for (const rootId of [f.space, elsewhere])
+            expect(await sync(rootId)).toEqual({ status: 'unavailable' });
+        };
+        await move(f.given, f.space, elsewhere);
+        expect(await consents()).toEqual([]);
+        await expectEnded();
+        expect(await code('GET', `page-shares/${f.given}`)).toBe(200);
+
+        // A confirmation for the Space it has left opens nothing by itself.
+        if (kind === 'person')
+          await database
+            .updateTable('page_shares')
+            .set({ partial_sync_root_id: f.space })
+            .where('page_id', '=', f.given)
+            .execute();
+        else
+          await database
+            .insertInto('group_partial_sync_consents')
+            .values({ group_id: groupId, page_id: f.given, root_id: f.space })
+            .execute();
+        await expectEnded();
+
+        // Nor does it come back with the page.
+        await move(f.given, elsewhere, f.space);
+        expect(await consents()).toEqual([]);
+        await expectEnded();
+        await reachBelow();
+        expect(await reads()).toEqual(open);
+        expect(await saves()).toEqual(saved);
+      } finally {
+        config.partialPageSync = original;
+      }
+    }
+  );
+
   it('keeps the reach of every share that did not ask for more', async () => {
     const f = await setup();
     await database
