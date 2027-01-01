@@ -28,6 +28,7 @@ export const accessChangeKinds = [
   'download_limit',
   'verification_mode',
   'ip_restriction',
+  'sign_in_provider',
   'server_operator',
   'location',
 ] as const;

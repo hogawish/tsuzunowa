@@ -3,6 +3,7 @@ import {
   ServerBrowserStorage,
   ServerIntegrationsConfig,
   ServerNotice,
+  ServerSignInProvider,
 } from '@colanode/core';
 
 export type ServerAccountAttributes = {
@@ -19,6 +20,7 @@ export type ServerAttributes = {
   pathPrefix?: string | null;
   insecure?: boolean;
   account?: ServerAccountAttributes;
+  signInProvider?: ServerSignInProvider;
   sha?: string | null;
   integrations?: ServerIntegrationsConfig;
   /** Nobody can sign in until the first operator has registered. */

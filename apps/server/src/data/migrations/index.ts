@@ -82,6 +82,7 @@ import { createServerOperatorVisits } from './00094-create-server-operator-visit
 import { holdSyncPositions } from './00095-hold-sync-positions';
 import { createDeletedNodes } from './00100-create-deleted-nodes';
 import { addUpdateReceivedAt } from './00101-add-update-received-at';
+import { createSignInProvider } from './00102-create-sign-in-provider';
 import { createAccountCaseRepairs } from './00108-account-case-repairs';
 
 export const databaseMigrations: Record<string, Migration> = {
@@ -172,5 +173,6 @@ export const databaseMigrations: Record<string, Migration> = {
   '00095_hold_sync_positions': holdSyncPositions,
   '00100_create_deleted_nodes': createDeletedNodes,
   '00101_add_update_received_at': addUpdateReceivedAt,
+  '00102_create_sign_in_provider': createSignInProvider,
   '00108_account_case_repairs': createAccountCaseRepairs,
 };

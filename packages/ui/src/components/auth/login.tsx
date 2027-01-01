@@ -2,10 +2,16 @@ import { useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
-import { LoginOutput } from '@colanode/core';
+import type {
+  LoginOutput,
+  LoginSuccessOutput,
+  ProviderLinkNeeded,
+} from '@colanode/core';
 import { LoginForm } from '@colanode/ui/components/auth/email-login-form';
 import { EmailVerifyForm } from '@colanode/ui/components/auth/email-verify-form';
 import { GoogleLogin } from '@colanode/ui/components/auth/google-login';
+import { ProviderLink } from '@colanode/ui/components/auth/provider-link';
+import { ProviderLogin } from '@colanode/ui/components/auth/provider-login';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useAuth } from '@colanode/ui/contexts/auth';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
@@ -18,13 +24,35 @@ type LoginState =
       type: 'verify';
       id: string;
       expiresAt: string;
-    };
+    }
+  | { type: 'link'; needed: ProviderLinkNeeded };
+
+const titles = {
+  login: [
+    'Login to your account',
+    'Enter your email and password to login to your account',
+  ],
+  verify: ['Verify your email', 'Enter the code sent to your email'],
+  link: ['Is this your account?', 'You have to confirm this only once'],
+} as const;
 
 export const Login = () => {
   const navigate = useNavigate();
   const auth = useAuth();
 
   const [state, setState] = useState<LoginState>({ type: 'login' });
+  const provider = auth.server.attributes.signInProvider;
+  const onlyProvider = provider?.otherWays === false;
+
+  const enter = (output: LoginSuccessOutput) => {
+    const workspace = output.workspaces[0];
+    if (workspace)
+      void navigate({
+        to: '/workspace/$userId',
+        params: { userId: workspace.user.id },
+      });
+    else void navigate({ to: '/create' });
+  };
 
   const { mutate: mutateEmailLogin, isPending: isEmailLoginPending } =
     useMutation();
@@ -142,18 +170,31 @@ export const Login = () => {
     <div className="flex flex-col gap-6 w-full">
       <div className="flex flex-col gap-2 text-center">
         <h1 className="text-2xl font-semibold tracking-tight">
-          {state.type === 'login'
-            ? 'Login to your account'
-            : 'Verify your email'}
+          {titles[state.type][0]}
         </h1>
         <p className="text-sm text-muted-foreground">
-          {state.type === 'login'
-            ? 'Enter your email and password to login to your account'
-            : 'Enter the code sent to your email'}
+          {onlyProvider && state.type === 'login'
+            ? `This server uses ${provider.name}`
+            : titles[state.type][1]}
         </p>
       </div>
       <div className="flex flex-col gap-6">
-        {state.type === 'login' && (
+        {state.type === 'login' && onlyProvider && (
+          <ProviderLogin
+            server={auth.server}
+            onLink={(needed) => setState({ type: 'link', needed })}
+            onSuccess={enter}
+          />
+        )}
+        {state.type === 'link' && (
+          <ProviderLink
+            server={auth.server}
+            needed={state.needed}
+            onSuccess={enter}
+            onBack={() => setState({ type: 'login' })}
+          />
+        )}
+        {state.type === 'login' && !onlyProvider && (
           <>
             <LoginForm
               onSubmit={handleLoginSubmit}
@@ -163,6 +204,11 @@ export const Login = () => {
               context="login"
               onLogin={handleGoogleLogin}
               isPending={isGoogleLoginPending}
+            />
+            <ProviderLogin
+              server={auth.server}
+              onLink={(needed) => setState({ type: 'link', needed })}
+              onSuccess={enter}
             />
             <Button
               variant="link"

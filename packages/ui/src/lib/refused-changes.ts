@@ -65,6 +65,7 @@ export const addRefusedChanges = (
 ): boolean => {
   const undeleted: string[] = [];
   const files: string[] = [];
+  const gone: string[] = [];
   const settled: string[] = [];
   let isAdded = false;
 
@@ -79,6 +80,11 @@ export const addRefusedChanges = (
     }
     if (change.type === 'node.delete') {
       undeleted.push(describeNode(change.node));
+      settled.push(id);
+      continue;
+    }
+    if (change.type === 'node.undelete') {
+      gone.push(describeNode(change.node));
       settled.push(id);
       continue;
     }
@@ -138,6 +144,13 @@ export const addRefusedChanges = (
       undeleted.length === 1
         ? `Could not delete ${undeleted[0]}.`
         : 'Some items could not be deleted and are back.'
+    );
+  if (gone.length > 0)
+    toast.error(
+      gone.length === 1
+        ? `Could not undo deleting ${gone[0]}. The server had already deleted it. You can restore it from Trash.`
+        : 'Could not undo deleting some items. The server had already deleted them. You can restore them from Trash.',
+      { duration: Infinity, closeButton: true }
     );
   if (files.length > 0)
     toast.error(

@@ -262,6 +262,8 @@ const Review = ({
               </>
             )}
             <ProofForm
+              accountId={accountId}
+              action="ip-restriction"
               verification={settings.verification}
               disabled={isPending}
               label={
