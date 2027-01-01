@@ -23,6 +23,7 @@ export default defineConfig({
   entry: {
     index: 'src/index.ts',
     'account-suspensions': 'src/commands/account-suspensions.ts',
+    'account-case-repair': 'src/commands/account-case-repair.ts',
     'server-operators': 'src/commands/server-operators.ts',
     'operator-sign-in-link': 'src/commands/operator-sign-in-link.ts',
     'setup-link': 'src/commands/setup-link.ts',

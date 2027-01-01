@@ -69,6 +69,7 @@ import {
   nodeTimingEnabled,
 } from '@colanode/server/lib/node-create-timing';
 import { readStates } from '@colanode/server/lib/node-states';
+import type { NodeToChange } from '@colanode/server/lib/nodes-ahead';
 import {
   deleteStoredFile,
   deleteUploadRow,
@@ -616,7 +617,8 @@ export const publishNodeUpdate = ({
 /**
  * Brings what a device wrote before it knew of a change of a column's type to
  * the column as it is now. `isCurrent` says, once the write holds the Space,
- * whether the columns it was read with are still the ones there.
+ * whether the columns it was read with are still the ones there. That needs no
+ * look when the database is in the tree and the write compares the tree.
  */
 export const adaptLateAttributes = async (
   before: NodeAttributes | null,
@@ -624,9 +626,14 @@ export const adaptLateAttributes = async (
   tree: SelectNode[]
 ): Promise<{
   attributes: NodeAttributes;
+  isInTree: boolean;
   isCurrent: (trx: Transaction<DatabaseSchema>) => Promise<boolean>;
 }> => {
-  const asIs = { attributes: after, isCurrent: async () => true };
+  const asIs = {
+    attributes: after,
+    isInTree: false,
+    isCurrent: async () => true,
+  };
   if (after.type === 'database') {
     if (before?.type !== 'database') return asIs;
     const fields = adaptLateFields(before.fields, after.fields);
@@ -638,8 +645,8 @@ export const adaptLateAttributes = async (
 
   const databaseId =
     after.type === 'record' ? after.databaseId : after.parentId;
-  const node =
-    tree.find(({ id }) => id === databaseId) ?? (await fetchNode(databaseId));
+  const above = tree.find(({ id }) => id === databaseId);
+  const node = above ?? (await fetchNode(databaseId));
   if (node?.attributes.type !== 'database') return asIs;
   const { fields } = node.attributes;
   let attributes: NodeAttributes = after;
@@ -664,6 +671,7 @@ export const adaptLateAttributes = async (
   }
   return {
     attributes,
+    isInTree: above !== undefined,
     isCurrent: async (trx) => {
       const current = await trx
         .selectFrom('nodes')
@@ -965,7 +973,7 @@ export const applyNodeEdit = async (
   tree: SelectNode[],
   ydoc: YDoc,
   mutation: UpdateNodeMutationData,
-  isHeld = false
+  isParentAllowed = false
 ) => {
   const previousAttributes = ydoc.getObject<NodeAttributes>();
   const previousMetadata = previousAttributes.metadata;
@@ -975,7 +983,7 @@ export const applyNodeEdit = async (
   let attributes = ydoc.getObject<NodeAttributes>();
   if (
     !canClientWriteAttributes(previousAttributes, attributes) ||
-    !(await canWriteNodeAttributes(workspace.id, attributes, isHeld))
+    !(await canWriteNodeAttributes(workspace.id, attributes, isParentAllowed))
   ) {
     return 'refused';
   }
@@ -1034,14 +1042,47 @@ export const applyNodeEdit = async (
     !(await canNameDatabase(workspace, previousAttributes, attributes))
   )
     return 'refused';
-  return { attributes, update, isCurrent: late.isCurrent };
+  return { ...late, attributes, update };
+};
+
+/**
+ * Saves a change to a node that was read ahead. False if that did not work
+ * out for any reason. Nothing is refused on what was read ahead, so the
+ * change then has to go through `updateNodeFromMutation`.
+ */
+export const updateNodeReadAhead = async (
+  workspace: WorkspaceContext,
+  mutation: UpdateNodeMutationData,
+  known: NodeToChange
+): Promise<boolean> => {
+  const result = await tryUpdateNodeFromMutation(workspace, mutation, known);
+  return result.type === 'success' && result.output === MutationStatus.OK;
+};
+
+/**
+ * True, as part of a write, if a node is still in the same places and none of
+ * these have changed. Who may write a node follows from what it is in.
+ */
+const isTreeCurrent = (tree: SelectNode[]) => {
+  const nodeId = tree[tree.length - 1]!.id;
+  const above = tree
+    .slice(0, -1)
+    .map(({ id, revision }) => `${id}:${revision}`);
+  return sql<boolean>`array(
+    select above.id || ':' || above.revision
+    from node_paths
+    join nodes above on above.id = node_paths.ancestor_id
+    where node_paths.descendant_id = ${nodeId} and above.id <> ${nodeId}
+    order by node_paths.level desc
+  ) = ${above}::text[]`;
 };
 
 const tryUpdateNodeFromMutation = async (
   workspace: WorkspaceContext,
-  mutation: UpdateNodeMutationData
+  mutation: UpdateNodeMutationData,
+  known?: NodeToChange
 ): Promise<ConcurrentUpdateResult<MutationStatus>> => {
-  const tree = await fetchNodeTree(mutation.nodeId);
+  const tree = known?.tree ?? (await fetchNodeTree(mutation.nodeId));
   if (tree.length === 0) {
     const status = await editDeletedNode(workspace, mutation);
     return status === null
@@ -1060,13 +1101,16 @@ const tryUpdateNodeFromMutation = async (
   if (await isBeingDeleted(tree))
     return { type: 'success', output: MutationStatus.INTERNAL_SERVER_ERROR };
 
-  const nodeUpdates = await fetchNodeUpdates(mutation.nodeId);
+  const nodeUpdates =
+    known?.updates ?? (await fetchNodeUpdates(mutation.nodeId));
   const edit = await applyNodeEdit(
     workspace,
     node,
     tree,
     new YDoc(nodeUpdates.map(({ data }) => data)),
-    mutation
+    mutation,
+    // Read ahead only if it is outside of conversations, with all above it.
+    known !== undefined
   );
   if (edit === 'moved') {
     // The hierarchy can change between the tree read and the state read.
@@ -1114,7 +1158,7 @@ const tryUpdateNodeFromMutation = async (
       if (!createdNodeUpdate) {
         throw new Error('Failed to create node update');
       }
-      if (!(await edit.isCurrent(trx)))
+      if (!edit.isInTree && !(await edit.isCurrent(trx)))
         throw new Error('The columns of the database changed');
 
       const updatedNode = await trx
@@ -1129,6 +1173,7 @@ const tryUpdateNodeFromMutation = async (
         .where('id', '=', mutation.nodeId)
         .where('workspace_id', '=', workspace.id)
         .where('revision', '=', node.revision)
+        .where(isTreeCurrent(tree))
         .executeTakeFirst();
 
       if (!updatedNode) {
