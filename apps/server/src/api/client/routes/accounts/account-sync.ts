@@ -13,6 +13,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { getPageRoles, readUserGrants } from '@colanode/server/lib/groups';
+import { readServerInstanceId } from '@colanode/server/lib/server-instance';
 
 export const accountSyncRoute: FastifyPluginCallbackZod = (
   instance,
@@ -134,6 +135,7 @@ export const accountSyncRoute: FastifyPluginCallbackZod = (
           avatar: account.avatar,
         },
         workspaces: workspaceOutputs,
+        serverInstanceId: await readServerInstanceId(),
       };
 
       return output;

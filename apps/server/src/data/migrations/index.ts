@@ -83,6 +83,7 @@ import { holdSyncPositions } from './00095-hold-sync-positions';
 import { createDeletedNodes } from './00100-create-deleted-nodes';
 import { addUpdateReceivedAt } from './00101-add-update-received-at';
 import { createSignInProvider } from './00102-create-sign-in-provider';
+import { createServerInstance } from './00103-create-server-instance';
 import { addShareEverything } from './00105-add-share-everything';
 import { addPartialSyncConsent } from './00106-partial-sync-consent';
 
@@ -175,6 +176,7 @@ export const databaseMigrations: Record<string, Migration> = {
   '00100_create_deleted_nodes': createDeletedNodes,
   '00101_add_update_received_at': addUpdateReceivedAt,
   '00102_create_sign_in_provider': createSignInProvider,
+  '00103_create_server_instance': createServerInstance,
   '00105_add_share_everything': addShareEverything,
   '00106_partial_sync_consent': addPartialSyncConsent,
 };

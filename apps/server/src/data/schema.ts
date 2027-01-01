@@ -897,6 +897,11 @@ export interface DatabaseSchema {
     next: JSONColumnType<IpRestrictionState, string, string>;
     changed_at: Generated<Date>;
   };
+  /** Which server this is. See migration 00103. */
+  server_instance: {
+    id: number;
+    instance_id: string;
+  };
   server_notice: {
     id: number;
     message: string;

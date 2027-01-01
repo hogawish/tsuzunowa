@@ -95,6 +95,8 @@ export const serverNoticeSchema = z.object({
 export type ServerNotice = z.infer<typeof serverNoticeSchema>;
 
 export const serverConfigSchema = z.object({
+  /** Differs when another server has taken over the address of this one. */
+  instanceId: z.string().optional(),
   appearance: serverAppearanceSchema.optional(),
   notice: serverNoticeSchema.optional(),
   browserStorage: serverBrowserStorageSchema.optional(),
