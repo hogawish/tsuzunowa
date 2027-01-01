@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
-import { sharedRecordFieldValueTypes } from '@colanode/core';
 
+import { sharedRecordFieldValueTypes } from '@colanode/core';
 import { FieldAddButton } from '@colanode/ui/components/databases/fields/field-add-button';
 import { KeptValueMark } from '@colanode/ui/components/records/kept-value-mark';
 import { RecordAvatar } from '@colanode/ui/components/records/record-avatar';

@@ -5,6 +5,7 @@ import {
   FieldAttributes,
   NodeRole,
 } from '@colanode/core';
+import type { SharedRows } from '@colanode/ui/lib/shared-rows';
 
 interface DatabaseContext {
   id: string;
@@ -16,7 +17,12 @@ interface DatabaseContext {
   canCreateRecord: boolean;
   role: NodeRole;
   shared?: boolean;
-  partialShare?: { rootId: string; canEdit: boolean };
+  partialShare?: {
+    rootId: string;
+    canEdit: boolean;
+    reload: () => void;
+    saved: SharedRows['saved'];
+  };
   rootId: string;
   toggleLock: () => void;
 }

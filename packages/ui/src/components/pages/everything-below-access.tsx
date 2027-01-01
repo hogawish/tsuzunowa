@@ -19,7 +19,7 @@ const OutsideReach = ({
     <p className="text-muted-foreground">
       {`Let ${name} view everything below ${pageName}, including what is added later.`}
       {role === 'editor' &&
-        ` “${shareRoleNames[role]}” applies to this page and its child pages, not to folders, databases and rows.`}
+        ` With “${shareRoleNames[role]}” they can change the text of pages and the titles and values of rows, but not add or delete them.`}
     </p>
   );
 };

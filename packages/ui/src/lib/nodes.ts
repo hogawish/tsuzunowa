@@ -17,12 +17,32 @@ import {
   NodeReaction,
 } from '@colanode/client/types';
 import { extractNodeCollaborators, Node } from '@colanode/core';
+import type { SaveSharedRecord } from '@colanode/ui/contexts/record';
 import { noteWhenLeaving } from '@colanode/ui/lib/left-changes';
 import { describeNode } from '@colanode/ui/lib/node-changes';
 import { reportUndone } from '@colanode/ui/lib/unsaved-changes';
-import type { SaveSharedRecord } from '@colanode/ui/contexts/record';
 
-export const applySharedRecordTransaction = async (
+// Several boxes of one row save on their own. They wait for each other, and go
+// on from what this screen has saved itself, so that only what somebody else
+// has changed is a conflict.
+const savedRevisions = new WeakMap<object, Map<string, string>>();
+const savesOfCollection = new WeakMap<object, Promise<unknown>>();
+
+export const applySharedRecordTransaction = (
+  transaction: TransactionWithMutations<LocalNode, OperationType>,
+  save: SaveSharedRecord
+) => {
+  const { collection } = transaction.mutations[0];
+  const run = () => saveSharedRecords(transaction, save);
+  const saved = (savesOfCollection.get(collection) ?? Promise.resolve()).then(
+    run,
+    run
+  );
+  savesOfCollection.set(collection, saved);
+  return saved;
+};
+
+const saveSharedRecords = async (
   transaction: TransactionWithMutations<LocalNode, OperationType>,
   save: SaveSharedRecord
 ) => {
@@ -42,15 +62,18 @@ export const applySharedRecordTransaction = async (
         .filter((key) => !isEqual(original.fields[key], modified.fields[key]))
         .map((key) => [key, modified.fields[key] ?? null])
     );
+    const own = savedRevisions.get(collection) ?? new Map<string, string>();
+    savedRevisions.set(collection, own);
+    let expectedRevision = original.serverRevision;
+    for (let next; (next = own.get(expectedRevision)); )
+      expectedRevision = next;
     // Clearing a converted field updates its older IDs on the server too.
     const revision = await save({
-      expectedRevision: original.serverRevision,
+      expectedRevision,
       ...(original.name !== modified.name && { name: modified.name }),
       fields,
     });
-    collection.update(modified.id, (draft) => {
-      draft.serverRevision = revision;
-    });
+    if (revision !== expectedRevision) own.set(expectedRevision, revision);
   }
 };
 

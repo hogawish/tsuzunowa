@@ -7,12 +7,18 @@ import { NodeContext } from '@colanode/ui/contexts/node';
 import { RollupProvider } from '@colanode/ui/contexts/rollups';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useArchivedContents } from '@colanode/ui/hooks/use-archived-contents';
+import type { SharedRows } from '@colanode/ui/lib/shared-rows';
 
 interface DatabaseProps {
   database: LocalDatabaseNode;
   role: NodeRole;
   shared?: boolean;
-  partialShare?: { rootId: string; canEdit: boolean };
+  partialShare?: {
+    rootId: string;
+    canEdit: boolean;
+    reload: () => void;
+    saved: SharedRows['saved'];
+  };
   /** The rollups of a shared database, which holds none of the rows behind. */
   rollups?: RollupResults;
   children: ReactNode;

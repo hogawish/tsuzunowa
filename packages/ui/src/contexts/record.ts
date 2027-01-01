@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react';
 
-import { FieldValue } from '@colanode/core';
 import type { SharedRecordPatch } from '@colanode/client/mutations';
+import { FieldValue } from '@colanode/core';
 
 export type SaveSharedRecord = (
   patch: Omit<SharedRecordPatch, 'rootId' | 'databaseId'>

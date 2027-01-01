@@ -1,10 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react';
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { Link } from '@tanstack/react-router';
+import { useEffect, useState, type ReactNode } from 'react';
 
-import type { PageExportSnapshot } from '@colanode/core';
 import type { SharedRecordView } from '@colanode/client/mutations';
-import type { SaveSharedRecord } from '@colanode/ui/contexts/record';
+import type { PageExportSnapshot } from '@colanode/core';
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
 import { RecordAttributes } from '@colanode/ui/components/records/record-attributes';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
@@ -15,6 +14,7 @@ import {
   DialogTrigger,
 } from '@colanode/ui/components/ui/dialog';
 import { useDatabase } from '@colanode/ui/contexts/database';
+import type { SaveSharedRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 export const SharedRecordDialog = ({
@@ -64,13 +64,17 @@ export const SharedRecordDialog = ({
             if (!result.success) throw new Error(result.error.message);
             if (result.output.action !== 'edit-shared-record')
               throw new Error('Could not save the record.');
-            return result.output.revision;
+            const { revision } = result.output;
+            database.partialShare?.saved(recordId, patch, revision);
+            return revision;
           } catch (cause) {
             setError(
               cause instanceof Error
                 ? cause.message
                 : 'Could not save the record.'
             );
+            // Shows what is stored now, next to what was not saved.
+            database.partialShare?.reload();
             throw cause;
           }
         }
