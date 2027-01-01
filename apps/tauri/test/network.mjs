@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { startApp } from './screen.mjs';
+import { serversOf, startApp } from './screen.mjs';
 
 const seconds = Number(process.argv[2] ?? 45);
 const folder = mkdtempSync(join(tmpdir(), 'tsuzunowa-network-'));
@@ -30,9 +30,9 @@ const web = createServer((_, response) => {
 });
 await new Promise((done) => web.listen(0, 'localhost', done));
 const origin = `http://localhost:${web.address().port}`;
-mkdirSync(join(folder, 'servers'));
+mkdirSync(serversOf(folder), { recursive: true });
 writeFileSync(
-  join(folder, 'servers/servers.json'),
+  join(serversOf(folder), 'servers.json'),
   JSON.stringify({ servers: [{ id: 'a', origin }] })
 );
 const app = await startApp(folder, {

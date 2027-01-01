@@ -1,20 +1,24 @@
 // Uses the installed app: `node test/installed.mjs write`, and after it was
-// installed again `node test/installed.mjs read`. It writes to the libraries
+// installed again `node test/installed.mjs read`. To update from 0.0.3, it is
+// `old` with that one and `updated` with the new one. It writes to the libraries
 // of whoever runs it, so it only runs on a build machine.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   realpathSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { startApp } from './screen.mjs';
+import { serversOf, startApp } from './screen.mjs';
 
 assert.ok(
   process.env.CI && process.env.TSUZUNOWA_PROGRAM,
@@ -62,10 +66,11 @@ const problems = [];
 const close = async () => {
   problems.push(...app.problems);
   await app.close();
+  app = undefined;
 };
 const done = (text) => console.log(`ok: ${text}`);
 
-const write = async () => {
+const make = async () => {
   await app.click('input', 'Name of the new workspace');
   await app.type('試しの書庫');
   await app.click('button', 'Create');
@@ -84,6 +89,10 @@ const write = async () => {
   await visible('button', 'Home options');
   await hasEverything();
   done('they are there after closing and opening');
+};
+
+const write = async () => {
+  await make();
 
   // What tests use to answer dialogs must not be in a release build.
   const refused = await app.evaluate(
@@ -127,20 +136,85 @@ const write = async () => {
   done('restored it from the file');
 };
 
+// Its page says what an earlier visit left in the web view.
+const origin = 'http://localhost:19719';
+const serve = async () => {
+  const said = [];
+  const server = createServer((request, response) => {
+    if (request.url.startsWith('/had/')) said.push(request.url.slice(5));
+    response.setHeader('Content-Type', 'text/html');
+    response.end(
+      `<title>Server</title><script>
+        const had = localStorage.kept ?? 'nothing';
+        localStorage.kept = 'this';
+        if (location.pathname === '/') fetch('/had/' + had);
+      </script>`
+    );
+  });
+  await new Promise((done) => server.listen(19719, 'localhost', done));
+  return async () => {
+    for (let tries = 0; !said.length; tries++) {
+      assert.ok(tries < 300, 'The server was not opened.');
+      await sleep(100);
+    }
+    return said[0];
+  };
+};
+
+/** 0.0.3 opened servers with a second program, which is left open here. */
+const connect = async () => {
+  const visited = await serve();
+  mkdirSync(serversOf(folder), { recursive: true });
+  writeFileSync(
+    join(serversOf(folder), 'servers.json'),
+    JSON.stringify({ servers: [{ id: 'a', origin }] })
+  );
+  const second = join(
+    dirname(process.env.TSUZUNOWA_PROGRAM),
+    'tsuzunowa-server.exe'
+  );
+  spawn(second, ['--server', 'a'], { detached: true, stdio: 'ignore' }).unref();
+  assert.equal(await visited(), 'nothing');
+  // The web view writes it to the disk after some seconds.
+  await sleep(10_000);
+  done('the second program opened a server');
+};
+
+const isConnected = async () => {
+  const visited = await serve();
+  const servers = await app.evaluate(
+    `window.__TAURI__.core.invoke('servers_list')`
+  );
+  assert.deepEqual(
+    servers.map((server) => [server.id, server.origin]),
+    [['a', origin]]
+  );
+  await app.evaluate(
+    `window.__TAURI__.core.invoke('server_open', { id: 'a' })`
+  );
+  assert.equal(await visited(), 'this');
+  done('the server is in the list, with what it kept on this device');
+};
+
 let failure;
 try {
   if (step === 'write') await write();
-  else {
+  else if (step === 'old') {
+    await make();
+    await close();
+    await connect();
+  } else {
     await visible('button', 'Home options');
     await hasEverything();
     done('the library is there after installing again');
+    if (step === 'updated') await isConnected();
   }
 } catch (error) {
   failure = error;
-  const text = await app.evaluate('document.body.innerText').catch(() => '');
-  console.log(text.slice(0, 2000));
+  const text = await app?.evaluate('document.body.innerText').catch(() => '');
+  console.log(text?.slice(0, 2000));
 }
-await close();
+if (app) await close();
 if (problems.length) console.log('reported by the page:', problems);
 console.log(failure ?? `${step} passed`);
 process.exit(failure || problems.length ? 1 : 0);

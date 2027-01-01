@@ -17,6 +17,12 @@ if (program && !process.env.CI) throw new Error('Not a build machine.');
 if (!process.env.CI && !process.env.TSUZUNOWA_ASIDE)
   throw new Error('Start it with: node test/aside.mjs <test>');
 
+/** Where the app keeps its list of servers. A release build has one place. */
+export const serversOf = (folder) =>
+  program
+    ? join(process.env.APPDATA, 'Tsuzunowa Servers')
+    : join(folder, 'servers');
+
 /** A debug build puts its windows beside the screen, where they would rest. */
 export const awake =
   '--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling';
@@ -54,12 +60,14 @@ export const startApp = async (
   const more = `--remote-debugging-port=${port} ${awake} ${args}`;
   // The runners of GitHub work as an administrator, and WebView2 then takes
   // such arguments from a policy of the machine only.
-  if (program && process.env.GITHUB_ACTIONS === 'true') {
+  const hasPolicy = program && process.env.GITHUB_ACTIONS === 'true';
+  const policy = (action, ...rest) => {
     const key =
       'HKLM\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
-    const value = ['/v', basename(program), '/t', 'REG_SZ', '/d', more];
-    execFileSync('reg', ['add', key, ...value, '/f'], { windowsHide: true });
-  }
+    const args = [action, key, '/v', basename(program), ...rest, '/f'];
+    execFileSync('reg', args, { windowsHide: true });
+  };
+  if (hasPolicy) policy('add', '/t', 'REG_SZ', '/d', more);
   // One that is still closing, or left over from another test, would answer in
   // place of this one.
   const isTaken = () =>
@@ -101,6 +109,8 @@ export const startApp = async (
       ({ type, url }) => type === 'page' && !isOther(url)
     )?.webSocketDebuggerUrl;
   }
+  // It would also apply to the web view of a server that is opened later.
+  if (hasPolicy) policy('delete');
 
   const socket = new WebSocket(address);
   await new Promise((done) => socket.addEventListener('open', done));

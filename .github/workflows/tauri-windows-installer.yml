@@ -2,6 +2,8 @@ name: Trial - Windows app with libraries
 
 # Runs for this branch only. It builds an installer and tries it on the runner.
 # Nothing is released, and the file is gone after a few days.
+# With [update only] in the message of the last commit, it only tries to update
+# to the installer of NEW_RUN, without a build or the hour of the network.
 on:
   push:
     branches:
@@ -17,6 +19,7 @@ concurrency:
 jobs:
   installer:
     name: Build and try the installer
+    if: ${{ !contains(github.event.head_commit.message, '[update only]') }}
     runs-on: windows-latest
     timeout-minutes: 50
     steps:
@@ -118,6 +121,103 @@ jobs:
           if ($kept.Count -eq 0) { throw 'Removing the app removed the libraries.' }
           'Removed, and the libraries are still there:'
           $kept | Format-Table FullName, Length
+
+  update:
+    name: Update from 0.0.3
+    needs: installer
+    if: ${{ !cancelled() && needs.installer.result != 'failure' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      # Their files are gone after three days.
+      OLD_RUN: '52948321203'
+      NEW_RUN: '53134691050'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Public notebooks of the library that reads them (MPL-2.0).
+      - name: Get sample notebooks
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: msiemens/onenote.rs
+          ref: 11026f2f811250eaa288529a7b8e2effb7a88766
+          path: samples
+          sparse-checkout: crates/parser/tests/samples
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: '.node-version'
+
+      - name: Get the installer of 0.0.3
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: tsuzunowa-windows-trial
+          path: old
+          run-id: ${{ env.OLD_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: Get the new installer
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: tsuzunowa-windows-trial
+          path: new
+          run-id: ${{ needs.installer.result == 'success' && github.run_id || env.NEW_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: Use 0.0.3, update and use it again
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:LOCALAPPDATA 'Tsuzunowa'
+          $env:TSUZUNOWA_PROGRAM = Join-Path $folder 'tsuzunowa.exe'
+          $second = Join-Path $folder 'tsuzunowa-server.exe'
+          function Install($from, $version) {
+            $install = Start-Process (Get-ChildItem "$from/*.exe") -ArgumentList '/S' -Wait -PassThru
+            if ($install.ExitCode -ne 0) { throw "The installer ended with $($install.ExitCode)." }
+            $found = (Get-Item $env:TSUZUNOWA_PROGRAM).VersionInfo.ProductVersion
+            if ($found -ne $version) { throw "This is $found, not $version." }
+            "Installed $found"
+          }
+
+          Install old '0.0.3'
+          if (-not (Test-Path $second)) { throw '0.0.3 has no second program.' }
+          node apps/tauri/test/installed.mjs old
+          if ($LASTEXITCODE -ne 0) { throw '0.0.3 could not be used.' }
+          if (-not (Get-Process tsuzunowa-server -ErrorAction Ignore)) { throw 'The second program is not open.' }
+
+          Install new (Get-Content apps/tauri/src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          if (Get-Process tsuzunowa-server -ErrorAction Ignore) { throw 'The second program is still open.' }
+          if (Test-Path $second) { throw 'The second program is still there.' }
+          $link = 'HKCU:/Software/Classes/tsuzunowa/shell/open/command'
+          if ((Get-ItemProperty $link).'(default)' -ne "`"$env:TSUZUNOWA_PROGRAM`" --start") { throw 'The link does not lead to the app.' }
+          node apps/tauri/test/installed.mjs updated
+          if ($LASTEXITCODE -ne 0) { throw 'Something is not there after the update.' }
+
+      - name: Convert a notebook with the installed converter
+        shell: pwsh
+        run: |
+          $converter = Join-Path $env:LOCALAPPDATA 'Tsuzunowa/tsuzunowa-onenote-import.exe'
+          & $converter 'samples/crates/parser/tests/samples/New Section Group' converted.zip
+          if ($LASTEXITCODE -ne 0) { throw 'It was not converted.' }
+          Expand-Archive converted.zip converted
+          $nodes = (Get-Content converted/tsuzunowa.json -Raw | ConvertFrom-Json).nodes
+          $nodes.name
+          if ($nodes.Count -ne 6) { throw "It has $($nodes.Count) pages." }
+
+      # The record of an hour is another job. This one shows that it can be made.
+      - name: Record the network for a minute
+        shell: pwsh
+        run: |
+          $env:TSUZUNOWA_PROGRAM = Join-Path $env:LOCALAPPDATA 'Tsuzunowa/tsuzunowa.exe'
+          node apps/tauri/test/network.mjs 60
+          if ($LASTEXITCODE -ne 0) { throw 'It asked for something outside, or there is no record.' }
 
   network:
     name: Record the network for an hour
