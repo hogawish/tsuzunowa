@@ -75,6 +75,7 @@ import {
   nodeCatchUpPageSize,
   NodeStatesInput,
   NodeStatesOutput,
+  type NodeState,
   nodeStatesPageSize,
 } from '@colanode/core';
 import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
@@ -278,9 +279,6 @@ export class NodeService {
   ): Promise<Map<string, SelectNodeState>> {
     const result = new Map<string, SelectNodeState>();
     const ids = [...new Set(nodeIds)];
-    const scheduler = inBackground
-      ? this.workspace.account.app.syncScheduler
-      : undefined;
 
     for (let index = 0; index < ids.length; index += nodeStatesPageSize) {
       const batch = ids.slice(index, index + nodeStatesPageSize);
@@ -291,31 +289,47 @@ export class NodeService {
         })
         .json<NodeStatesOutput>();
 
-      // Each write to the disk takes far longer than storing a few rows more.
-      for (let at = 0; at < response.states.length; at += MAX_CREATE_BATCH) {
-        const rows = response.states.slice(at, at + MAX_CREATE_BATCH).map(
-          (state): SelectNodeState => ({
-            id: state.id,
-            revision: state.revision,
-            state: decodeState(state.state),
-          })
-        );
-        await this.workspace.database
-          .insertInto('node_states')
-          .values(rows)
-          .onConflict((cb) => cb.doNothing())
-          .execute();
-        for (const row of rows) result.set(row.id, row);
-
-        // Decoding and storing a state is synchronous work, so a page of
-        // them would otherwise run as one uninterrupted turn and keep the
-        // worker from reading any query message until the page is done.
-        const turn = scheduler?.afterUpdate(rows.length);
-        if (turn) await turn;
-      }
+      for (const row of await this.keepNodeStates(
+        response.states,
+        inBackground
+      ))
+        result.set(row.id, row);
     }
 
     return result;
+  }
+
+  private async keepNodeStates(
+    states: NodeState[],
+    inBackground: boolean
+  ): Promise<SelectNodeState[]> {
+    const scheduler = inBackground
+      ? this.workspace.account.app.syncScheduler
+      : undefined;
+    const kept: SelectNodeState[] = [];
+    // Each write to the disk takes far longer than storing a few rows more.
+    for (let at = 0; at < states.length; at += MAX_CREATE_BATCH) {
+      const rows = states.slice(at, at + MAX_CREATE_BATCH).map(
+        (state): SelectNodeState => ({
+          id: state.id,
+          revision: state.revision,
+          state: decodeState(state.state),
+        })
+      );
+      await this.workspace.database
+        .insertInto('node_states')
+        .values(rows)
+        .onConflict((cb) => cb.doNothing())
+        .execute();
+      kept.push(...rows);
+
+      // Decoding and storing a state is synchronous work, so a page of
+      // them would otherwise run as one uninterrupted turn and keep the
+      // worker from reading any query message until the page is done.
+      const turn = scheduler?.afterUpdate(rows.length);
+      if (turn) await turn;
+    }
+    return kept;
   }
 
   /**
@@ -324,17 +338,21 @@ export class NodeService {
    * its own. Best effort: a failure here only means they fetch one at a time.
    * For a stream it throws `SyncWaitError` when the server wants no more
    * requests for now, as one request for each update would only add to them.
+   *
+   * The states that came with the updates are not asked for again. Tells
+   * whether any state was missing here.
    */
   public async prepareNodeStates(
     nodeIds: string[],
-    forStream = false
-  ): Promise<void> {
-    if (!this.workspace.fetchesNodeStates) return;
+    forStream = false,
+    sent: NodeState[] = []
+  ): Promise<boolean> {
+    if (!this.workspace.fetchesNodeStates) return false;
 
     try {
       const ids = [...new Set(nodeIds)];
       if (ids.length === 0) {
-        return;
+        return false;
       }
 
       const missing = await this.workspace.database
@@ -346,16 +364,22 @@ export class NodeService {
         .execute();
 
       if (missing.length === 0) {
-        return;
+        return false;
       }
+
+      const rest = new Set(missing.map((row) => row.id));
+      const kept = await this.keepNodeStates(
+        sent.filter(({ id }) => rest.has(id)),
+        true
+      );
+      for (const { id } of kept) rest.delete(id);
+      if (rest.size === 0) return true;
 
       const delay = forStream ? this.streamStatePace.take() : 0;
       if (delay > 0) throw new SyncWaitError(delay);
 
-      await this.fetchNodeStates(
-        missing.map((row) => row.id),
-        true
-      );
+      await this.fetchNodeStates([...rest], true);
+      return true;
     } catch (error) {
       if (error instanceof SyncWaitError) throw error;
       if (
@@ -367,6 +391,7 @@ export class NodeService {
         throw new SyncWaitError(Math.min(Math.max(delay, 1_000), 300_000));
       }
       debug(`Failed to prepare node states: ${error}`);
+      return true;
     }
   }
 

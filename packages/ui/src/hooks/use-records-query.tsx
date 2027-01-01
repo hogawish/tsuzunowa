@@ -138,42 +138,17 @@ export const useRecordsQuery = (
     enabled && (ranked || !!keyword || rollups.length > 0) && !database.shared;
   const rankedInput = useMemo((): RankedRecordsQueryInput | undefined => {
     if (!workerRanked) return undefined;
-    let predicate: BooleanExpression = eq(1, 1);
-    // Use the same filter expressions as the ordinary live query. Capturing
-    // the public query builder's callback requires no query subscription.
-    new Query()
-      .from({ nodes: workspace.collections.nodes })
-      .where(({ nodes }) => {
-        const conditions: BooleanExpression[] = [];
-        const filter = buildFiltersExpression(
-          filters,
-          fieldsById,
-          workspace.userId,
-          nodes as unknown as RecordRef
-        );
-        if (filter) conditions.push(filter);
-        if (recordIds)
-          conditions.push(
-            recordIds.length
-              ? inArray(nodes.id, [...recordIds])
-              : eq(nodes.id, '')
-          );
-        if (ids?.mode === 'include')
-          conditions.push(
-            ids.values.length
-              ? inArray(nodes.id, [...ids.values])
-              : eq(nodes.id, '')
-          );
-        else if (ids?.values.length)
-          conditions.push(not(inArray(nodes.id, [...ids.values])));
-        predicate = combineWithAnd(conditions) ?? eq(1, 1);
-        return predicate;
-      });
     return {
       type: 'record.ranked.list',
       userId: workspace.userId,
       databaseId: database.id,
-      predicate,
+      predicate: buildRecordsPredicate(
+        workspace,
+        filters,
+        fieldsById,
+        recordIds,
+        ids
+      ),
       sorts,
       fields: database.fields ?? [],
       limit: shown + 1,
@@ -310,7 +285,51 @@ export const useRecordsQuery = (
   };
 };
 
-const buildFieldsById = (fields: FieldAttributes[]) => {
+/**
+ * What the local database needs to pick the same rows as the live query of a
+ * view. Capturing the callback of the public query builder requires no query
+ * subscription.
+ */
+export const buildRecordsPredicate = (
+  workspace: Pick<ReturnType<typeof useWorkspace>, 'collections' | 'userId'>,
+  filters: DatabaseViewFilterAttributes[],
+  fieldsById: Record<string, FieldAttributes>,
+  recordIds?: readonly string[],
+  ids?: { mode: 'include' | 'exclude'; values: readonly string[] }
+): BooleanExpression => {
+  let predicate: BooleanExpression = eq(1, 1);
+  new Query()
+    .from({ nodes: workspace.collections.nodes })
+    .where(({ nodes }) => {
+      const conditions: BooleanExpression[] = [];
+      const filter = buildFiltersExpression(
+        filters,
+        fieldsById,
+        workspace.userId,
+        nodes as unknown as RecordRef
+      );
+      if (filter) conditions.push(filter);
+      if (recordIds)
+        conditions.push(
+          recordIds.length
+            ? inArray(nodes.id, [...recordIds])
+            : eq(nodes.id, '')
+        );
+      if (ids?.mode === 'include')
+        conditions.push(
+          ids.values.length
+            ? inArray(nodes.id, [...ids.values])
+            : eq(nodes.id, '')
+        );
+      else if (ids?.values.length)
+        conditions.push(not(inArray(nodes.id, [...ids.values])));
+      predicate = combineWithAnd(conditions) ?? eq(1, 1);
+      return predicate;
+    });
+  return predicate;
+};
+
+export const buildFieldsById = (fields: FieldAttributes[]) => {
   return fields.reduce<Record<string, FieldAttributes>>((acc, field) => {
     acc[field.id] = field;
     return acc;

@@ -27,6 +27,7 @@ import { NodeInteractionService } from '@colanode/client/services/workspaces/nod
 import { NodeReactionService } from '@colanode/client/services/workspaces/node-reaction-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import { RadarService } from '@colanode/client/services/workspaces/radar-service';
+import { RecordBulkService } from '@colanode/client/services/workspaces/record-bulk-service';
 import { RootAheadService } from '@colanode/client/services/workspaces/root-ahead-service';
 import { SyncRepairService } from '@colanode/client/services/workspaces/sync-repair-service';
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
@@ -48,6 +49,7 @@ export class WorkspaceService {
   public readonly nodes: NodeService;
   public readonly documents: DocumentService;
   public readonly nodeDuplicates: NodeDuplicateService;
+  public readonly recordBulk: RecordBulkService;
   public readonly nodeInteractions: NodeInteractionService;
   public readonly nodeReactions: NodeReactionService;
   public readonly files: FileService;
@@ -90,6 +92,7 @@ export class WorkspaceService {
 
     this.nodes = new NodeService(this);
     this.nodeDuplicates = new NodeDuplicateService(this);
+    this.recordBulk = new RecordBulkService(this);
     this.nodeInteractions = new NodeInteractionService(this);
     this.nodeReactions = new NodeReactionService(this);
     this.documents = new DocumentService(this);

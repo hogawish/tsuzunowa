@@ -13,6 +13,7 @@ import {
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
+import { eventBus } from '@colanode/server/lib/event-bus';
 import {
   createDocument,
   updateDocument,
@@ -249,6 +250,40 @@ const editBody = async (id: string, text: string) => {
 };
 
 describe('moving to another Space', () => {
+  it('wakes each reader of an interaction moved to the new Space only once', async () => {
+    const s = await setup();
+    await database
+      .insertInto('node_interactions')
+      .values(
+        [
+          [s.top, s.both.id],
+          [s.child, s.both.id],
+          [s.child, s.oldOnly.id],
+        ].map(([node, reader]) => ({
+          node_id: node!,
+          collaborator_id: reader!,
+          root_id: s.from,
+          workspace_id: s.workspaceId,
+          last_seen_at: new Date(),
+        }))
+      )
+      .execute();
+    const publish = vi.spyOn(eventBus, 'publish');
+    try {
+      await s.move();
+      expect(
+        publish.mock.calls
+          .flatMap(([event]) =>
+            event.type === 'node.interaction.updated' && event.rootId === s.to
+              ? [event.collaboratorId]
+              : []
+          )
+          .sort()
+      ).toEqual([s.both.id, s.oldOnly.id].sort());
+    } finally {
+      publish.mockRestore();
+    }
+  });
   it('takes along pages, databases, files, bodies and history under the same ids', async () => {
     const s = await setup();
     const databaseId = await s.add(IdType.Database, s.from, {

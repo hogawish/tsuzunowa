@@ -277,6 +277,11 @@ sequenceDiagram
 - **A device compares once what it has with the server.** This brings back what
   it missed before the server did that. See
   [`sync-repair-service.ts`](../packages/client/src/services/workspaces/sync-repair-service.ts).
+- **Changed rows go out in rounds.** The first change in a Space goes out at
+  once, and those that follow shortly after go out together. Devices that have
+  come equally far share one read, but access is checked for each person after
+  it. See
+  [`node-update-feeds.ts`](../apps/server/src/services/node-update-feeds.ts).
 - **In the browser, a page's body is synchronized while the page is open.** Its
   title and properties are synchronized for the whole Space. Desktop and mobile
   synchronize every body, and so does the browser if the server setting
@@ -290,6 +295,11 @@ sequenceDiagram
   [`repeat-change.ts`](../packages/client/src/lib/repeat-change.ts). What was
   done is noted in `finished_changes`, so that it is not done twice. A new kind
   of change counts as one that is not repeated until it is listed there.
+- **Changing one field of many rows is written a hundred rows at a time.** Each
+  row still gets an update of its own, and
+  [`record-bulk-service.ts`](../packages/client/src/services/workspaces/record-bulk-service.ts)
+  puts them in one transaction, because a browser waits for the disk at the end
+  of each.
 
 | Step                           | Files                                                                                                                                                                                                            |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -321,6 +331,12 @@ Each kind of data has its own stream with its own position. The client sends
 Apps that can read the text of a block as one shared text ask for bodies as
 `document.updates.text` and `document.scoped.updates.text`. Under the names in
 the table, older apps get only the changes that they can read.
+
+Bodies can also be read without a stream: one at a time from
+`bodies/:documentId/snapshot`, or up to 50 in one request from
+`bodies/snapshots`. Pasting many rows uses the second one, so that it does not
+use up the requests a device may make in a minute. The routes are in
+[`bodies.ts`](../apps/server/src/api/client/routes/workspaces/bodies.ts).
 
 ## How data is stored
 
@@ -405,6 +421,8 @@ a hidden copy until the server has all of it. It is shown if the server refuses.
   [`migrations/`](../apps/server/src/data/migrations/) shows how they came about.
 - Device: [`schema.ts`](../packages/client/src/databases/workspace/schema.ts) and
   [`migrations/`](../packages/client/src/databases/workspace/migrations/).
+
+The server-side [case-variant account recovery command](account-recovery-inventory.md) maintains a PostgreSQL journal for a repaired invitation account and its changed memberships. The HTTP inventory remains read-only.
 
 ### Node types and permissions
 

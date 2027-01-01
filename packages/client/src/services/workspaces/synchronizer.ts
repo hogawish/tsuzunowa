@@ -17,6 +17,7 @@ import {
   createDebugger,
   isChatScopedSync,
   Message,
+  type NodeState,
 } from '@colanode/core';
 
 export type SynchronizerStatus = 'idle' | 'waiting' | 'processing';
@@ -68,10 +69,15 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   // Told when this stream starts or stops having something left to read.
   public onCaughtUpChange: ((caughtUp: boolean) => void) | undefined;
   // Given a whole batch before it is applied, so a processor that needs to
-  // fetch something per item can fetch it for all of them at once.
+  // fetch something per item can fetch it for all of them at once. Tells
+  // whether states were missing. The server then sends them with the next.
   public onBatch:
-    | ((items: SynchronizerMap[TInput['type']]['data'][]) => Promise<void>)
+    | ((
+        items: SynchronizerMap[TInput['type']]['data'][],
+        states?: NodeState[]
+      ) => Promise<boolean>)
     | undefined;
+  private lacksStates = false;
   public applyBatchSize = DEFAULT_APPLY_BATCH;
   // Returns the number of consecutive items committed, or zero to use
   // the ordinary per-item processor.
@@ -174,9 +180,13 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     try {
       if (this.onBatch && message.items.length > 0) {
         try {
-          await this.onBatch(message.items.map((item) => item.data));
+          this.lacksStates = await this.onBatch(
+            message.items.map((item) => item.data),
+            message.states
+          );
         } catch (error) {
           if (error instanceof SyncWaitError) {
+            this.lacksStates = true;
             this.status = 'idle';
             if (this.destroyed) return;
             this.setCaughtUp(false);
@@ -358,6 +368,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       !this.drained
         ? { notifyCaughtUp: true as const }
         : {}),
+      ...(this.lacksStates && { withStates: true as const }),
       chatEnabled: this.cursorKey === this.baseCursorKey,
     };
 

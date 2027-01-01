@@ -16,7 +16,9 @@ import {
 } from '@colanode/server/lib/sign-in-provider/settings';
 import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
 import { ipRestriction } from '@colanode/server/services/ip-restriction-service';
+import { NodeUpdateFeeds } from '@colanode/server/services/node-update-feeds';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
+import { SocketSyncReaders } from '@colanode/server/services/socket-sync-readers';
 import type { DocumentUpdateWindows } from '@colanode/server/synchronizers/document-updates';
 import { ClientContext, AccountContext } from '@colanode/server/types/api';
 import { SocketContext } from '@colanode/server/types/sockets';
@@ -39,6 +41,10 @@ const CHECK_SESSIONS_MS = 60_000;
 class SocketService {
   private readonly connections: Map<string, SocketConnection> = new Map();
   private readonly documentUpdates = new DocumentUpdateRouter();
+  private readonly nodeUpdates = new NodeUpdateFeeds();
+  private readonly syncReaders = new SocketSyncReaders((workspaceId) =>
+    this.connectedUserIds(workspaceId)
+  );
 
   private rereading = false;
   private rereadAgain = false;
@@ -73,6 +79,11 @@ class SocketService {
         this.documentUpdates
           .publish(event)
           .catch(() => logger.warn('Could not notify document subscribers'));
+        return;
+      }
+
+      if (event.type === 'node.created' || event.type === 'node.updated') {
+        void this.nodeUpdates.publish(event);
         return;
       }
 
@@ -193,6 +204,14 @@ class SocketService {
     return { people: people.size, connections: this.connections.size };
   }
 
+  public connectedUserIds(workspaceId: string) {
+    const ids = new Set<string>();
+    for (const connection of this.connections.values()) {
+      for (const id of connection.connectedUserIds(workspaceId)) ids.add(id);
+    }
+    return [...ids];
+  }
+
   public async initSocket(account: AccountContext, client: ClientContext) {
     // The ID is all that is needed to open the connection, so it is random
     // rather than derived from the time like other IDs.
@@ -254,7 +273,9 @@ class SocketService {
           if (this.connections.get(context.deviceId) === connection)
             this.connections.delete(context.deviceId);
         },
-        this.documentUpdates
+        this.documentUpdates,
+        this.nodeUpdates,
+        this.syncReaders
       );
       this.connections.set(context.deviceId, connection);
       existingConnection?.close();

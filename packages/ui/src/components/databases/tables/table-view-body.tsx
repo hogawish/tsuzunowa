@@ -3,6 +3,7 @@ import { inArray, useLiveQuery } from '@tanstack/react-db';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import type { MatchingRecord } from '@colanode/client/queries';
 import type { LocalRecordNode } from '@colanode/client/types';
 import { TABLE_ROW_HEIGHT } from '@colanode/ui/components/databases/database-frame';
 import { TableBulkActions } from '@colanode/ui/components/databases/tables/table-bulk-actions';
@@ -16,6 +17,7 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useDatabaseViews } from '@colanode/ui/contexts/database-views';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useMatchingRows } from '@colanode/ui/hooks/use-matching-rows';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 import {
   orderWithin,
@@ -375,8 +377,41 @@ const SelectableTableBody = ({
     syncing,
   ]);
   const selectedRecords = records.filter((record) => selected.has(record.id));
-  const selectedIds = selectedRecords.map((record) => record.id);
-  useRowClipboard(table, selectedRecords);
+  const allLoadedSelected =
+    records.length > 0 && selectedRecords.length === records.length;
+  const matching = useMatchingRows(
+    allLoadedSelected && hasNextPage && !database.shared
+  );
+  // Rows that were selected without being read, after the ones on show.
+  const [unread, setUnread] = useState<MatchingRecord[]>([]);
+  const loadedIds = new Set(records.map((record) => record.id));
+  const selectedRows = [
+    ...selectedRecords,
+    ...unread.filter(({ id }) => selected.has(id) && !loadedIds.has(id)),
+  ];
+  const selectedIds = selectedRows.map((record) => record.id);
+  useRowClipboard(table, selectedRows);
+  const selectMatching = async () => {
+    try {
+      const rows = await matching.read();
+      setUnread(rows);
+      setSelected(
+        (current) => new Set([...current, ...rows.map(({ id }) => id)])
+      );
+    } catch {
+      toast.error('Could not select all the rows. Please try again.');
+    }
+  };
+  // Rows that are not on show can stop matching without anybody seeing it.
+  const refreshSelection = async () => {
+    if (selectedRows.length === selectedRecords.length) return selectedRows;
+    const rows = await matching.read();
+    const current = new Set(rows.map(({ id }) => id));
+    for (const { id } of records) current.add(id);
+    setUnread(rows);
+    setSelected((ids) => new Set([...ids].filter((id) => current.has(id))));
+    return selectedRows.filter(({ id }) => current.has(id));
+  };
   const toggle = (record: LocalRecordNode, shift = false) => {
     const start = records.findIndex((item) => item.id === anchor.current);
     const end = records.findIndex((item) => item.id === record.id);
@@ -413,8 +448,19 @@ const SelectableTableBody = ({
         <span hidden data-export-file-loading />
       )}
       <TableBulkActions
-        records={selectedRecords}
+        records={selectedRows}
         request={request}
+        refresh={refreshSelection}
+        selectAll={
+          matching.rows?.some(({ id }) => !selected.has(id))
+            ? {
+                count: matching.rows.length,
+                isNarrowed: view.filters.length > 0 || !!view.keyword,
+                isPartial: firstSync,
+                onSelect: () => void selectMatching(),
+              }
+            : undefined
+        }
         clearSelection={(completed) =>
           setSelected((current) =>
             completed
@@ -454,10 +500,9 @@ const SelectableTableBody = ({
               <Checkbox
                 aria-label="Select loaded rows"
                 checked={
-                  records.length > 0 &&
-                  selectedRecords.length === records.length
+                  allLoadedSelected
                     ? true
-                    : selectedRecords.length > 0
+                    : selectedRows.length > 0
                       ? 'indeterminate'
                       : false
                 }

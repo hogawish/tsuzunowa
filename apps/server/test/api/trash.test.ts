@@ -31,6 +31,7 @@ import { doEach, NOT_IN_TRASH } from '@colanode/server/lib/deleted-node-batch';
 import { createDocument, updateDocument } from '@colanode/server/lib/documents';
 import { clearMemberAccess } from '@colanode/server/lib/member-access';
 import { createNode, fetchNode } from '@colanode/server/lib/nodes';
+import { NodesAhead } from '@colanode/server/lib/nodes-ahead';
 import { storage } from '@colanode/server/lib/storage';
 import { readStorageUse } from '@colanode/server/lib/usage/storage-use';
 import { jobService } from '@colanode/server/services/job-service';
@@ -1133,6 +1134,34 @@ describe('an edit that arrives after the deletion', () => {
     ).toEqual([OK, OK]);
     expect(Object.keys(await readBlocks(top))).toHaveLength(3);
     expect(await nameOf(top)).toBe('Last');
+  });
+
+  it('is kept when it was read with others just before the deletion', async () => {
+    const f = await createFixture();
+    const top = await f.page('Top');
+    const child = await f.page('Child', top);
+    const edits = [await rename(top, 'Renamed'), await rename(child, 'Too')];
+    const next = NodesAhead.prototype.next;
+    const found: boolean[] = [];
+    const ahead = vi
+      .spyOn(NodesAhead.prototype, 'next')
+      .mockImplementation(async function (this: NodesAhead, nodeId) {
+        const node = await next.call(this, nodeId);
+        found.push(node !== undefined);
+        if (found.length === 1) {
+          await f.remove(top);
+          await f.collect(top);
+        }
+        return node;
+      });
+    const statuses = await send(f, edits).finally(() => ahead.mockRestore());
+    expect(statuses).toEqual([OK, OK]);
+    expect(found[0]).toBe(true);
+    expect(await fetchNode(top)).toBeNull();
+
+    await f.restore(top);
+    expect(await nameOf(top)).toBe('Renamed');
+    expect(await nameOf(child)).toBe('Too');
   });
 
   it('keeps what several people wrote', async () => {

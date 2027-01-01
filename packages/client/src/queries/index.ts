@@ -93,4 +93,5 @@ export const buildQueryKey = <T extends QueryInput>(input: T): string => {
   return hash;
 };
 
+export * from './records/matching-records';
 export * from './records/ranked-records';
