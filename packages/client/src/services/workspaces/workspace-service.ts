@@ -70,7 +70,13 @@ export const accountWorkspacePaths = (
 /** Decides when the changes made on this device are final. */
 export type WorkspaceMutations = Pick<
   MutationService,
-  'scheduleSync' | 'schedulePending' | 'sync'
+  | 'scheduleSync'
+  | 'schedulePending'
+  | 'sync'
+  | 'retryDelay'
+  | 'withdraw'
+  | 'putBack'
+  | 'mayBeOnServer'
 >;
 
 /** What a workspace without a server does in its own way. */

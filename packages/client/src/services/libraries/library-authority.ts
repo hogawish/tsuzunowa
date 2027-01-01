@@ -184,6 +184,16 @@ export const settleDocument = async (
  * app stops is settled the next time the library opens.
  */
 export class LibraryAuthority implements WorkspaceMutations {
+  // Local changes settle here. Server retry and withdrawal do not apply.
+  readonly retryDelay = 1000;
+  withdraw() {
+    return false;
+  }
+  putBack() {}
+  mayBeOnServer() {
+    return false;
+  }
+
   private readonly workspace: WorkspaceService;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running: Promise<boolean> | undefined;

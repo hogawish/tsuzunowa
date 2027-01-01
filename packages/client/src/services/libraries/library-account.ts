@@ -42,6 +42,7 @@ export const createLibraryAccount = (
       httpBaseUrl: `https://${domain}`,
       isAvailable: false,
       takesBodies: true,
+      keepsDeleted: false,
       confirmNodeStatesAtStartup: () => Promise.resolve(false),
       server: {
         domain,
@@ -61,6 +62,7 @@ export const createLibraryAccount = (
       isConnected: () => false,
       send: () => false,
       watchWorkspace: () => {},
+      wake: () => {},
     },
   };
 };

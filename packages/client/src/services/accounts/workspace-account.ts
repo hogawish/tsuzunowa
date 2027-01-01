@@ -18,9 +18,10 @@ export type WorkspaceAccount = Pick<
     | 'isAvailable'
     | 'server'
     | 'takesBodies'
+    | 'keepsDeleted'
   >;
   readonly socket: Pick<
     AccountSocket,
-    'chatEnabled' | 'isConnected' | 'send' | 'watchWorkspace'
+    'chatEnabled' | 'isConnected' | 'send' | 'watchWorkspace' | 'wake'
   >;
 };
