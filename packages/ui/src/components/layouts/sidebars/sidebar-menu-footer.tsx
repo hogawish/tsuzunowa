@@ -3,6 +3,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { Check, Plus } from 'lucide-react';
 import { useState } from 'react';
 
+import { getSignedOutReason } from '@colanode/client/lib';
 import { UnreadState } from '@colanode/client/types';
 import { collections } from '@colanode/ui/collections';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
@@ -31,6 +32,16 @@ export function SidebarMenuFooter() {
     []
   );
   const accounts = accountsQuery.data ?? [];
+  const servers = useLiveQuery(
+    (q) => q.from({ servers: collections.servers }),
+    []
+  ).data;
+  const isPrevious = (account: (typeof accounts)[number]) =>
+    !account.token &&
+    getSignedOutReason(
+      account,
+      servers.find(({ domain }) => domain === account.server)?.attributes
+    ) === 'replaced';
   const currentAccount = accounts.find((a) => a.id === workspace.accountId);
   const otherAccounts = accounts.filter((a) => a.id !== workspace.accountId);
   const accountUnreadStates: Record<string, UnreadState> = {};
@@ -107,6 +118,11 @@ export function SidebarMenuFooter() {
                     {accountItem.name}
                   </span>
                   <span className="truncate text-xs">{accountItem.email}</span>
+                  {isPrevious(accountItem) && (
+                    <span className="truncate text-xs text-muted-foreground">
+                      Saved from the previous server
+                    </span>
+                  )}
                 </div>
                 {accountItem.id === workspace.accountId ? (
                   <Check className="size-4" />
