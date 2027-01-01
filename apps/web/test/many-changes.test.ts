@@ -23,7 +23,8 @@ const setup = (count: number, data = '') => {
   ) as typeof import('node:sqlite');
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(
-    'CREATE TABLE mutations(id PRIMARY KEY,type,data,created_at,retries)'
+    `CREATE TABLE mutations(id PRIMARY KEY,type,data,created_at,retries);
+     CREATE TABLE undone_changes(id PRIMARY KEY,data,created_at)`
   );
   const database = new Kysely<WorkspaceDatabaseSchema>({
     dialect: new SqliteDialect({
