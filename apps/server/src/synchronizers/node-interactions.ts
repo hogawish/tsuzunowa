@@ -47,12 +47,16 @@ export class NodeInteractionSynchronizer extends BaseSynchronizer<SyncNodeIntera
     this.status = 'fetching';
 
     try {
-      const position = await this.readPosition('node_interactions', this.input.rootId);
+      const position = await this.readPosition(
+        'node_interactions',
+        this.input.rootId
+      );
       const nodeInteractions = await database
         .selectFrom('node_interactions')
         .selectAll()
         .where('root_id', '=', this.input.rootId)
         .where('workspace_id', '=', this.user.workspaceId)
+        .where('collaborator_id', '=', this.user.userId)
         .where('revision', '>', this.cursor)
         .where('revision', '<=', position)
         .where(
@@ -115,7 +119,9 @@ export class NodeInteractionSynchronizer extends BaseSynchronizer<SyncNodeIntera
   public acceptsEvent(event: Event) {
     if (
       event.type === 'node.interaction.updated' &&
-      event.rootId === this.input.rootId
+      event.rootId === this.input.rootId &&
+      event.workspaceId === this.user.workspaceId &&
+      event.collaboratorId === this.user.userId
     ) {
       return true;
     }

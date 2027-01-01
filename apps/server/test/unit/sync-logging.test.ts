@@ -110,6 +110,13 @@ vi.mock('@colanode/server/lib/sync-position', () => ({
   readSyncPosition: async () => ({ revision: '100', isHeld: false }),
 }));
 
+// The database above answers no hand-written query.
+vi.mock('@colanode/server/lib/groups', async (original) => ({
+  ...(await original<typeof import('@colanode/server/lib/groups')>()),
+  findSyncReaders: async (_workspace: string, rootId: string) =>
+    new Map(tables.nodes?.length ? [[userId, rootId]] : []),
+}));
+
 const { SocketConnection } =
   await import('@colanode/server/services/socket-connection');
 

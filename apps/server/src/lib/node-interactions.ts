@@ -44,44 +44,39 @@ export const markNodeAsSeen = async (
     return MutationStatus.FORBIDDEN;
   }
 
-  const existingInteraction = await database
-    .selectFrom('node_interactions')
-    .selectAll()
-    .where('node_id', '=', mutation.data.nodeId)
-    .where('collaborator_id', '=', workspace.user.id)
-    .executeTakeFirst();
-
-  if (
-    existingInteraction &&
-    existingInteraction.last_seen_at !== null &&
-    existingInteraction.last_seen_at <= new Date(mutation.data.seenAt)
-  ) {
-    return MutationStatus.OK;
-  }
-
-  const lastSeenAt = new Date(mutation.data.seenAt);
-  const firstSeenAt = existingInteraction?.first_seen_at ?? lastSeenAt;
+  const at = new Date(mutation.data.seenAt);
   const createdInteraction = await database
     .insertInto('node_interactions')
     .returningAll()
     .values({
       node_id: mutation.data.nodeId,
       collaborator_id: workspace.user.id,
-      first_seen_at: firstSeenAt,
-      last_seen_at: lastSeenAt,
+      first_seen_at: at,
+      last_seen_at: at,
       root_id: root.id,
       workspace_id: root.workspace_id,
     })
     .onConflict((b) =>
-      b.columns(['node_id', 'collaborator_id']).doUpdateSet({
-        last_seen_at: lastSeenAt,
-        first_seen_at: firstSeenAt,
-      })
+      b
+        .columns(['node_id', 'collaborator_id'])
+        .doUpdateSet((eb) => ({
+          last_seen_at: at,
+          first_seen_at: eb.fn.coalesce(
+            'node_interactions.first_seen_at',
+            'excluded.first_seen_at'
+          ),
+        }))
+        .where((eb) =>
+          eb.or([
+            eb('node_interactions.last_seen_at', 'is', null),
+            eb('node_interactions.last_seen_at', '<', at),
+          ])
+        )
     )
     .executeTakeFirst();
 
   if (!createdInteraction) {
-    return MutationStatus.INTERNAL_SERVER_ERROR;
+    return MutationStatus.OK;
   }
 
   eventBus.publish({
@@ -129,44 +124,39 @@ export const markNodeAsOpened = async (
     return MutationStatus.FORBIDDEN;
   }
 
-  const existingInteraction = await database
-    .selectFrom('node_interactions')
-    .selectAll()
-    .where('node_id', '=', mutation.data.nodeId)
-    .where('collaborator_id', '=', workspace.user.id)
-    .executeTakeFirst();
-
-  if (
-    existingInteraction &&
-    existingInteraction.last_opened_at !== null &&
-    existingInteraction.last_opened_at <= new Date(mutation.data.openedAt)
-  ) {
-    return MutationStatus.OK;
-  }
-
-  const lastOpenedAt = new Date(mutation.data.openedAt);
-  const firstOpenedAt = existingInteraction?.first_opened_at ?? lastOpenedAt;
+  const at = new Date(mutation.data.openedAt);
   const createdInteraction = await database
     .insertInto('node_interactions')
     .returningAll()
     .values({
       node_id: mutation.data.nodeId,
       collaborator_id: workspace.user.id,
-      first_opened_at: firstOpenedAt,
-      last_opened_at: lastOpenedAt,
+      first_opened_at: at,
+      last_opened_at: at,
       root_id: root.id,
       workspace_id: root.workspace_id,
     })
     .onConflict((b) =>
-      b.columns(['node_id', 'collaborator_id']).doUpdateSet({
-        last_opened_at: lastOpenedAt,
-        first_opened_at: firstOpenedAt,
-      })
+      b
+        .columns(['node_id', 'collaborator_id'])
+        .doUpdateSet((eb) => ({
+          last_opened_at: at,
+          first_opened_at: eb.fn.coalesce(
+            'node_interactions.first_opened_at',
+            'excluded.first_opened_at'
+          ),
+        }))
+        .where((eb) =>
+          eb.or([
+            eb('node_interactions.last_opened_at', 'is', null),
+            eb('node_interactions.last_opened_at', '<', at),
+          ])
+        )
     )
     .executeTakeFirst();
 
   if (!createdInteraction) {
-    return MutationStatus.INTERNAL_SERVER_ERROR;
+    return MutationStatus.OK;
   }
 
   eventBus.publish({
