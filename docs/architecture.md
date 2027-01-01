@@ -52,6 +52,9 @@ flowchart TB
   VK --- V4
 ```
 
+The server counts an agent's requests by API key. Without a key it has confirmed,
+it counts them by address. See [Agent API keys](agent-api-keys.md#number-of-requests).
+
 The cylinders are volumes: data that stays when a container is replaced. `web`
 and `server` share the `gateway` network. `server` reaches `postgres` and
 `valkey` over the default network, which `web` is not on.
@@ -376,7 +379,9 @@ from `nodes` to `deleted_nodes`, and `node_deletions` says who deleted it, when,
 and from where. Their changes, bodies, and files stay in the tables above, but no
 device is sent them. A restore moves the rows back and gives them new revisions,
 so that every device receives them again. The Trash screen asks the server each
-time, as devices do not hold what is deleted. It is shown only when the server
+time, as devices do not hold what is deleted. It restores up to 100 items with
+one request, each by itself, and answers after ten seconds with what is done. The
+device asks again for the rest. It is shown only when the server
 says in `/config` that it keeps things.
 
 Then a deletion is not confirmed first, except for a Space. A notice offers

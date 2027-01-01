@@ -139,24 +139,32 @@ describe('table selected-row actions', () => {
 
     state.execute.mockClear();
     // One of them was not sent yet, and the server has deleted the other.
-    state.execute.mockImplementation(async ({ action, nodeId }) => ({
+    state.execute.mockImplementation(async ({ action, nodeId, nodeIds }) => ({
       success: true,
       output: {
         action,
         result:
           action === 'undo'
             ? nodeId === '0'
-            : { status: 'restored', movedTo: null },
+            : nodeIds.map((nodeId: string) => ({
+                nodeId,
+                status: 'restored',
+                movedTo: null,
+                message: null,
+              })),
       },
     }));
     action.onClick();
     await waitFor(() => expect(state.execute).toHaveBeenCalledTimes(3));
     expect(
-      state.execute.mock.calls.map(([{ action, nodeId }]) => [action, nodeId])
+      state.execute.mock.calls.map(([{ action, nodeId, nodeIds }]) => [
+        action,
+        nodeId ?? nodeIds,
+      ])
     ).toEqual([
       ['undo', '0'],
       ['undo', '1'],
-      ['restore', '1'],
+      ['restore', ['1']],
     ]);
   });
   it('respects read-only records instead of enabling bulk writes', () => {
