@@ -11,7 +11,10 @@ import {
   getDatabaseViewLayout,
   IdType,
 } from '@colanode/core';
-import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  NodeDeleteDialog,
+  useNodeDelete,
+} from '@colanode/ui/components/nodes/node-delete-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -43,6 +46,7 @@ export const ViewTabMenu = ({ view, open, onOpenChange }: ViewTabMenuProps) => {
   const database = useDatabase();
   const databaseViews = useDatabaseViews();
   const [openDelete, setOpenDelete] = useState(false);
+  const deleteNode = useNodeDelete();
   const layout = getDatabaseViewLayout(view);
 
   const changeType = (type: DatabaseViewLayout) => {
@@ -128,7 +132,9 @@ export const ViewTabMenu = ({ view, open, onOpenChange }: ViewTabMenuProps) => {
             Duplicate view
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => setOpenDelete(true)}>
+          <DropdownMenuItem
+            onSelect={() => deleteNode(view.id, () => setOpenDelete(true))}
+          >
             <Trash2 className="size-4" />
             Delete view
           </DropdownMenuItem>

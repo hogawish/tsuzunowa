@@ -12,6 +12,7 @@ const open = (executeQuery: () => Promise<unknown>) => {
     .fn()
     .mockResolvedValue({ success: true, output: { success: true } });
   window.colanode = { executeMutation, executeQuery } as never;
+  window.eventBus = { subscribe: vi.fn(), unsubscribe: vi.fn() } as never;
   render(
     <QueryClientProvider client={new QueryClient()}>
       <ReauthenticateAccount

@@ -168,6 +168,11 @@ export type IpRestrictionUpdatedEvent = {
   type: 'ip-restriction.updated';
 };
 
+/** Who has to use the sign-in provider may have changed. */
+export type SignInProviderUpdatedEvent = {
+  type: 'sign-in-provider.updated';
+};
+
 /**
  * Events of other servers may not have arrived. Whoever keeps something that
  * an event would change reads it again.
@@ -195,6 +200,7 @@ export type Event =
   | WorkspaceUpdatedEvent
   | WorkspaceDeletedEvent
   | DeviceDeletedEvent
+  | SignInProviderUpdatedEvent
   | FileCreatedEvent
   | FileUpdatedEvent
   | FileDeletedEvent

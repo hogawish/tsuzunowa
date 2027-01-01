@@ -62,6 +62,7 @@ vi.mock('@colanode/ui/components/channels/channel-sidebar-item', () => ({
   ),
 }));
 vi.mock('@colanode/ui/components/nodes/node-delete-dialog', () => ({
+  useNodeDelete: () => () => {},
   NodeDeleteDialog: () => null,
 }));
 vi.mock('@colanode/ui/components/pages/page-update-dialog', () => ({

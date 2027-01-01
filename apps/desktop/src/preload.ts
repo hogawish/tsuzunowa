@@ -7,7 +7,7 @@ import { eventBus } from '@colanode/client/lib';
 import { MutationInput, MutationMap } from '@colanode/client/mutations';
 import { QueryInput, QueryMap } from '@colanode/client/queries';
 import { Event, TempFile } from '@colanode/client/types';
-import { generateId, IdType } from '@colanode/core';
+import { generateId, IdType, type ProviderPurpose } from '@colanode/core';
 
 const windowId = generateId(IdType.Window);
 
@@ -56,6 +56,13 @@ contextBridge.exposeInMainWorld('colanode', {
 
   openExternalUrl: async (url: string) => {
     return ipcRenderer.invoke('open-external-url', url);
+  },
+
+  providerSignIn: {
+    prepare: () => ipcRenderer.invoke('provider-sign-in-prepare'),
+    open: (input: { id: string; startUrl: string; purpose: ProviderPurpose }) =>
+      ipcRenderer.invoke('provider-sign-in-open', input),
+    cancel: (id: string) => ipcRenderer.invoke('provider-sign-in-cancel', id),
   },
 
   showItemInFolder: async (path: string) => {
