@@ -20,6 +20,10 @@ export type RankedRecordsQueryInput = {
 
 declare module '@colanode/client/queries' {
   interface QueryMap {
+    'record.ranked.ids': {
+      input: { type: 'record.ranked.ids'; query: RankedRecordsQueryInput };
+      output: string[];
+    };
     'record.ranked.list': {
       input: RankedRecordsQueryInput;
       output: LocalRecordNode[];

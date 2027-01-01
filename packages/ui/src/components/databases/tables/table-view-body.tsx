@@ -12,6 +12,7 @@ import { TableViewHeader } from '@colanode/ui/components/databases/tables/table-
 import { TableViewRecordCreateRow } from '@colanode/ui/components/databases/tables/table-view-record-create-row';
 import { TableViewRow } from '@colanode/ui/components/databases/tables/table-view-row';
 import { useTableWindow } from '@colanode/ui/components/databases/tables/table-window';
+import { useTablePages } from '@colanode/ui/components/databases/tables/use-table-pages';
 import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
@@ -155,14 +156,27 @@ export const TableViewBody = () => {
 
 const SortedTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
   const view = useDatabaseView();
+  const shared = useDatabase().shared;
+  const canPage = !!useWorkspace().collections?.nodes?.utils?.hold && !shared;
+  const [shown, setShown] = useState(rowsPerPage);
+  const expanded = canPage && shown > rowsPerPage;
+  const expand = () => setShown(shown + rowsPerPage);
   // Every page is the size the reader asked for. A table that reads more
   // than it was told to is the thing they notice first.
-  const query = useRecordsQuery(
+  const first = useRecordsQuery(
     view.filters,
     view.sorts,
     rowsPerPage,
     undefined,
-    view.manualSort ? view.manualRowOrder : undefined
+    view.manualSort ? view.manualRowOrder : undefined,
+    !expanded
+  );
+  const query = useTablePages(
+    !canPage ? first : { ...first, fetchNextPage: expand },
+    EMPTY_ORDER,
+    shown,
+    expand,
+    expanded
   );
   return <SelectableTableBody query={query} />;
 };
@@ -179,13 +193,20 @@ const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
   );
   const [shown, setShown] = useState(rowsPerPage);
   const step = rowsPerPage;
-  const query = useOrderedRecordsQuery(
+  const expanded =
+    !!workspace.collections?.nodes?.utils?.hold &&
+    !database.shared &&
+    shown > rowsPerPage;
+  const expand = () => setShown((count) => Math.max(count, shown + step));
+  const first = useOrderedRecordsQuery(
     view.filters,
     view.sorts,
     order,
     shown,
-    () => setShown((count) => Math.max(count, shown + step))
+    expand,
+    !expanded
   );
+  const query = useTablePages(first, order, shown, expand, expanded);
   const records = query.data;
   const reorder = async (
     recordIds: string[],
