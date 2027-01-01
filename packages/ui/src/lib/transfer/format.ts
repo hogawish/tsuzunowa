@@ -46,6 +46,7 @@ export const transferNoteCodes = [
   'inline-view-unused',
   'formatting-left-out',
   'body-adjusted',
+  'source-part-missing',
   'source-layout-flattened',
   'source-content-omitted',
   'source-link-unresolved',

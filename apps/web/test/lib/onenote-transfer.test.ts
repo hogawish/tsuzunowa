@@ -111,6 +111,11 @@ it('distinguishes flattened structure, omitted content and unresolved links in t
   const nodeId = manifest.nodes.find((node) => node.name === 'Child')!.id;
   manifest.notes = [
     {
+      code: 'source-part-missing',
+      nodeId,
+      detail: 'Missing from export: Book\\Budget.one',
+    },
+    {
       code: 'source-layout-flattened',
       nodeId,
       detail: 'Bullet or number markers',
@@ -128,6 +133,10 @@ it('distinguishes flattened structure, omitted content and unresolved links in t
   const summary = summarizeNotes([...plan.notes, ...previewBodies(plan)]);
   expect(summary).toMatchObject([
     {
+      code: 'source-part-missing',
+      places: ['Child · Missing from export: Book\\Budget.one'],
+    },
+    {
       code: 'source-layout-flattened',
       places: ['Child · Bullet or number markers'],
     },
@@ -137,5 +146,5 @@ it('distinguishes flattened structure, omitted content and unresolved links in t
       places: ['Child · Unsupported link address'],
     },
   ]);
-  expect(summary[1]!.message).not.toContain('The text is kept');
+  expect(summary[2]!.message).not.toContain('The text is kept');
 });

@@ -16,7 +16,7 @@ Sections and section groups become pages in the order stored by OneNote. Subpage
 
 The converter imports paragraphs and basic text formatting. Table cells are read in row order. The preview lists list markers, note tags (including task state), indentation, and table layout that could not be carried over. It also lists omitted content such as handwriting, equations, unavailable files, and links it could not convert. Use a Tsuzunowa version with OneNote import support to read these warnings.
 
-Imported pages are created under the importing user. OneNote author names and original timestamps are not retained. Select unprotected notebooks. If a notebook has an unreadable section and the parser returns an error, the converter stops and leaves no transfer ZIP. The Windows **Export** command also offers `.onepkg` files. Use **Save a Copy → This PC** to get the folder supported here.
+Imported pages are created under the importing user. OneNote author names and original timestamps are not retained. Select unprotected notebooks. Sections that are missing, damaged, encrypted or not listed by the notebook index are left out. The preview and the converter name each of these files. If no section can be read, the converter stops and leaves no transfer ZIP. The Windows **Export** command also offers `.onepkg` files. Use **Save a Copy → This PC** to get the folder supported here.
 
 A transfer can hold up to 5,000 nodes, counting the notebook, section groups, sections, and pages, and 512 MiB of attachments. For larger notebooks, copy distinct sets of sections to separate OneNote notebooks and convert each separately. Page links can be remapped when both endpoints are included in the same transfer.
 

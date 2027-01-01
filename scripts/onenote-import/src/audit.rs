@@ -95,10 +95,17 @@ impl Audit {
         for book in books {
             identities(book.entries(), &mut imported, &mut notes);
             for w in book.report().warnings() {
-                notes.push(w.message().replace(
+                let message = w.message().replace(
                     &format!("{}{}", root.display(), std::path::MAIN_SEPARATOR),
                     "",
-                ));
+                );
+                // The files themselves are compared below, and noted once.
+                // This only adds the reason.
+                if message.starts_with("failed to import section") {
+                    eprintln!("{message}");
+                } else {
+                    notes.push(message);
+                }
             }
         }
         let targets = self.targets.lock().unwrap();
@@ -142,14 +149,12 @@ impl Audit {
             for path in expected {
                 if let Ok(s) = Parser::new()
                     .parse_section(TypedPathBuf::from(path.to_string_lossy().as_ref()).to_path())
-                {
-                    if let Some(i) = imported
+                    && let Some(i) = imported
                         .iter()
                         .position(|id| id == &s.file_identity().to_string())
-                    {
-                        imported.swap_remove(i);
-                        continue;
-                    }
+                {
+                    imported.swap_remove(i);
+                    continue;
                 }
                 notes.push(format!(
                     "Could not read section (damaged or encrypted): {}",
