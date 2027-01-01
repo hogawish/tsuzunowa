@@ -1,7 +1,16 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { Link } from '@tanstack/react-router';
 import { isEqual } from 'lodash-es';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 
 import type {
   SharedRecordConflict,
@@ -46,18 +55,80 @@ const joinDrafts = (...drafts: (SharedRecordDraft | undefined)[]) =>
     nothingTyped
   );
 
-export const SharedRecordDialog = ({
-  recordId,
-  initialOpen = false,
-  onClose,
+const OpenRecordContext = createContext<
+  ((recordId: string, button: HTMLElement) => void) | null
+>(null);
+
+/**
+ * Holds the record that is open outside the rows. A row leaves the screen when
+ * somebody adds rows above it or when an edit takes it out of the filter, and
+ * a record that is being edited must not close with it.
+ */
+export const SharedRecordDialogHost = ({
   children,
-  className,
 }: {
+  children: ReactNode;
+}) => {
+  const [recordId, setRecordId] = useState<string | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const open = useCallback((id: string, button: HTMLElement) => {
+    opener.current = button;
+    setRecordId(id);
+  }, []);
+  return (
+    <OpenRecordContext.Provider value={open}>
+      {children}
+      {recordId && (
+        <RecordDialog
+          key={recordId}
+          recordId={recordId}
+          initialOpen
+          opener={opener}
+          onClose={() => setRecordId(null)}
+          className="sr-only"
+        >
+          Open record
+        </RecordDialog>
+      )}
+    </OpenRecordContext.Provider>
+  );
+};
+
+interface SharedRecordDialogProps {
   recordId: string;
   initialOpen?: boolean;
   onClose?: () => void;
   children: ReactNode;
   className?: string;
+}
+
+export const SharedRecordDialog = (props: SharedRecordDialogProps) => {
+  const open = useContext(OpenRecordContext);
+  const { recordId, initialOpen, children, className } = props;
+  if (!open || initialOpen) return <RecordDialog {...props} />;
+  return (
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      className={className}
+      data-export-preserve-content
+      onClick={(event) => open(recordId, event.currentTarget)}
+    >
+      {children}
+    </button>
+  );
+};
+
+const RecordDialog = ({
+  recordId,
+  initialOpen = false,
+  opener,
+  onClose,
+  children,
+  className,
+}: SharedRecordDialogProps & {
+  /** What the focus goes back to, when the button is not the one below. */
+  opener?: RefObject<HTMLElement | null>;
 }) => {
   const database = useDatabase();
   const workspace = useWorkspace();
@@ -307,7 +378,14 @@ export const SharedRecordDialog = ({
           {children}
         </button>
       </DialogTrigger>
-      <DialogContent className="max-h-[85dvh] w-[95vw] max-w-none overflow-y-auto sm:max-w-3xl">
+      <DialogContent
+        className="max-h-[85dvh] w-[95vw] max-w-none overflow-y-auto sm:max-w-3xl"
+        onCloseAutoFocus={(event) => {
+          if (!opener?.current) return;
+          event.preventDefault();
+          opener.current.focus({ preventScroll: true });
+        }}
+      >
         <DialogTitle>{record.name || 'Unnamed'}</DialogTitle>
         {loading ? (
           <p role="status">Loading record…</p>

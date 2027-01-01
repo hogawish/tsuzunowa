@@ -1,6 +1,6 @@
 // Modified in the Tsuzunowa fork.
 import { inArray, useLiveQuery } from '@tanstack/react-db';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import type { MatchingRecord } from '@colanode/client/queries';
@@ -12,6 +12,8 @@ import { TableViewEmptyPlaceholder } from '@colanode/ui/components/databases/tab
 import { TableViewHeader } from '@colanode/ui/components/databases/tables/table-view-header';
 import { TableViewRecordCreateRow } from '@colanode/ui/components/databases/tables/table-view-record-create-row';
 import { TableViewRow } from '@colanode/ui/components/databases/tables/table-view-row';
+import { useTableWindow } from '@colanode/ui/components/databases/tables/table-window';
+import { useTablePages } from '@colanode/ui/components/databases/tables/use-table-pages';
 import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
@@ -156,14 +158,27 @@ export const TableViewBody = () => {
 
 const SortedTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
   const view = useDatabaseView();
+  const shared = useDatabase().shared;
+  const canPage = !!useWorkspace().collections?.nodes?.utils?.hold && !shared;
+  const [shown, setShown] = useState(rowsPerPage);
+  const expanded = canPage && shown > rowsPerPage;
+  const expand = () => setShown(shown + rowsPerPage);
   // Every page is the size the reader asked for. A table that reads more
   // than it was told to is the thing they notice first.
-  const query = useRecordsQuery(
+  const first = useRecordsQuery(
     view.filters,
     view.sorts,
     rowsPerPage,
     undefined,
-    view.manualSort ? view.manualRowOrder : undefined
+    view.manualSort ? view.manualRowOrder : undefined,
+    !expanded
+  );
+  const query = useTablePages(
+    !canPage ? first : { ...first, fetchNextPage: expand },
+    EMPTY_ORDER,
+    shown,
+    expand,
+    expanded
   );
   return <SelectableTableBody query={query} />;
 };
@@ -180,13 +195,20 @@ const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
   );
   const [shown, setShown] = useState(rowsPerPage);
   const step = rowsPerPage;
-  const query = useOrderedRecordsQuery(
+  const expanded =
+    !!workspace.collections?.nodes?.utils?.hold &&
+    !database.shared &&
+    shown > rowsPerPage;
+  const expand = () => setShown((count) => Math.max(count, shown + step));
+  const first = useOrderedRecordsQuery(
     view.filters,
     view.sorts,
     order,
     shown,
-    () => setShown((count) => Math.max(count, shown + step))
+    expand,
+    !expanded
   );
+  const query = useTablePages(first, order, shown, expand, expanded);
   const records = query.data;
   const reorder = async (
     recordIds: string[],
@@ -279,7 +301,7 @@ const SelectableTableBody = ({
     isError,
   } = query;
   const newRowsLeftOut = useNewRowsLeftOut(data);
-  const records = [...data, ...newRowsLeftOut];
+  const records = newRowsLeftOut.length ? [...data, ...newRowsLeftOut] : data;
   const view = useDatabaseView();
   const rowsPerPage = useRowsPerPage();
   const { inline } = useDatabaseViews();
@@ -376,6 +398,7 @@ const SelectableTableBody = ({
     isFetchingNextPage,
     syncing,
   ]);
+  const windowed = useTableWindow(records);
   const selectedRecords = records.filter((record) => selected.has(record.id));
   const allLoadedSelected =
     records.length > 0 && selectedRecords.length === records.length;
@@ -517,7 +540,7 @@ const SelectableTableBody = ({
               />
             }
           />
-          <div className="border-t">
+          <div ref={windowed.body} className="border-t">
             {isError ? (
               <p
                 role="alert"
@@ -551,15 +574,26 @@ const SelectableTableBody = ({
             ) : (
               <TableViewEmptyPlaceholder />
             )}
-            {records.map((record, index) => (
-              <TableViewRow
-                key={record.id}
-                index={index}
-                record={record}
-                onReorder={onReorder}
-                selectedIds={selected.has(record.id) ? selectedIds : undefined}
-              />
-            ))}
+            {windowed.rows.map(({ index, gap }) => {
+              const record = records[index]!;
+              return (
+                <Fragment key={record.id}>
+                  {gap > 0 && <div aria-hidden style={{ height: gap }} />}
+                  <TableViewRow
+                    measure={windowed.measure}
+                    index={index}
+                    record={record}
+                    onReorder={onReorder}
+                    selectedIds={
+                      selected.has(record.id) ? selectedIds : undefined
+                    }
+                  />
+                </Fragment>
+              );
+            })}
+            {windowed.bottom > 0 && (
+              <div aria-hidden style={{ height: windowed.bottom }} />
+            )}
           </div>
           {newRowsLeftOut.length > 0 && (
             <p
