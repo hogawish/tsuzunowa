@@ -27,6 +27,15 @@ const FILE_LIMIT: usize = 5_000;
 const FILE_SIZE: u64 = 512 * 1024 * 1024;
 const BODY_SIZE: usize = 6 * 1024 * 1024;
 
+fn check_attachment(count: usize, used: u64, size: u64) -> Result<()> {
+    ensure!(count < FILE_LIMIT, "OneNote exceeds 5,000 items");
+    ensure!(
+        size <= FILE_SIZE.saturating_sub(used),
+        "Attachments exceed 512 MB in total"
+    );
+    Ok(())
+}
+
 struct Node<'a> {
     parent: Option<usize>,
     name: String,
@@ -179,8 +188,8 @@ pub fn write_notebooks(
         note_keys: HashSet::new(),
     };
     ensure!(
-        nodes.len() + conversion.files.len() <= NODE_LIMIT,
-        "OneNote exceeds 5,000 items"
+        nodes.iter().any(|node| node.page.is_some()),
+        "No readable pages. Check for damaged, encrypted or unsupported sections."
     );
     for note in notes {
         conversion.note("n0", "source-content-omitted", &note);
@@ -510,10 +519,7 @@ impl Conversion<'_, '_> {
         size: u64,
         mut reader: impl Read,
     ) -> Result<()> {
-        ensure!(
-            self.files.len() < FILE_LIMIT && size <= FILE_SIZE - self.file_bytes,
-            "Attachments exceed 512 MB or 5,000 items: {name:?}"
-        );
+        check_attachment(self.files.len(), self.file_bytes, size)?;
         let name = name
             .rsplit(['/', '\\'])
             .next()
@@ -560,6 +566,22 @@ fn paragraph(page: &str, blocks: &mut Vec<Value>, content: Vec<Value>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attachment_limits_are_independent() {
+        assert!(super::check_attachment(0, 0, super::FILE_SIZE).is_ok());
+        assert!(
+            super::check_attachment(1, super::FILE_SIZE, 1)
+                .unwrap_err()
+                .to_string()
+                .contains("512 MB")
+        );
+        assert!(
+            super::check_attachment(super::FILE_LIMIT, 0, 0)
+                .unwrap_err()
+                .to_string()
+                .contains("5,000")
+        );
+    }
     use super::*;
 
     #[test]
