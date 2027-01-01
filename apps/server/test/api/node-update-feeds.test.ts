@@ -11,6 +11,7 @@ import type {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import * as groups from '@colanode/server/lib/groups';
+import * as nodeStates from '@colanode/server/lib/node-states';
 import { updateNode } from '@colanode/server/lib/nodes';
 import { NodeUpdateFeeds } from '@colanode/server/services/node-update-feeds';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
@@ -90,6 +91,7 @@ const createSpace = async (people: number) => {
       cursor?: string;
       delay?: number;
       input?: Partial<SyncNodeUpdatesInput>;
+      withStates?: true;
     } = {}
   ) => {
     const { account, device, user } = members[index]!;
@@ -127,6 +129,7 @@ const createSpace = async (people: number) => {
         cursor: state.cursor,
         input: { type: 'node.updates', rootId, ...options.input },
         notifyCaughtUp: true,
+        withStates: options.withStates,
       } satisfies SynchronizerInputMessage;
       emitter.emit('message', Buffer.from(JSON.stringify(message)));
     };
@@ -367,6 +370,95 @@ it.each([
     );
   }
 );
+
+it('sends the states with the updates to those who ask for them', async () => {
+  const space = await createSpace(3);
+  const devices = [
+    space.connect(0, { withStates: true }),
+    space.connect(1, { withStates: true }),
+    space.connect(2),
+  ];
+  await vi.waitFor(() =>
+    expect(devices.every((device) => device.isCaughtUp())).toBe(true)
+  );
+  await settle(400);
+
+  const order: string[] = [];
+  const prototype = NodeUpdatesSynchronizer.prototype as unknown as Reads;
+  const { readItems } = prototype;
+  vi.spyOn(prototype, 'readItems').mockImplementation(async function (
+    this: Reads
+  ) {
+    const items = await readItems.call(this);
+    if (items.length > 0) order.push('updates');
+    return items;
+  });
+  const { readStates } = nodeStates;
+  vi.spyOn(nodeStates, 'readStates').mockImplementation(async (...args) => {
+    order.push('states');
+    return readStates(...args);
+  });
+  const { findSyncReaders } = groups;
+  vi.spyOn(groups, 'findSyncReaders').mockImplementation(async (...args) => {
+    if (order.length === 2) order.push('access');
+    return findSyncReaders(...args);
+  });
+
+  const page = await space.createPage();
+  await space.publish();
+  // All three share one read of the updates, and two of them one of the states.
+  expect(order).toEqual(['updates', 'states', 'access']);
+  const [first, second, third] = devices.map(
+    ({ received }) => received.at(-1)!
+  );
+  expect(first!.states).toEqual([
+    {
+      id: page,
+      revision: first!.items[0]!.cursor,
+      state: expect.any(String),
+    },
+  ]);
+  expect(second!.states).toEqual(first!.states);
+  expect(third!.items).toEqual(first!.items);
+  expect(third).not.toHaveProperty('states');
+});
+
+it('leaves out states that do not fit, and those of another Space', async () => {
+  const space = await createSpace(1);
+  const elsewhere = await createSpaceNode({
+    workspaceId: space.workspace.id,
+    userId: space.members[0]!.user.id,
+  });
+  const pages: string[] = [];
+  for (const length of [450_000, 450_000, 1, 1]) {
+    const nodeId = await space.createPage();
+    pages.push(nodeId);
+    await updateNode({
+      nodeId,
+      userId: space.members[0]!.user.id,
+      workspaceId: space.workspace.id,
+      updater: (attributes) =>
+        attributes.type === 'page'
+          ? { ...attributes, name: 'a'.repeat(length) }
+          : null,
+    });
+  }
+  // Moved after its updates were read.
+  await database
+    .updateTable('nodes')
+    .set({ root_id: elsewhere })
+    .where('id', '=', pages[3]!)
+    .execute();
+
+  const device = space.connect(0, { withStates: true });
+  await vi.waitFor(() => expect(device.isCaughtUp()).toBe(true));
+  expect(device.revisions).toEqual(await space.allRevisions());
+  expect(device.received[0]!.states!.map(({ id }) => id)).toEqual([
+    space.rootId,
+    pages[0],
+    pages[2],
+  ]);
+});
 
 it.each(['admin', 'editor', 'collaborator', 'viewer', 'none'] as const)(
   'agrees with the check for one person about the role %s',
