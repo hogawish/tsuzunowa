@@ -12,7 +12,7 @@ import {
   type FileReader,
   readSpaceDownloads,
 } from '@colanode/server/lib/file-downloads';
-import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
+import { getUserGrantRoles } from '@colanode/server/lib/groups';
 import { mapNode } from '@colanode/server/lib/nodes';
 import { canReadExportTree } from '@colanode/server/lib/page-export';
 import { createTurns, inTurns } from '@colanode/server/lib/static-site/turns';
@@ -50,7 +50,7 @@ export const readAsPerson = async (
   workspaceId: string,
   userId: string
 ): Promise<SiteReader> => {
-  const groupRoles = await getUserSpaceGroupRoles(workspaceId, userId);
+  const groupRoles = await getUserGrantRoles(workspaceId, userId);
   return {
     canRead: async (tree) =>
       extractNodeRole(tree, userId, groupRoles) !== null ||

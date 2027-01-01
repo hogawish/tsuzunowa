@@ -31,12 +31,12 @@ type ResolvedNode = NodeContextValue & {
 
 /** Nobody writes to what is archived, whatever they may do otherwise. */
 const resolveRole = (
-  root: LocalNode,
+  breadcrumb: LocalNode[],
   userId: string,
   groupRoles: Record<string, NodeRole> | undefined,
   isArchived: boolean
 ) => {
-  const role = extractNodeRole(root, userId, groupRoles);
+  const role = extractNodeRole(breadcrumb, userId, groupRoles);
   return role && isArchived ? 'viewer' : role;
 };
 
@@ -60,7 +60,7 @@ const buildContextValue = (
       at: entry.at,
       by: entry.by,
     });
-  const role = resolveRole(root, userId, groupRoles, !!archived);
+  const role = resolveRole(breadcrumb, userId, groupRoles, !!archived);
 
   if (!role) return null;
 
@@ -167,7 +167,7 @@ export const NodeProvider = (props: NodeProviderProps) => {
     ancestor &&
     ancestor.node.id === props.nodeId &&
     resolveRole(
-      ancestor.root,
+      ancestor.breadcrumb,
       workspace.userId,
       workspace.groupRoles,
       !!ancestor.archived

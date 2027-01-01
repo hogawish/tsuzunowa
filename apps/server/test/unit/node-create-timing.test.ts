@@ -42,7 +42,7 @@ vi.mock('@colanode/server/lib/logger', () => ({
   createLogger: () => ({ info: mocks.info, error: vi.fn() }),
 }));
 vi.mock('@colanode/server/lib/groups', () => ({
-  getUserSpaceGroupRoles: async () => ({}),
+  getUserGrantRoles: async () => ({}),
 }));
 vi.mock('@colanode/server/lib/event-bus', () => ({
   eventBus: { publish: mocks.publish },

@@ -390,6 +390,32 @@ describe('restoring', () => {
     ]);
   });
 
+  it.each([true, false])(
+    'keeps how far shares reach (deleted before it was stored: %s)',
+    async (isOlder) => {
+      const f = await createFixture();
+      const top = await f.page('Top');
+      await share(top, f.outsider.id, 'editor');
+      await grant(f, await createGroup(f, [f.outsider.id]), top, 'editor');
+      for (const table of ['page_shares', 'workspace_group_grants'])
+        await sql`UPDATE ${sql.table(table)} SET include_everything = true
+          WHERE ${sql.ref(table === 'page_shares' ? 'page_id' : 'target_id')} = ${top}`.execute(
+          database
+        );
+      await f.remove(top);
+      await f.collect(top);
+      if (isOlder)
+        await sql`UPDATE deleted_nodes SET
+          page_shares = page_shares #- '{0,include_everything}',
+          group_grants = group_grants #- '{0,include_everything}'
+          WHERE id = ${top}`.execute(database);
+      expect((await f.restore(top)).status).toBe(200);
+      const { shares, grants } = await snapshot([top]);
+      for (const rows of [shares, grants])
+        expect(rows).toMatchObject([{ include_everything: !isOlder }]);
+    }
+  );
+
   it('sends it to a device that had read the whole Space', async () => {
     const f = await createFixture();
     const top = await f.page('Top');
@@ -955,7 +981,7 @@ describe('an edit that arrives after the deletion', () => {
   const createdAt = () => new Date().toISOString();
 
   /** What a device sends that had the page as it is now, and wrote on. */
-  const rename = async (nodeId: string, name: string) => {
+  const change = async (nodeId: string, changes: object) => {
     const rows = await database
       .selectFrom('node_updates')
       .select('data')
@@ -965,7 +991,7 @@ describe('an edit that arrives after the deletion', () => {
     const attributes = ydoc.getObject<NodeAttributes>();
     const update = ydoc.update(getNodeModel(attributes.type).attributesSchema, {
       ...attributes,
-      name,
+      ...changes,
     } as NodeAttributes);
     return {
       id: generateId(IdType.Mutation),
@@ -979,6 +1005,7 @@ describe('an edit that arrives after the deletion', () => {
       },
     };
   };
+  const rename = (nodeId: string, name: string) => change(nodeId, { name });
   const write = async (documentId: string, blockId: string) => {
     const rows = await database
       .selectFrom('document_updates')
@@ -1107,6 +1134,55 @@ describe('an edit that arrives after the deletion', () => {
     await f.restore(page);
     expect(await nameOf(page)).toBe('Page');
     expect(Object.keys(await readBlocks(page))).toEqual(['first']);
+  });
+
+  it('is refused for a row of a database that is closed to them', async () => {
+    const f = await createFixture();
+    const database = (rootId: string) =>
+      f.add(
+        IdType.Database,
+        { type: 'database', name: 'Table', parentId: rootId, fields: {} },
+        rootId
+      );
+    const open = await database(f.spaceId);
+    const closed = await database(
+      await f.space('Closed', { [f.admin.id]: 'admin' })
+    );
+    const attributes = (databaseId: string) => ({
+      type: 'record' as const,
+      name: 'Row',
+      parentId: open,
+      databaseId,
+      fields: {},
+    });
+    const row = (databaseId: string) =>
+      f.add(IdType.Record, attributes(databaseId), f.spaceId);
+    const makeRow = (databaseId: string) =>
+      buildCreateNodeMutation({
+        nodeId: generateId(IdType.Record),
+        attributes: attributes(databaseId),
+      });
+    const listedThere = await row(closed);
+    const listedHere = await row(open);
+    const edits = [
+      await rename(listedThere, 'Renamed'),
+      await change(listedHere, { databaseId: closed }),
+      makeRow(closed),
+      await rename(listedHere, 'Renamed'),
+      makeRow(open),
+    ];
+    await f.remove(open);
+    await f.collect(open);
+    expect(await send(f, edits)).toEqual([
+      FORBIDDEN,
+      FORBIDDEN,
+      FORBIDDEN,
+      OK,
+      CREATED,
+    ]);
+    await f.restore(open);
+    expect(await nameOf(listedThere)).toBe('Row');
+    expect(await nameOf(listedHere)).toBe('Renamed');
   });
 
   it('counts what the person may do in the Space now', async () => {

@@ -96,7 +96,9 @@ const reasonText = (reason: AccessReason, itemType: string) => {
         `Page share of “${reason.page.name ?? reason.page.id}”`,
         reason.groupName && `to group “${reason.groupName}”`,
         `as ${getSpaceRoleName(reason.role)}`,
-        reason.includesFolders && '(including pages in folders)',
+        reason.includesEverything
+          ? '(including everything below)'
+          : reason.includesFolders && '(including pages in folders)',
       ]
         .filter(Boolean)
         .join(' ');
@@ -484,7 +486,8 @@ const stateText = (
   if (state.name) parts.push(`“${text(state.name)}”`);
   if (state.allowed || state.allowWorkspaceCreation)
     parts.push('may create workspaces');
-  if (state.includesFolders) parts.push('including pages in folders');
+  if (state.includesEverything) parts.push('including everything below');
+  else if (state.includesFolders) parts.push('including pages in folders');
   if (state.scopes && typeof state.scopes === 'object') {
     const scopes = Object.values(state.scopes);
     parts.push(
@@ -772,7 +775,7 @@ const Attention = ({ scope }: { scope: Scope }) => {
               cells: [
                 <ItemName item={share.page} />,
                 `${share.subject.type === 'group' ? 'Group ' : ''}${share.subject.name}`,
-                `${getSpaceRoleName(share.role)}${share.includesFolders ? ', including pages in folders' : ''}`,
+                `${getSpaceRoleName(share.role)}${share.includesEverything ? ', including everything below' : share.includesFolders ? ', including pages in folders' : ''}`,
               ],
             }))}
           />

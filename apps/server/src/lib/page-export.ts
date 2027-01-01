@@ -11,7 +11,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
-import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
+import { getUserGrantRoles } from '@colanode/server/lib/groups';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import {
   canViewSharedPage,
@@ -43,7 +43,7 @@ export const canReadExportTree = async (
     .where('id', '=', userId)
     .executeTakeFirst();
   const groupRoles = user
-    ? await getUserSpaceGroupRoles(user.workspace_id, userId)
+    ? await getUserGrantRoles(user.workspace_id, userId)
     : {};
   const role = extractNodeRole(tree, userId, groupRoles);
   if (role && hasNodeRole(role, 'viewer')) return true;

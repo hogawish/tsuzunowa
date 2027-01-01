@@ -10,7 +10,7 @@ import {
 } from '@colanode/core';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { updateDocumentFromMutation } from '@colanode/server/lib/documents';
-import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
+import { getUserGrantRoles } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
   NodeCreateTiming,
@@ -72,7 +72,7 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
       if (
         input.mutations.some((mutation) => mutation.type !== 'document.update')
       ) {
-        workspace.user.groupRoles = await getUserSpaceGroupRoles(
+        workspace.user.groupRoles = await getUserGrantRoles(
           workspace.id,
           workspace.user.id
         );

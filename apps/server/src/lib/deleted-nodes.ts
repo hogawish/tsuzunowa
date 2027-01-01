@@ -88,7 +88,7 @@ const holdNodes = async (trx: Trx, deletionId: string, wantedIds: string[]) => {
     .forUpdate()
     .execute();
   const rowsOf = (table: string, isOfNode: RawBuilder<unknown>) => sql`(
-    SELECT jsonb_agg(to_jsonb(kept)) FROM ${sql.table(table)} kept
+    SELECT jsonb_agg(to_jsonb(kept) - 'partial_sync_root_id') FROM ${sql.table(table)} kept
     WHERE ${isOfNode})`;
   const { rows: held } = await sql<{
     id: string;

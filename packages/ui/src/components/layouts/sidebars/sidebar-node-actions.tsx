@@ -13,7 +13,7 @@ import { type ReactNode, useState } from 'react';
 import { toast } from 'sonner';
 
 import type { LocalNode } from '@colanode/client/types';
-import { extractNodeRole, hasNodeRole } from '@colanode/core';
+import { hasNodeRole } from '@colanode/core';
 import {
   endSidebarDrag,
   SidebarDropMark,
@@ -21,7 +21,7 @@ import {
   useSidebarDrop,
   useSidebarMove,
 } from '@colanode/ui/components/layouts/sidebars/sidebar-drag';
-import { useSidebarSpace } from '@colanode/ui/components/layouts/sidebars/use-sidebar-space';
+import { useSidebarRole } from '@colanode/ui/components/layouts/sidebars/sidebar-role';
 import { NodeArchiveDialog } from '@colanode/ui/components/nodes/node-archive-dialog';
 import {
   NodeDeleteDialog,
@@ -38,7 +38,6 @@ import {
   ContextMenuTrigger,
 } from '@colanode/ui/components/ui/context-menu';
 import { useSidebarVisibility } from '@colanode/ui/contexts/sidebar-visibility';
-import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 /** The row of an item itself, before those of what is inside it. */
 const ownRow = (element: Element) => element.querySelector('.sidebar-row');
@@ -52,7 +51,6 @@ export const SidebarNodeActions = ({
   siblings: readonly LocalNode[];
   children: ReactNode;
 }) => {
-  const workspace = useWorkspace();
   const visibility = useSidebarVisibility();
   const name = 'name' in node ? node.name : 'item';
   const { reorder } = useSidebarMove();
@@ -62,10 +60,7 @@ export const SidebarNodeActions = ({
   const deleteNode = useNodeDelete();
   const [archive, setArchive] = useState(false);
   const [busy, setBusy] = useState(false);
-  const space = useSidebarSpace(node.rootId);
-  const role = space
-    ? extractNodeRole(space, workspace.userId, workspace.groupRoles)
-    : null;
+  const role = useSidebarRole(node);
   const canReorder = !!role && hasNodeRole(role, 'admin');
   const canEdit = !!role && hasNodeRole(role, 'editor');
   // Without managing its Space, a page can still be referenced in another.
