@@ -135,6 +135,7 @@ export const readWorkspaceAttention = async (
         'page_shares.viewer_id',
         'page_shares.role',
         'page_shares.include_folder_descendants',
+        'page_shares.include_everything',
       ])
       .where('users.workspace_id', '=', workspaceId)
       .orderBy('page_shares.page_id')
@@ -148,6 +149,7 @@ export const readWorkspaceAttention = async (
         'grant.group_id',
         'grant.role',
         'grant.include_folder_descendants',
+        'grant.include_everything',
         'group.name',
       ])
       .where('grant.workspace_id', '=', workspaceId)
@@ -184,6 +186,7 @@ export const readWorkspaceAttention = async (
             },
             role: share.role,
             includesFolders: share.include_folder_descendants,
+            ...(share.include_everything && { includesEverything: true }),
           })),
         ...groupShares.map((share) => ({
           pageId: share.target_id,
@@ -194,6 +197,7 @@ export const readWorkspaceAttention = async (
           },
           role: share.role,
           includesFolders: share.include_folder_descendants,
+          ...(share.include_everything && { includesEverything: true }),
         })),
       ],
       async ({ pageId, ...share }) => ({

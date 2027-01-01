@@ -6,6 +6,7 @@ import { syncMetricsWorkerName } from '@colanode/client/lib/sync-metrics';
 import { AppLoading } from '@colanode/ui/components/app/app-loading';
 import { AppStartupError } from '@colanode/ui/components/app/app-startup-error';
 import { openExternalUrl } from '@colanode/ui/lib/external-url';
+import { returnFromProvider } from '@colanode/ui/lib/provider-sign-in';
 import { BrowserNotSupported } from '@colanode/web/components/browser-not-supported';
 import { LocalDatabaseConnection } from '@colanode/web/lib/local-database-connection';
 import { installRenderDiagnostics } from '@colanode/web/lib/render-diagnostics';
@@ -20,6 +21,8 @@ window.tsuzunowaMoves?.list().catch(() => {});
 
 const diagnostics = installRenderDiagnostics();
 diagnostics.mark('entry');
+
+const root = createRoot(document.getElementById('root') as HTMLElement);
 
 function StartupLoading() {
   useLayoutEffect(() => {
@@ -49,8 +52,6 @@ function createWorker(measureSync: boolean) {
   }
   return worker;
 }
-
-const root = createRoot(document.getElementById('root') as HTMLElement);
 
 const initializeApp = async () => {
   root.render(<StartupLoading />);
@@ -158,7 +159,9 @@ const initializeApp = async () => {
   );
 };
 
-initializeApp().catch(() => {
-  diagnostics.mark('startup-error');
-  root.render(<AppStartupError />);
-});
+// The window that a sign-in provider sent back only passes on its answer.
+if (!returnFromProvider())
+  initializeApp().catch(() => {
+    diagnostics.mark('startup-error');
+    root.render(<AppStartupError />);
+  });

@@ -19,6 +19,7 @@ import { postgresConfigSchema } from './postgres';
 import { rateLimitsConfigSchema } from './rate-limits';
 import { redisConfigSchema } from './redis';
 import { storageConfigSchema } from './storage';
+import { trashConfigSchema } from './trash';
 import { trustedProxiesConfigSchema } from './trusted-proxies';
 import { usageConfigSchema } from './usage';
 import {
@@ -46,6 +47,7 @@ const configSchema = z.object({
     .transform(resolveConfigReference),
   pathPrefix: z.string().optional().transform(resolveOptionalConfigReference),
   scopedDocumentSync: z.boolean().default(true),
+  partialPageSync: z.boolean().default(false),
   cors: corsSchema,
   trustedProxies: trustedProxiesConfigSchema,
   account: accountConfigSchema,
@@ -60,6 +62,7 @@ const configSchema = z.object({
   email: emailConfigSchema,
   ai: aiConfigSchema,
   jobs: jobsConfigSchema,
+  trash: trashConfigSchema,
   logging: loggingConfigSchema,
   usage: usageConfigSchema,
   workspace: workspaceConfigSchema,

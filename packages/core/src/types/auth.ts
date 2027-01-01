@@ -60,6 +60,8 @@ export const accountSyncOutputSchema = z.object({
   /** Of the workspaces that are still being moved in, the ids of the user. */
   moving: z.array(z.string()).optional(),
   token: z.string().optional(),
+  /** The server that let this account in. See `ServerConfig.instanceId`. */
+  serverInstanceId: z.string().optional(),
 });
 
 export type AccountSyncOutput = z.infer<typeof accountSyncOutputSchema>;

@@ -3,19 +3,79 @@ import {
   OperationType,
   TransactionWithMutations,
 } from '@tanstack/react-db';
-import { cloneDeep } from 'lodash-es';
+import { cloneDeep, isEqual } from 'lodash-es';
 import { toast } from 'sonner';
 
 import { mapNodeAttributes } from '@colanode/client/lib';
-import type { MutationInput } from '@colanode/client/mutations';
+import type {
+  MutationInput,
+  NodeUpdateMutationInput,
+} from '@colanode/client/mutations';
 import {
   LocalNode,
   NodeCollaborator,
   NodeReaction,
 } from '@colanode/client/types';
 import { extractNodeCollaborators, Node } from '@colanode/core';
+import type { SaveSharedRecord } from '@colanode/ui/contexts/record';
+import { noteWhenLeaving } from '@colanode/ui/lib/left-changes';
 import { describeNode } from '@colanode/ui/lib/node-changes';
 import { reportUndone } from '@colanode/ui/lib/unsaved-changes';
+
+// Several boxes of one row save on their own. They wait for each other, and go
+// on from what this screen has saved itself, so that only what somebody else
+// has changed is a conflict.
+const savedRevisions = new WeakMap<object, Map<string, string>>();
+const savesOfCollection = new WeakMap<object, Promise<unknown>>();
+
+export const applySharedRecordTransaction = (
+  transaction: TransactionWithMutations<LocalNode, OperationType>,
+  save: SaveSharedRecord
+) => {
+  const { collection } = transaction.mutations[0];
+  const run = () => saveSharedRecords(transaction, save);
+  const saved = (savesOfCollection.get(collection) ?? Promise.resolve()).then(
+    run,
+    run
+  );
+  savesOfCollection.set(collection, saved);
+  return saved;
+};
+
+const saveSharedRecords = async (
+  transaction: TransactionWithMutations<LocalNode, OperationType>,
+  save: SaveSharedRecord
+) => {
+  for (const { original, modified, collection } of transaction.mutations) {
+    if (
+      !('type' in original) ||
+      original.type !== 'record' ||
+      modified.type !== 'record'
+    )
+      continue;
+    const keys = new Set([
+      ...Object.keys(original.fields),
+      ...Object.keys(modified.fields),
+    ]);
+    const fields = Object.fromEntries(
+      [...keys]
+        .filter((key) => !isEqual(original.fields[key], modified.fields[key]))
+        .map((key) => [key, modified.fields[key] ?? null])
+    );
+    const own = savedRevisions.get(collection) ?? new Map<string, string>();
+    savedRevisions.set(collection, own);
+    let expectedRevision = original.serverRevision;
+    for (let next; (next = own.get(expectedRevision)); )
+      expectedRevision = next;
+    // Clearing a converted field updates its older IDs on the server too.
+    const revision = await save({
+      expectedRevision,
+      ...(original.name !== modified.name && { name: modified.name }),
+      fields,
+    });
+    if (revision !== expectedRevision) own.set(expectedRevision, revision);
+  }
+};
 
 export const buildNodeCollaborators = (nodes: Node[]): NodeCollaborator[] => {
   const collaborators: Record<string, NodeCollaborator> = {};
@@ -64,6 +124,20 @@ const execute = async <T extends MutationInput>(input: T) => {
     throw new NotSavedError();
 };
 
+const executeUpdate = async (input: NodeUpdateMutationInput) => {
+  const note = noteWhenLeaving(input);
+  try {
+    await execute(input);
+  } catch (error) {
+    // The page was left in the middle of it, and came back.
+    const again = note.getAgain();
+    if (error instanceof NotSavedError || !again) throw error;
+    await execute(again);
+  } finally {
+    note.forget();
+  }
+};
+
 export const applyNodeTransaction = async (
   userId: string,
   transaction: TransactionWithMutations<LocalNode, OperationType>
@@ -98,7 +172,7 @@ const saveNodeTransaction = async (
         });
         created.push(node.id);
       } else if (mutation.type === 'update') {
-        await execute({
+        await executeUpdate({
           type: 'node.update',
           userId,
           nodeId: mutation.key,
@@ -119,11 +193,7 @@ const saveNodeTransaction = async (
 
       if (!isReportedByCaller(mutation.metadata)) {
         if (mutation.type === 'delete') {
-          toast.error(
-            isUnknown
-              ? `Could not confirm that ${describeNode(node)} was deleted.`
-              : `Could not delete ${describeNode(node)}.`
-          );
+          toast.error(`Could not delete ${describeNode(node)}.`);
         } else {
           const writes = transaction.mutations.filter(
             ({ type }) => type === mutation.type
@@ -133,8 +203,7 @@ const saveNodeTransaction = async (
             writes.map(({ type, original, modified }) => ({
               before: type === 'update' ? (original as LocalNode) : undefined,
               after: modified,
-            })),
-            isUnknown
+            }))
           );
         }
       }
@@ -177,7 +246,7 @@ export const applyNodeReactionTransaction = async (
     }
   } catch (error) {
     transaction.isPersisted.promise.catch(() => {});
-    toast.error('Could not save your reaction.');
+    // It is taken back on the screen, which says enough.
     throw error;
   }
 };

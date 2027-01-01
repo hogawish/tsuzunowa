@@ -16,6 +16,7 @@ import { GroupAccess } from '@colanode/ui/components/collaborators/group-access'
 import { InvitationLinks } from '@colanode/ui/components/collaborators/invitation-links';
 import { InviteePicker } from '@colanode/ui/components/collaborators/invitee-picker';
 import { NodeCollaboratorSearch } from '@colanode/ui/components/collaborators/node-collaborator-search';
+import { EverythingBelowAccess } from '@colanode/ui/components/pages/everything-below-access';
 import { FolderPageAccess } from '@colanode/ui/components/pages/folder-page-access';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -131,6 +132,7 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
       role,
       // Only someone picked from the search is known to have an account.
       ...(inWorkspace === false && { direct: true }),
+      includeEverything: true,
     });
     if (!result.success) throw new Error(result.error.message);
     if (result.output.action !== 'invite' || !result.output.token) return;
@@ -185,7 +187,7 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
         viewerId: person.id,
         enabled: true,
       } as const;
-      if (!(await submit(share))) return;
+      if (!(await submit({ ...share, includeEverything: true }))) return;
       // A new share only allows viewing.
       if (role !== 'viewer' && !(await submit({ ...share, role }))) return;
       setMembers((current) => current.filter(({ id }) => id !== person.id));
@@ -221,8 +223,9 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
               ? 'Choose people by name, or invite by email.'
               : 'Search for people by name or email.'}{' '}
             Access includes child pages and attachments added now or later.
-            Pages inside folders are off by default. Turn them on separately for
-            each person or group to grant view access. Changes apply on the next
+            People who can already see this Space also get this access on
+            folders and databases below the page. For others, pages inside
+            folders are off until you turn them on. Changes apply on the next
             request. Previously loaded content and downloaded files remain with
             the viewer.
           </DialogDescription>
@@ -333,29 +336,57 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
                     <X className="size-4" />
                   </Button>
                 </div>
-                <FolderPageAccess
-                  key={JSON.stringify([
-                    viewer.role,
-                    viewer.includeFolderDescendants,
-                  ])}
-                  pageId={pageId}
-                  subject={{ kind: 'viewer', viewerId: viewer.id }}
-                  name={viewer.email || viewer.name}
-                  enabled={viewer.includeFolderDescendants === true}
-                  disabled={busy}
-                  save={async (includeFolderDescendants, previewToken) => {
-                    await submit({
-                      type: 'page.share',
-                      action: 'set',
-                      pageId,
-                      userId,
-                      viewerId: viewer.id,
-                      enabled: true,
-                      includeFolderDescendants,
-                      ...(previewToken ? { previewToken } : {}),
-                    });
-                  }}
-                />
+                {viewer.seesSpace || viewer.partialSync !== undefined ? (
+                  <EverythingBelowAccess
+                    name={viewer.email || viewer.name}
+                    outsidePageId={viewer.seesSpace ? undefined : pageId}
+                    role={viewer.role}
+                    enabled={
+                      (viewer.seesSpace && viewer.includeEverything === true) ||
+                      viewer.partialSync === true
+                    }
+                    disabled={busy}
+                    save={(includeEverything) =>
+                      void submit({
+                        type: 'page.share',
+                        action: 'set',
+                        pageId,
+                        userId,
+                        viewerId: viewer.id,
+                        enabled: true,
+                        includeEverything,
+                        ...(!viewer.seesSpace &&
+                          includeEverything && {
+                            confirmPartialSync: viewer.role,
+                          }),
+                      })
+                    }
+                  />
+                ) : (
+                  <FolderPageAccess
+                    key={JSON.stringify([
+                      viewer.role,
+                      viewer.includeFolderDescendants,
+                    ])}
+                    pageId={pageId}
+                    subject={{ kind: 'viewer', viewerId: viewer.id }}
+                    name={viewer.email || viewer.name}
+                    enabled={viewer.includeFolderDescendants === true}
+                    disabled={busy}
+                    save={async (includeFolderDescendants, previewToken) => {
+                      await submit({
+                        type: 'page.share',
+                        action: 'set',
+                        pageId,
+                        userId,
+                        viewerId: viewer.id,
+                        enabled: true,
+                        includeFolderDescendants,
+                        ...(previewToken ? { previewToken } : {}),
+                      });
+                    }}
+                  />
+                )}
               </li>
             ))}
             {invitations.map((invitation) => (

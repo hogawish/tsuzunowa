@@ -303,6 +303,7 @@ describe('a long text on a record page', () => {
     const { nodes, mutate } = await showPage(record, [note!]);
     const box = screen.getByRole('textbox', { name: 'Note' });
     expect(box).toHaveValue(text);
+    box.focus();
     fireEvent.change(box, { target: { value: text + '\nMore' } });
     expect(nodes.get('full')).toMatchObject({
       fields: { note: { type: 'text', value: text + '\nMore' } },

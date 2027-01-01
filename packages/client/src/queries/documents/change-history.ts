@@ -1,6 +1,7 @@
 import type {
   HistoryBodyRange,
   HistoryBodyResponse,
+  HistoryLostRange,
   HistoryResponse,
 } from '@colanode/core';
 
@@ -16,7 +17,7 @@ export type ChangeHistoryBodyQueryInput = {
   type: 'change.history.body';
   userId: string;
   nodeId: string;
-  range: HistoryBodyRange;
+  range: HistoryBodyRange | HistoryLostRange;
 };
 
 declare module '@colanode/client/queries' {

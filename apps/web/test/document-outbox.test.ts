@@ -18,7 +18,8 @@ it('keeps edits queued on failure, reports affected documents, and clears pendin
   ) as typeof import('node:sqlite');
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(
-    'CREATE TABLE mutations(id PRIMARY KEY,type,data,created_at,retries)'
+    `CREATE TABLE mutations(id PRIMARY KEY,type,data,created_at,retries);
+     CREATE TABLE undone_changes(id PRIMARY KEY,data,created_at)`
   );
   const database = new Kysely<WorkspaceDatabaseSchema>({
     dialect: new SqliteDialect({
@@ -56,6 +57,7 @@ it('keeps edits queued on failure, reports affected documents, and clears pendin
     workspaceId: 'workspace',
     syncOpenDocuments: true,
     account,
+    nodes: { settleNodeEdits: async () => true },
   } as unknown as WorkspaceService;
   const service = new MutationService(workspace);
   const status = new DocumentOutboxGetQueryHandler({

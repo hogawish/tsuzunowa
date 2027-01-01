@@ -4,6 +4,7 @@ import type {
   DatabaseViewNode,
   FileNode,
   FileSubtype,
+  FieldValue,
   RecordNode,
   RichTextContent,
   RollupResults,
@@ -25,6 +26,9 @@ export type SharedFilePlacement = SharedPlacement & {
   imageWidth?: string;
 };
 export type SharedDatabase = {
+  partialSync?: true;
+  editRootId?: string;
+  recordRevisions?: Record<string, string>;
   database: DatabaseNode;
   nodes: (DatabaseViewNode | RecordNode | FileNode)[];
   initialViewId?: string;
@@ -38,6 +42,8 @@ export type SharedFile = NamedItem & {
   canDownload?: boolean;
 };
 export type SharedPage = {
+  partialSync?: true;
+  editRootId?: string;
   name: string;
   location?: SharedPageLocation;
   content: RichTextContent | null;
@@ -59,7 +65,13 @@ export type SharedPage = {
 export type PageShareRole = 'viewer' | 'editor';
 export type PageShareInvitation = { email: string; role: PageShareRole };
 export type PageShareViewer = NamedItem &
-  PageShareInvitation & { includeFolderDescendants?: boolean };
+  PageShareInvitation & {
+    includeFolderDescendants?: boolean;
+    includeEverything?: boolean;
+    partialSync?: boolean;
+    /** Left out by a server whose shares cannot reach everything below. */
+    seesSpace?: boolean;
+  };
 export type SharedPageLocation = {
   spaceName: string | null;
   ancestorNames: string[];
@@ -109,6 +121,8 @@ type PageShareAction =
       enabled: boolean;
       role?: PageShareRole;
       includeFolderDescendants?: boolean;
+      includeEverything?: boolean;
+      confirmPartialSync?: PageShareRole;
       previewToken?: string;
     }
   | { action: 'preview-folder-descendants'; subject: PageShareSubject }
@@ -116,9 +130,32 @@ type PageShareAction =
       action: 'invite';
       /** Adds a registered person as a guest at once, without a link. */
       direct?: boolean;
+      /** For a new share, as far as it can. */
+      includeEverything?: boolean;
     } & PageShareInvitation)
   | { action: 'cancel-invitation'; email: string }
-  | { action: 'edit'; revision: string | null; content: RichTextContent };
+  | {
+      action: 'edit';
+      revision: string | null;
+      content: RichTextContent;
+      rootId?: string;
+    }
+  | ({ action: 'edit-shared-record' } & SharedRecordPatch)
+  | { action: 'read-shared-record'; rootId: string; databaseId: string };
+
+export type SharedRecordPatch = {
+  rootId: string;
+  databaseId: string;
+  expectedRevision: string;
+  name?: string;
+  fields: Record<string, FieldValue | null>;
+};
+
+export type SharedRecordView = {
+  content: RichTextContent | null;
+  pages: NamedItem[];
+  files: SharedFile[];
+};
 
 export type PageShareMutationInput = {
   type: 'page.share';
@@ -160,7 +197,9 @@ export type PageShareMutationOutput =
     }
   | { action: 'invite'; token?: string }
   | { action: 'set' | 'cancel-invitation' }
-  | { action: 'edit'; revision?: string; locked?: boolean };
+  | { action: 'edit'; revision?: string; locked?: boolean }
+  | { action: 'edit-shared-record'; revision: string }
+  | { action: 'read-shared-record'; record: SharedRecordView };
 
 declare module '@colanode/client/mutations' {
   interface MutationMap {

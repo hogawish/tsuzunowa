@@ -15,7 +15,10 @@ import { NodeRole, hasNodeRole } from '@colanode/core';
 import { NodeCollaboratorAudit } from '@colanode/ui/components/collaborators/node-collaborator-audit';
 import { DatabaseUpdateDialog } from '@colanode/ui/components/databases/database-update-dialog';
 import { NotionEnrichmentDialog } from '@colanode/ui/components/databases/notion-enrichment-dialog';
-import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  NodeDeleteDialog,
+  useNodeDelete,
+} from '@colanode/ui/components/nodes/node-delete-dialog';
 import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
 import { NodeMoveLabel } from '@colanode/ui/components/nodes/node-move-label';
 import { PageExportMenuItem } from '@colanode/ui/components/pages/page-export';
@@ -40,6 +43,7 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
   const workspace = useWorkspace();
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteModal] = useState(false);
+  const deleteNode = useNodeDelete();
   const [showNotion, setShowNotion] = useState(false);
   const [showMove, setShowMove] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -156,7 +160,7 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
                 return;
               }
 
-              setShowDeleteModal(true);
+              deleteNode(database.id, () => setShowDeleteModal(true));
             }}
             disabled={!canDelete}
           >
@@ -188,7 +192,7 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
       <NodeDeleteDialog
         id={database.id}
         title="Are you sure you want delete this database?"
-        description="This action cannot be undone. This database will no longer be accessible by you or others you've shared it with."
+        description="This database will no longer be accessible by you or others you've shared it with."
         open={showDeleteDialog}
         onOpenChange={setShowDeleteModal}
       />

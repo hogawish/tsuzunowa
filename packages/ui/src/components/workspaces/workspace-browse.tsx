@@ -8,6 +8,7 @@ import { collections } from '@colanode/ui/collections';
 import { BodySearchDialog } from '@colanode/ui/components/documents/body-search-dialog';
 import { SourceSearchDialog } from '@colanode/ui/components/documents/source-search-dialog';
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
+import { DeletedNotice } from '@colanode/ui/components/trash/deleted-notice';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Link } from '@colanode/ui/components/ui/link';
 import { WorkspaceSyncStatus } from '@colanode/ui/components/workspaces/workspace-sync-status';
@@ -287,10 +288,16 @@ export const WorkspaceBrowseNode = ({ nodeId }: { nodeId: string }) => {
       ) : !online ? (
         <p role="status">This item is unavailable offline.</p>
       ) : (
-        <BrowseUnavailable
-          denied={query.data?.kind === 'denied'}
-          retry={query.refetch}
-        />
+        <DeletedNotice
+          key={nodeId}
+          nodeId={nodeId}
+          onRestore={() => void query.refetch()}
+        >
+          <BrowseUnavailable
+            denied={query.data?.kind === 'denied'}
+            retry={query.refetch}
+          />
+        </DeletedNotice>
       )}
     </main>
   );

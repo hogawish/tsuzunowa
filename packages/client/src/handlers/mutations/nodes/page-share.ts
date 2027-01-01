@@ -14,6 +14,7 @@ import type {
   PageShareViewer,
   SharedDatabase,
   SharedPage,
+  SharedRecordView,
 } from '@colanode/client/mutations/nodes/page-share';
 import {
   ApiErrorCode,
@@ -194,6 +195,8 @@ export class PageShareMutationHandler
               enabled: input.enabled,
               role: input.role,
               includeFolderDescendants: input.includeFolderDescendants,
+              includeEverything: input.includeEverything,
+              confirmPartialSync: input.confirmPartialSync,
               previewToken: input.previewToken,
             },
           });
@@ -205,6 +208,7 @@ export class PageShareMutationHandler
                 email: input.email,
                 role: input.role,
                 direct: input.direct,
+                includeEverything: input.includeEverything,
               },
             })
             .json<{ token?: string }>();
@@ -218,10 +222,35 @@ export class PageShareMutationHandler
         case 'edit': {
           const { revision, locked } = await client
             .put(path, {
-              json: { revision: input.revision, content: input.content },
+              json: {
+                revision: input.revision,
+                content: input.content,
+                rootId: input.rootId,
+              },
             })
             .json<{ revision?: string; locked?: boolean }>();
           return { action: 'edit', revision, ...(locked && { locked }) };
+        }
+        case 'read-shared-record': {
+          const record = await client
+            .get(`${path}/shared-record`, {
+              searchParams: {
+                rootId: input.rootId,
+                databaseId: input.databaseId,
+              },
+            })
+            .json<SharedRecordView>();
+          return { action: 'read-shared-record', record };
+        }
+        case 'edit-shared-record': {
+          const { rootId, databaseId, expectedRevision, name, fields } = input;
+          const { revision } = await client
+            .patch(`${path}/shared-record`, {
+              json: { rootId, databaseId, expectedRevision, name, fields },
+              retry: 0,
+            })
+            .json<{ revision: string }>();
+          return { action: 'edit-shared-record', revision };
         }
       }
     } catch (error) {

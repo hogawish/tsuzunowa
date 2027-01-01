@@ -1,3 +1,4 @@
+import { HTTPError } from 'ky';
 import { z } from 'zod/v4';
 
 import {
@@ -8,6 +9,7 @@ import {
 } from '@colanode/client/lib/duplicate-content';
 import { mapRecordFields } from '@colanode/client/lib/map-record-fields';
 import { mapNode } from '@colanode/client/lib/mappers';
+import { readRetryAfter } from '@colanode/client/lib/retry-after';
 import { fetchNode, fetchNodeTree } from '@colanode/client/lib/utils';
 import {
   MutationError,
@@ -26,6 +28,10 @@ import {
 } from '@colanode/client/types/nodes';
 import {
   BODY_FORM,
+  bodySnapshotsOutputSchema,
+  bodySnapshotsPageSize,
+  type BodySnapshotsInput,
+  type BodyState,
   compareString,
   createDebugger,
   FileAttributes,
@@ -58,6 +64,12 @@ const MAX_BODY_UPDATE_BYTES = 6 * 1024 * 1024;
 // much one copy can hold.
 const MAX_CHILDREN = 200;
 const PARALLEL_BODIES = 4;
+// How long what was read ahead for a copy counts as the latest.
+const KEEP_PREPARED = 2 * 60_000;
+// Without a time from the server, and the longest that one is believed.
+const DEFAULT_WAIT = 15_000;
+const MAX_WAIT = 90_000;
+const WAITS_FOR_SERVER = 5;
 
 type SourceNode = LocalPageNode | LocalRecordNode;
 type ChildNode = LocalPageNode | LocalFolderNode;
@@ -90,6 +102,15 @@ const snapshotSchema = z.object({
   revision: z.string().nullable(),
   state: z.string().nullable(),
 });
+
+/** How long the server wants no more requests, when that is what it said. */
+const readServerWait = (error: unknown): number | null =>
+  error instanceof HTTPError && error.response.status === 429
+    ? Math.min(
+        Math.max(readRetryAfter(error.response.headers) ?? DEFAULT_WAIT, 1_000),
+        MAX_WAIT
+      )
+    : null;
 
 const inParallel = async <T, R>(
   items: T[],
@@ -133,6 +154,11 @@ export class NodeDuplicateService {
   private readonly workspace: WorkspaceService;
   private readonly running = new Map<string, Promise<NodeDuplicateReport>>();
   private readonly answers = new Map<string, Promise<NodeDuplicateReport>>();
+  /** What was read ahead for copies that are about to be made. */
+  private readonly prepared = new Map<
+    string,
+    { until: number; body?: BodyState }
+  >();
 
   constructor(workspace: WorkspaceService) {
     this.workspace = workspace;
@@ -151,7 +177,13 @@ export class NodeDuplicateService {
       const key = `${nodeId}>${parentId ?? ''}`;
       answer =
         this.running.get(key) ??
-        this.start(key, this.copy(nodeId, duplicateId, parentId));
+        this.start(
+          key,
+          this.copy(nodeId, duplicateId, parentId).finally(() =>
+            // Many bodies would otherwise stay in memory together.
+            this.prepared.delete(nodeId)
+          )
+        );
       this.answers.set(duplicateId, answer);
       const forget = () => {
         const timer = setTimeout(
@@ -179,6 +211,65 @@ export class NodeDuplicateService {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Reads what the copies of these rows will need in a few requests. By itself
+   * each copy asks the server at least twice, and a server takes 100 requests a
+   * minute from one device unless it is set otherwise. What cannot be read here
+   * is asked for by the copy itself.
+   *
+   * Returns how many milliseconds to wait before asking again, or 0.
+   */
+  public async prepare(nodeIds: string[]): Promise<number> {
+    const { account, workspaceId, nodes, fileAhead } = this.workspace;
+    const now = Date.now();
+    for (const [id, { until }] of this.prepared)
+      if (until <= now) this.prepared.delete(id);
+    if (!account.server.isAvailable) return 0;
+
+    const readable: string[] = [];
+    for (const id of new Set(nodeIds))
+      if (await this.workspace.canReadCachedNode(id)) readable.push(id);
+
+    for (let i = 0; i < readable.length; i += bodySnapshotsPageSize) {
+      const ids = readable.slice(i, i + bodySnapshotsPageSize);
+      await Promise.all([
+        nodes.catchUpNodes(ids),
+        ...ids.map((id) => fileAhead?.fetch('parent', id)),
+      ]);
+      // The bodies come last. The two above do not tell when the server takes
+      // no more requests, but then it refuses this one as well, and all of
+      // them are asked for again.
+      let states: BodyState[] = [];
+      try {
+        const body: BodySnapshotsInput = { ids };
+        const answer = await account.client
+          .post(`v1/workspaces/${workspaceId}/bodies/snapshots`, {
+            json: body,
+            retry: 0,
+            timeout: 20_000,
+          })
+          .json<unknown>();
+        states = bodySnapshotsOutputSchema.parse(answer).snapshots;
+      } catch (error) {
+        const wait = readServerWait(error);
+        if (wait !== null) return wait;
+        // A server from before this question was added, or out of reach.
+        debug(`Could not read ${ids.length} bodies ahead: ${error}`);
+      }
+      const bodies = new Map(states.map((state) => [state.id, state]));
+      const until = Date.now() + KEEP_PREPARED;
+      for (const id of ids)
+        this.prepared.set(id, { until, body: bodies.get(id) });
+    }
+    return 0;
+  }
+
+  /** What was read ahead, unless that is too long ago. */
+  private readPrepared(nodeId: string) {
+    const prepared = this.prepared.get(nodeId);
+    return prepared && prepared.until > Date.now() ? prepared : undefined;
   }
 
   private start(
@@ -232,7 +323,10 @@ export class NodeDuplicateService {
       tree
     );
 
-    if (this.workspace.account.server.isAvailable) {
+    if (
+      this.workspace.account.server.isAvailable &&
+      !this.readPrepared(nodeId)
+    ) {
       await nodes.catchUpNodes([nodeId]);
       source = await this.readSource(nodeId);
     }
@@ -766,12 +860,18 @@ export class NodeDuplicateService {
       );
     }
 
+    const ahead = this.readPrepared(source.id)?.body;
+    if (ahead?.revision === null) return read(held);
+    if (ahead?.state) return read([decodeState(ahead.state), ...held]);
+
     const path = `v1/workspaces/${workspaceId}/bodies/${encodeURIComponent(source.id)}`;
     try {
       const snapshot = snapshotSchema.parse(
-        await account.client
-          .get(`${path}/snapshot`, { retry: 0, timeout: 30_000 })
-          .json<unknown>()
+        await this.askPatiently(() =>
+          account.client
+            .get(`${path}/snapshot`, { retry: 0, timeout: 30_000 })
+            .json<unknown>()
+        )
       );
       if (snapshot.mode === 'crdt') {
         if (snapshot.revision === null) return read(held);
@@ -803,6 +903,19 @@ export class NodeDuplicateService {
       MutationErrorCode.ApiError,
       'The latest body of this page could not be read, so nothing was duplicated. Open the page, wait for it to load and try again.'
     );
+  }
+
+  /** Asks again when the server wanted no more requests for the moment. */
+  private async askPatiently<T>(ask: () => Promise<T>): Promise<T> {
+    for (let count = 0; ; count++) {
+      try {
+        return await ask();
+      } catch (error) {
+        const wait = readServerWait(error);
+        if (wait === null || count === WAITS_FOR_SERVER) throw error;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    }
   }
 
   private bodyUpdate(content: RichTextContent): Uint8Array {

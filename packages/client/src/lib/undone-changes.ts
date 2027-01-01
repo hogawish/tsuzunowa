@@ -38,6 +38,66 @@ export const readDocumentContent = async (
   return document ? (JSON.parse(document.content) as DocumentContent) : null;
 };
 
+const changedNodeId = sql<string>`coalesce(json_extract(data, '$.nodeId'), json_extract(data, '$.documentId'))`;
+
+/** What the person wrote, rather than a sign that they had read a node. */
+const written = ['node.create', 'node.update', 'document.update'] as const;
+
+/** Whether something written in this node still has to be sent. */
+export const hasUnsentWriting = async (
+  database:
+    | Kysely<WorkspaceDatabaseSchema>
+    | Transaction<WorkspaceDatabaseSchema>,
+  nodeId: string,
+  types: readonly (typeof written)[number][] = written
+): Promise<boolean> => {
+  const row = await database
+    .selectFrom('mutations')
+    .select('id')
+    .where(changedNodeId, '=', nodeId)
+    .where('type', 'in', types)
+    .limit(1)
+    .executeTakeFirst();
+  return !!row;
+};
+
+const waitingCopies = (database: Kysely<WorkspaceDatabaseSchema>) =>
+  database
+    .selectFrom('undone_changes')
+    .select(['id', sql<string>`json_extract(data, '$.node.id')`.as('nodeId')])
+    .where(sql`json_extract(data, '$.isWaiting')`, '=', 1)
+    .execute();
+
+/** The server took all that a copy was kept for, so nobody needs it. */
+export const dropSentCopies = async (
+  database: Kysely<WorkspaceDatabaseSchema>
+): Promise<void> => {
+  for (const { id, nodeId } of await waitingCopies(database))
+    if (!(await hasUnsentWriting(database, nodeId)))
+      await database
+        .deleteFrom('undone_changes')
+        .where('id', '=', id)
+        .execute();
+};
+
+/**
+ * The server refused something that was written in these nodes. What was kept
+ * of them is shown, unless they are here again: then it is undone there.
+ */
+export const showRefusedCopies = async (
+  database: Kysely<WorkspaceDatabaseSchema>,
+  nodeIds: Set<string>
+): Promise<void> => {
+  for (const { id, nodeId } of await waitingCopies(database)) {
+    if (!nodeIds.has(nodeId)) continue;
+    await sql`
+      UPDATE undone_changes SET data = json_remove(data, '$.isWaiting')
+      WHERE id = ${id}
+        AND NOT EXISTS (SELECT 1 FROM nodes WHERE id = ${nodeId})
+    `.execute(database);
+  }
+};
+
 /**
  * Takes what is queued for a node that is no longer here out of the queue. The
  * server can only refuse it. Says whether any of it was something the person
@@ -45,21 +105,18 @@ export const readDocumentContent = async (
  */
 export const dropQueuedChanges = async (
   trx: Transaction<WorkspaceDatabaseSchema>,
-  nodeId: string
+  nodeId: string,
+  exceptWriting = false
 ): Promise<boolean> => {
   const dropped = await trx
     .deleteFrom('mutations')
-    .where(
-      sql<string>`coalesce(json_extract(data, '$.nodeId'), json_extract(data, '$.documentId'))`,
-      '=',
-      nodeId
-    )
+    .where(changedNodeId, '=', nodeId)
+    .$if(exceptWriting, (query) => query.where('type', 'not in', written))
     .returning('type')
     .execute();
   return dropped.some(
     ({ type }) =>
-      type === 'node.create' ||
-      type === 'node.update' ||
-      type === 'document.update'
+      // Without the state of the node, it can never be sent.
+      type === 'node.edit' || (written as readonly string[]).includes(type)
   );
 };

@@ -4,11 +4,17 @@
 
 <img src="assets/images/tsuzunowa-lockup.png" alt="Tsuzunowa: two notebooks bound by a circular ring and the Fraunces wordmark" width="520" />
 
-**One original. Many ways to work together.**
+**Original-first.**<br />
+**Local or server, always one original.**
 
-Tsuzunowa is an open-source, local-first collaboration workspace for pages,
-databases, and files. Keep a page in one place, share it with the people who need
-it, and open that same original from different Spaces.
+One original. Many ways to work together. Tsuzunowa is an open-source
+collaboration workspace for pages, databases, and files. Keep a page in one
+place, share it with the people who need it, and open that same original from
+different Spaces.
+
+It works local-first: pages are read from and written to your own device, so they
+open quickly and you can keep writing offline. When you are back online, your
+edits are synchronized with that same original.
 
 The name combines **綴る (tsuzuru, to write or bind together)** and
 **輪 (wa, a circle)**: bring your work together and extend the circle of people
@@ -128,6 +134,8 @@ docker compose -p tsuzunowa -f hosting/docker/release.yaml up -d --wait
 
 Setting up a server for an organization? One more setting makes sure that nobody
 registers before you do: see [the first operator](docs/first-operator.md).
+To use the accounts of your organization, see
+[the sign-in provider](docs/sign-in-provider.md).
 
 The built-in Caddy gateway binds to loopback ports 4000 and 4443. HTTP uses
 port 4000 by default. The database and uploaded files use named Docker volumes.
@@ -193,6 +201,9 @@ This is content migration, not continuous synchronization or a complete backup:
 
 See [the import/export guide](docs/page-export.md) for supported content,
 file limits, setup, and validation evidence.
+
+To migrate from OneNote, [convert a OneDrive ZIP or a Windows notebook copy](docs/onenote-import.md)
+and import the result into a page or space.
 
 For an existing imported database, use **Database settings → Supplement from
 Notion / migration records** to preview People, select/status and saved-view

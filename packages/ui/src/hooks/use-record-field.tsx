@@ -5,7 +5,10 @@ import { LocalNode } from '@colanode/client/types';
 import { clearCell, FieldAttributes, FieldValue } from '@colanode/core';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
+import {
+  applyNodeTransaction,
+  applySharedRecordTransaction,
+} from '@colanode/ui/lib/nodes';
 import { saveWhileTyping } from '@colanode/ui/lib/typing-saves';
 
 interface Options {
@@ -18,6 +21,8 @@ export const useRecordField = <T extends FieldValue>({ field }: Options) => {
 
   const mutate = usePacedMutations<(current: T | null) => T | null, LocalNode>({
     onMutate: (change) => {
+      // A box can save its text because its row was deleted.
+      if (!workspace.collections.nodes.has(record.id)) return;
       workspace.collections.nodes.update(record.id, (draft) => {
         if (draft.type !== 'record') return;
         // The cell on the screen can be older than what is stored by now.
@@ -28,7 +33,8 @@ export const useRecordField = <T extends FieldValue>({ field }: Options) => {
           // Leaving the box without a value is not emptying it.
           if (!draft.fields[field.id]) return;
           const rest: Record<string, FieldValue> = { ...draft.fields };
-          clearCell(rest, field.id, field);
+          if (record.saveSharedRecord) delete rest[field.id];
+          else clearCell(rest, field.id, field);
           draft.fields = rest;
         } else {
           draft.fields[field.id] = nextValue;
@@ -36,6 +42,11 @@ export const useRecordField = <T extends FieldValue>({ field }: Options) => {
       });
     },
     mutationFn: async ({ transaction }) => {
+      if (record.saveSharedRecord)
+        return applySharedRecordTransaction(
+          transaction,
+          record.saveSharedRecord
+        );
       await applyNodeTransaction(workspace.userId, transaction);
     },
     strategy: saveWhileTyping(),

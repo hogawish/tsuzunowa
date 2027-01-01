@@ -36,6 +36,8 @@ it belongs.
 
 ## The file
 
+The [OneNote converter](onenote-import.md) also writes this format and uses the same preview and import flow.
+
 ```
 tsuzunowa.json      everything except the attachments
 files/<number>      the bytes of each attachment

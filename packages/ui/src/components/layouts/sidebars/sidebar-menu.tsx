@@ -7,6 +7,7 @@ import { SidebarMenuHeader } from '@colanode/ui/components/layouts/sidebars/side
 import { SidebarMenuIcon } from '@colanode/ui/components/layouts/sidebars/sidebar-menu-icon';
 import { LibraryExportReminder } from '@colanode/ui/components/libraries/library-export';
 import { LibraryHandoffs } from '@colanode/ui/components/libraries/library-handoffs';
+import { SidebarTrash } from '@colanode/ui/components/layouts/sidebars/sidebar-trash';
 import { useRadar } from '@colanode/ui/contexts/radar';
 import { useChatEnabled, useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -81,13 +82,13 @@ export const SidebarMenu = ({ value, onChange }: SidebarMenuProps) => {
           }
         />
         <div className="mt-auto" />
+        {hasServer && <SidebarTrash />}
         <SidebarMenuIcon
           label="Show settings navigation"
           icon={Settings}
           onClick={() => {
             onChange('settings');
           }}
-          className="mt-auto"
           isActive={value === 'settings'}
           unreadBadge={{
             count: pendingUploads,

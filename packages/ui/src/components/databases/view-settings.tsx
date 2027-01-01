@@ -4,7 +4,10 @@ import { Fragment, type ReactNode, useState } from 'react';
 import { ViewAvatarInput } from '@colanode/ui/components/databases/view-avatar-input';
 import { ViewRenameInput } from '@colanode/ui/components/databases/view-rename-input';
 import { ViewSettingsButton } from '@colanode/ui/components/databases/view-settings-button';
-import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  NodeDeleteDialog,
+  useNodeDelete,
+} from '@colanode/ui/components/nodes/node-delete-dialog';
 import {
   Popover,
   PopoverContent,
@@ -35,6 +38,7 @@ export const ViewSettings = ({ children, className }: ViewSettingsProps) => {
   const rowCount = isRowCount(view.rowsPerPage) ? view.rowsPerPage : null;
   const [open, setOpen] = useState(false);
   const [openDelete, setOpenDelete] = useState(false);
+  const deleteNode = useNodeDelete();
   const readOnly = !database.canEdit || database.isLocked;
 
   return (
@@ -119,7 +123,7 @@ export const ViewSettings = ({ children, className }: ViewSettingsProps) => {
                     type="button"
                     className="flex cursor-pointer items-center gap-1 rounded-md p-0.5 text-left hover:bg-accent"
                     onClick={() => {
-                      setOpenDelete(true);
+                      deleteNode(view.id, () => setOpenDelete(true));
                       setOpen(false);
                     }}
                   >
@@ -135,7 +139,7 @@ export const ViewSettings = ({ children, className }: ViewSettingsProps) => {
       {openDelete && (
         <NodeDeleteDialog
           title="Delete this view?"
-          description="This permanently deletes this view and its settings. The database records are kept."
+          description="This deletes this view and its settings. The database records are kept."
           id={view.id}
           open={openDelete}
           onOpenChange={setOpenDelete}

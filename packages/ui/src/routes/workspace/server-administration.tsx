@@ -15,6 +15,7 @@ import { ServerAppearanceSettings } from '@colanode/ui/components/accounts/serve
 import { ServerBrowserStorageSettings } from '@colanode/ui/components/accounts/server-browser-storage-settings';
 import { ServerNoticeSettings } from '@colanode/ui/components/accounts/server-notice-settings';
 import { ServerOperators } from '@colanode/ui/components/accounts/server-operators';
+import { SignInProviderSettings } from '@colanode/ui/components/accounts/sign-in-provider-settings';
 import { ServerStorage } from '@colanode/ui/components/accounts/storage/server-storage';
 import { ServerUsage } from '@colanode/ui/components/accounts/usage/server-usage';
 import { WorkspaceCreationManagement } from '@colanode/ui/components/accounts/workspace-creation-management';
@@ -74,6 +75,10 @@ const SectionPanels = ({
       return (
         <>
           <IpRestrictionSettings key={accountId} accountId={accountId} />
+          <SignInProviderSettings
+            key={`sign-in-provider-${accountId}`}
+            accountId={accountId}
+          />
           <AccessMonitor accountId={accountId} />
         </>
       );

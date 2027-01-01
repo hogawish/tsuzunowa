@@ -47,3 +47,18 @@ export const fieldValueSchema = z.discriminatedUnion('type', [
 
 export type FieldValue = z.infer<typeof fieldValueSchema>;
 export type FieldValueType = FieldValue['type'];
+
+/** Field values that can be edited inside a partial share. */
+export const sharedRecordFieldValueTypes: Readonly<
+  Record<string, FieldValueType>
+> = {
+  text: 'text',
+  boolean: 'boolean',
+  number: 'number',
+  date: 'string',
+  email: 'string',
+  phone: 'string',
+  url: 'string',
+  select: 'string',
+  multi_select: 'string_array',
+};

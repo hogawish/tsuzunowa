@@ -27,6 +27,8 @@ export { holdsBlockText } from './older-edits';
 
 export { mergeText, movePosition } from './merge-text';
 
+export * from './update-log';
+
 export const encodeState = (state: Uint8Array) => {
   return fromUint8Array(state);
 };
@@ -53,6 +55,22 @@ export class YDoc {
   private readonly undoManager: Y.UndoManager;
   /** Whether what is being written is a body, whose blocks hold texts. */
   private isBody = false;
+
+  /** Re-encode complete state with GC enabled, preserving the original CRDT IDs. */
+  public static createSyncCheckpoint(updates: Uint8Array[]): Uint8Array | null {
+    if (!updates.length) return null;
+    const checkpoint = new YDoc();
+    try {
+      for (const update of updates) checkpoint.applyUpdate(update);
+      // Yjs would also serialize pending data, which has not undergone GC.
+      if (checkpoint.doc.store.pendingStructs || checkpoint.doc.store.pendingDs)
+        return null;
+      return checkpoint.getState();
+    } finally {
+      checkpoint.undoManager.destroy();
+      checkpoint.doc.destroy();
+    }
+  }
 
   /** Give `bodyId` for a body: the id of the page or row whose body it is. */
   constructor(
@@ -253,6 +271,18 @@ export class YDoc {
       this.doc,
       typeof update === 'string' ? toUint8Array(update) : update
     );
+  }
+
+  /** Whether all of this is there and shown. */
+  public holds(range: { client: number; clock: number; end: number }): boolean {
+    const { store } = this.doc;
+    if (Y.getState(store, range.client) < range.end) return false;
+    for (let at = range.clock; at < range.end; ) {
+      const item = Y.getItem(store, Y.createID(range.client, at));
+      if (item.deleted) return false;
+      at = item.id.clock + item.length;
+    }
+    return true;
   }
 
   public getState(): Uint8Array {

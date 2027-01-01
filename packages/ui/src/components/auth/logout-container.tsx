@@ -2,6 +2,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { toast } from 'sonner';
 
 import { LogoutBreadcrumb } from '@colanode/ui/components/auth/logout-breadcrumb';
+import { UnsentChanges } from '@colanode/ui/components/auth/remove-device-data';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Separator } from '@colanode/ui/components/ui/separator';
@@ -26,10 +27,10 @@ export const LogoutContainer = () => {
             <div className="flex-1 space-y-2">
               <h3 className="font-semibold">Sign out of your account</h3>
               <p className="text-sm text-muted-foreground">
-                All your data will be removed from this device. If there are
-                pending changes, they will be lost. If you login again, all the
-                data will be re-synced.
+                All your data will be removed from this device. If you login
+                again, all the data will be re-synced.
               </p>
+              <UnsentChanges accountId={workspace.accountId} onlyLosses />
             </div>
             <div className="w-full md:w-auto md:shrink-0">
               <Button

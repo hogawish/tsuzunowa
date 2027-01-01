@@ -33,6 +33,15 @@ export const RecordField = ({ field }: RecordFieldProps) => {
   const [showTypeDialog, setShowTypeDialog] = useState(false);
   const [showCalculation, setShowCalculation] = useState(false);
 
+  if (database.shared) {
+    return (
+      <div className="flex h-8 items-center gap-1 p-1 text-sm">
+        <FieldIcon type={getFieldKind(field)} className="size-4" />
+        <p>{field.name}</p>
+      </div>
+    );
+  }
+
   return (
     <Fragment>
       <Popover modal={true} open={open} onOpenChange={setOpen}>

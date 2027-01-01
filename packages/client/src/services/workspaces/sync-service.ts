@@ -126,6 +126,17 @@ export class SyncService {
     this.eventSubscriptionId = eventBus.subscribe(this.handleEvent.bind(this));
   }
 
+  /** Waits until the nodes of a root are as on the server, or time is up. */
+  public async catchUp(rootId: string, limit: number): Promise<void> {
+    const end = Date.now() + limit;
+    while (
+      !this.destroyed &&
+      !this.rootSynchronizers.get(rootId)?.nodeUpdates.caughtUp &&
+      Date.now() < end
+    )
+      await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+
   private handleEvent(event: Event): void {
     // A library has all there is, and nobody to ask for more.
     if (this.workspace.readOnDemand || this.workspace.holdsEverything) return;
@@ -543,10 +554,11 @@ export class SyncService {
 
     // An update applies to a state the node may no longer keep here. Ask
     // for the whole batch's states in one request rather than one each.
-    rootSynchronizers.nodeUpdates.onBatch = (items) =>
+    rootSynchronizers.nodeUpdates.onBatch = (items, states) =>
       this.workspace.nodes.prepareNodeStates(
         items.map((item) => item.nodeId),
-        true
+        true,
+        states
       );
     if (this.workspace.account.app.meta.type === 'web') {
       rootSynchronizers.nodeUpdates.onApplyBatch = async (items, canContinue) =>

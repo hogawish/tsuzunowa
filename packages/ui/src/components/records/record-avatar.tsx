@@ -8,7 +8,7 @@ export const RecordAvatar = () => {
   const workspace = useWorkspace();
   const record = useRecord();
 
-  if (!record.canEdit) {
+  if (!record.canEdit || record.saveSharedRecord) {
     return (
       <Button type="button" variant="outline" size="icon">
         <Avatar

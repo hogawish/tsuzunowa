@@ -142,6 +142,7 @@ export const mapAccount = (row: SelectAccount): Account => {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     syncedAt: row.synced_at,
+    serverInstance: row.server_instance,
   };
 };
 
@@ -157,6 +158,7 @@ export const mapWorkspace = (row: SelectWorkspace): Workspace => {
     maxFileSize: row.max_file_size?.toString() ?? undefined,
     status: row.status,
     kind: row.kind,
+    pageRoles: row.page_roles ? JSON.parse(row.page_roles) : undefined,
   };
 };
 
@@ -166,7 +168,7 @@ export const mapMutation = (row: SelectMutation): Mutation => {
     type: row.type,
     data: JSON.parse(row.data),
     createdAt: row.created_at,
-  };
+  } as Mutation;
 };
 
 export const mapNodeReaction = (row: SelectNodeReaction): NodeReaction => {

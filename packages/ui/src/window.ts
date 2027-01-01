@@ -13,6 +13,12 @@ import type {
 } from '@colanode/client/services';
 import { AppInitOutput, TempFile } from '@colanode/client/types';
 import type { LibraryMoves } from '@colanode/ui/lib/transfer/moves';
+import type { ProviderProblem, ProviderPurpose } from '@colanode/core';
+
+/** What comes back from the sign-in provider. */
+export type ProviderAnswer =
+  | { ticket: string; verifier: string }
+  | { problem: ProviderProblem };
 
 interface SaveDialogOptions {
   name: string;
@@ -150,6 +156,16 @@ export interface ColanodeWindowApi {
   unsubscribeQuery: (key: string) => Promise<void>;
   saveTempFile: (file: File) => Promise<TempFile>;
   openExternalUrl: (url: string) => Promise<void>;
+  /** Desktop app: signs in with the person's own browser. */
+  providerSignIn?: {
+    prepare: () => Promise<{ id: string; challenge: string }>;
+    open: (input: {
+      id: string;
+      startUrl: string;
+      purpose: ProviderPurpose;
+    }) => Promise<ProviderAnswer>;
+    cancel: (id: string) => Promise<void>;
+  };
   showItemInFolder: (path: string) => Promise<void>;
   showFileSaveDialog: (
     options: SaveDialogOptions

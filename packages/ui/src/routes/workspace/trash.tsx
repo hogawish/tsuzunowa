@@ -1,26 +1,28 @@
+import { LibraryTrash } from '@colanode/ui/components/libraries/library-trash';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { createRoute, redirect } from '@tanstack/react-router';
 
 import { TabItem } from '@colanode/ui/components/layouts/tabs/tab-item';
-import { LibraryTrash } from '@colanode/ui/components/libraries/library-trash';
+import { TrashContainer } from '@colanode/ui/components/trash/trash-container';
 import { defaultIcons } from '@colanode/ui/lib/assets';
 import { getWorkspaceUserId } from '@colanode/ui/routes/utils';
 import {
-  workspaceMaskRoute,
   workspaceRoute,
+  workspaceMaskRoute,
 } from '@colanode/ui/routes/workspace';
 
-export const libraryTrashRoute = createRoute({
+export const workspaceTrashRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: '/trash',
-  component: LibraryTrash,
+  component: function Trash(){return useHasServer() ? <TrashContainer/> : <LibraryTrash/>;},
   context: () => {
     return {
-      tab: <TabItem id="trash" avatar={defaultIcons.storage} name="Trash" />,
+      tab: <TabItem id="trash" avatar={defaultIcons.trash} name="Trash" />,
     };
   },
 });
 
-export const libraryTrashMaskRoute = createRoute({
+export const workspaceTrashMaskRoute = createRoute({
   getParentRoute: () => workspaceMaskRoute,
   path: '/trash',
   component: () => null,

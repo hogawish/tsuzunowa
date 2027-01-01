@@ -182,7 +182,7 @@ it.each([
       'workspace.requests',
     ],
   ],
-  ['security', 'Security', ['ip-restriction.get']],
+  ['security', 'Security', ['ip-restriction.get', 'sign-in-provider.get']],
   ['agent-access', 'Agent access', ['agent.keys']],
   ['storage-usage', 'Storage & usage', ['server.storage', 'server.usage']],
 ])(

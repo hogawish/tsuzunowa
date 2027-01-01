@@ -52,6 +52,9 @@ flowchart TB
   VK --- V4
 ```
 
+The server counts an agent's requests by API key. Without a key it has confirmed,
+it counts them by address. See [Agent API keys](agent-api-keys.md#number-of-requests).
+
 The cylinders are volumes: data that stays when a container is replaced. `web`
 and `server` share the `gateway` network. `server` reaches `postgres` and
 `valkey` over the default network, which `web` is not on.
@@ -230,10 +233,26 @@ sequenceDiagram
   over HTTP.
 - **Unsent changes wait in the local `mutations` table.** They are sent in order
   once there is a connection.
+- **A browser can stop a page before the local database has a change.** So a
+  change to a title or a property that is under way when the page is left is also
+  noted in `localStorage`. The next open page makes it, unless it was made already
+  or somebody else has changed the item since.
 - **A change that the server keeps refusing is undone on the device.** This
   happens after ten refusals, and the person is told. If text appears and then
   disappears, suspect a missing permission or invalid data. Connection failures
   and internal server errors do not count: the change stays in the queue.
+- **An edit never waits for the server.** The state that an update is written on
+  is not on the device for most nodes. Without it, the values before and after the
+  edit are queued as a `node.edit`, which stays on the device. Once the state can
+  be fetched, the edit becomes a `node.update` in the same place of the queue.
+- **A value that gave way to someone else's can be kept on the device.** The
+  `kept_values` table holds what the person entered, by node and by column or
+  title. The value everyone sees is not affected. A small mark beside it lets the
+  person enter their own again. An entry goes away once it is chosen, given up,
+  or the same as the current value. See
+  [`kept-value-service.ts`](../packages/client/src/services/workspaces/kept-value-service.ts).
+- **A stream that cannot go on keeps trying.** After five failures it tries once
+  a minute, and the status says `Not up to date` until it gets through.
 - **Receiving works by position.** Every stored change gets a `revision` number.
   The client remembers the last one it read in its `cursors` table and asks for
   what comes after it.
@@ -247,9 +266,29 @@ sequenceDiagram
   lost, the servers give each other `events.missed`, and every open connection
   reads from its own positions again. See
   [`socket-service.ts`](../apps/server/src/services/socket-service.ts).
+- **A lost connection is tried again by its own plan.** A server that answers with
+  `Retry-After` is asked neither for its settings nor for a connection before
+  that time. It is kept in `metadata`, so that another tab or a reload waits as
+  well. Signing out stops all tries as it begins. See
+  [`account-socket.ts`](../packages/client/src/services/accounts/account-socket.ts).
+- **A device notices when another server answers at the same address.** A server
+  has a random `instanceId`, made with its database and kept in backups of it.
+  `/config` tells it to everyone. The device notes for each account which server
+  last let it in, and signs the account out when that is no longer the one that
+  answers. What was saved is not shown then. It is removed once the person has
+  signed in to the new server, unless something in it was never sent. An answer
+  that is missing, or does not say, changes nothing. See
+  [`previous-server.ts`](../packages/client/src/services/accounts/previous-server.ts).
+  The `identity` volume is for something else: it keeps two servers with a copy
+  of the same database from writing to one external storage.
 - **A device compares once what it has with the server.** This brings back what
   it missed before the server did that. See
   [`sync-repair-service.ts`](../packages/client/src/services/workspaces/sync-repair-service.ts).
+- **Changed rows go out in rounds.** The first change in a Space goes out at
+  once, and those that follow shortly after go out together. Devices that have
+  come equally far share one read, but access is checked for each person after
+  it. See
+  [`node-update-feeds.ts`](../apps/server/src/services/node-update-feeds.ts).
 - **In the browser, a page's body is synchronized while the page is open.** Its
   title and properties are synchronized for the whole Space. Desktop and mobile
   synchronize every body, and so does the browser if the server setting
@@ -263,6 +302,11 @@ sequenceDiagram
   [`repeat-change.ts`](../packages/client/src/lib/repeat-change.ts). What was
   done is noted in `finished_changes`, so that it is not done twice. A new kind
   of change counts as one that is not repeated until it is listed there.
+- **Changing one field of many rows is written a hundred rows at a time.** Each
+  row still gets an update of its own, and
+  [`record-bulk-service.ts`](../packages/client/src/services/workspaces/record-bulk-service.ts)
+  puts them in one transaction, because a browser waits for the disk at the end
+  of each.
 
 | Step                           | Files                                                                                                                                                                                                            |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -295,6 +339,12 @@ Apps that can read the text of a block as one shared text ask for bodies as
 `document.updates.text` and `document.scoped.updates.text`. Under the names in
 the table, older apps get only the changes that they can read.
 
+Bodies can also be read without a stream: one at a time from
+`bodies/:documentId/snapshot`, or up to 50 in one request from
+`bodies/snapshots`. Pasting many rows uses the second one, so that it does not
+use up the requests a device may make in a minute. The routes are in
+[`bodies.ts`](../apps/server/src/api/client/routes/workspaces/bodies.ts).
+
 ## How data is stored
 
 ```mermaid
@@ -321,15 +371,17 @@ by ID. Only pages and records have a body.
 
 These are the main server tables:
 
-| Table              | Holds                                                                               |
-| ------------------ | ----------------------------------------------------------------------------------- |
-| `nodes`            | Current state of each node: title, field values, icon, parent                       |
-| `node_updates`     | Changes to nodes, as Yjs updates                                                    |
-| `documents`        | Current state of each body                                                          |
-| `document_updates` | Changes to bodies, as Yjs updates                                                   |
-| `collaborations`   | Who can open which Space or chat                                                    |
-| `page_shares`      | Who a single page is shared with                                                    |
-| `uploads`          | Information about attached files. The files are in the storage, by default a volume |
+| Table                | Holds                                                                               |
+| -------------------- | ----------------------------------------------------------------------------------- |
+| `nodes`              | Current state of each node: title, field values, icon, parent                       |
+| `node_updates`       | Changes to nodes, as Yjs updates                                                    |
+| `documents`          | Current state of each body                                                          |
+| `document_updates`   | Changes to bodies, as Yjs updates                                                   |
+| `collaborations`     | Who can open which Space or chat                                                    |
+| `page_shares`        | Who a single page is shared with                                                    |
+| `account_identities` | Which person at the sign-in provider an account belongs to                          |
+| `deleted_nodes`      | Deleted nodes that can still be restored                                            |
+| `uploads`            | Information about attached files. The files are in the storage, by default a volume |
 
 **The server keeps both the current state and the changes.** Merging all changes
 with Yjs gives the current state, which is kept as JSON so that it can be
@@ -343,6 +395,34 @@ not confirmed yet, so that they can be undone. Confirmed changes are merged into
 
 Reactions and read markers are plain rows and do not use Yjs. Messages and files
 are nodes, so their properties do.
+
+The server keeps what is deleted in a Space for 30 days, except chat messages.
+`trash.days` in the configuration changes that, and 0 turns it off. The node and all below it move
+from `nodes` to `deleted_nodes`, and `node_deletions` says who deleted it, when,
+and from where. Their changes, bodies, and files stay in the tables above, but no
+device is sent them. A restore moves the rows back and gives them new revisions,
+so that every device receives them again. The Trash screen asks the server each
+time, as devices do not hold what is deleted. It restores up to 100 items with
+one request, each by itself, and answers after ten seconds with what is done. The
+device asks again for the rest. It is shown only when the server
+says in `/config` that it keeps things.
+
+Then a deletion is not confirmed first, except for a Space. A notice offers
+**Undo** instead. If the deletion is still queued on the device, it is taken out
+of the queue and the node comes back at once, also offline or after a request
+that failed. While it is being sent, the device waits for the answer. Once the
+server has taken it, the device asks for a restore. If only the answer had been
+lost, the node goes away again when the server says so, and a notice points to
+the Trash.
+
+What was written before the deletion is sent before it, and comes back with the
+node. A file that was not sent completely stays on the device until the rest of it
+is sent, also while it is deleted.
+
+An edit that arrives after the deletion is put into what is kept, by the same
+code and checks as any other. It comes back with a restore, and never causes one.
+So a device goes on sending what was written in a page that went away, and keeps
+a hidden copy until the server has all of it. It is shown if the server refuses.
 
 - Server: [`schema.ts`](../apps/server/src/data/schema.ts) lists all tables, and
   [`migrations/`](../apps/server/src/data/migrations/) shows how they came about.
@@ -423,6 +503,20 @@ flowchart LR
 - The Rust side in `apps/tauri/src-tauri/` reads and writes files and the database.
   It only lets the page reach its own data folder and places that the person
   chose, and the page's content security policy blocks other connections.
+### Signing in through an organization
+
+A server operator can connect one OpenID Connect provider. The server checks the
+provider's answer itself, and hands the app a ticket that works once and only
+with a secret that never left the app. The browser app opens the provider in a
+window of its own. The desktop app opens the person's browser and waits on
+`127.0.0.1`.
+
+`account_identities` says which person at the provider an account belongs to, by
+issuer and subject. An account can have one for each issuer. Whether somebody has
+to use the provider is decided in one place,
+[`settings.ts`](../apps/server/src/lib/sign-in-provider/settings.ts), for
+sessions, WebSockets and Agent keys alike. See
+[the setup guide](sign-in-provider.md).
 
 ## Reading order
 

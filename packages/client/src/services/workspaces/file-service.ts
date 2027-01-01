@@ -294,6 +294,22 @@ export class FileService {
     this.scheduleUpload(fileId);
   }
 
+  /** Removes what was only kept to send a file whose node is gone. */
+  public async forgetSentFile(fileId: string): Promise<void> {
+    const localFile = await this.workspace.database
+      .deleteFrom('local_files')
+      .where('id', '=', fileId)
+      .where(({ not, exists, selectFrom }) =>
+        not(exists(selectFrom('nodes').select('id').where('id', '=', fileId)))
+      )
+      .returningAll()
+      .executeTakeFirst();
+    if (!localFile) return;
+    this.releaseFile(fileId);
+    this.sizes.delete(localFile.path);
+    await this.app.fs.delete(localFile.path);
+  }
+
   private scheduleUpload(fileId: string) {
     void this.app.jobs.addJob(
       { type: 'file.upload', userId: this.workspace.userId, fileId },

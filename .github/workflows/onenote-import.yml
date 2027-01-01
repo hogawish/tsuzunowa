@@ -1,0 +1,32 @@
+name: OneNote converter checks
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/onenote-import/**'
+      - '.github/workflows/onenote-import.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/onenote-import/**'
+      - '.github/workflows/onenote-import.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  converter:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: scripts/onenote-import
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up stable Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - name: Check formatting
+        run: cargo +stable fmt --check
+      - name: Test converter
+        run: cargo +stable test --locked
+      - name: Lint converter
+        run: cargo +stable clippy --locked --all-targets -- -D warnings

@@ -21,6 +21,9 @@ const state = vi.hoisted(() => ({
   manualSort: false,
   order: [] as string[],
 }));
+vi.mock('@colanode/ui/hooks/use-kept-values', () => ({
+  useKeptValues: () => [],
+}));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ userId: 'human' }),
 }));
@@ -82,7 +85,9 @@ vi.mock('@colanode/ui/components/databases/tables/table-view-header', () => ({
     <div>{selection}</div>
   ),
 }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('sonner', () => ({
+  toast: { success: vi.fn(), error: vi.fn(), loading: vi.fn() },
+}));
 beforeEach(() => {
   state.filters = [];
   state.manualSort = false;

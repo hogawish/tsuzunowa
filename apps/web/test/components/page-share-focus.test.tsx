@@ -16,6 +16,7 @@ vi.mock(
   () => ({ NodeCollaboratorAudit: () => <span>Owner</span> })
 );
 vi.mock('@colanode/ui/components/nodes/node-delete-dialog', () => ({
+  useNodeDelete: () => () => {},
   NodeDeleteDialog: () => null,
 }));
 vi.mock('@colanode/ui/components/pages/page-update-dialog', () => ({

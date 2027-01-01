@@ -36,6 +36,12 @@ import {
   isAccountCodeRateLimited,
   isCodeRateLimited,
 } from '@colanode/server/lib/rate-limits';
+import {
+  acceptsSession,
+  holdActiveProvider,
+  readActiveProvider,
+  type StoredSession,
+} from '@colanode/server/lib/sign-in-provider/settings';
 import { generateToken } from '@colanode/server/lib/tokens';
 import { createDefaultWorkspace } from '@colanode/server/lib/workspaces';
 import { emailService } from '@colanode/server/services/email-service';
@@ -54,6 +60,19 @@ import {
   AccountVerifyOtpAttributes,
   AccountPasswordResetOtpAttributes,
 } from '@colanode/server/types/otps';
+
+/** Says nothing about whether an account exists. */
+export const providerRequiredError = {
+  code: ApiErrorCode.ProviderRequired,
+  message: 'Sign in through your organization.',
+};
+
+/** How the person proved who they are. Every caller has to say it. */
+export type SignIn =
+  | { method: 'password' | 'setup-link'; expectedPassword?: string }
+  | { method: 'google' | 'email-code' }
+  | { method: 'provider'; connectionId: string }
+  | { method: 'server-link'; expiresAt: Date };
 
 /** Only for someone who has already proven that the account is theirs. */
 export const accountSuspendedError = {
@@ -106,21 +125,27 @@ export function publishMemberNameUpdates(
   }
 }
 
-export function buildLoginSuccessOutput(
-  account: SelectAccount,
-  client: ClientContext
-): Promise<LoginSuccessOutput | null>;
-export function buildLoginSuccessOutput(
-  account: SelectAccount,
-  client: ClientContext,
-  expectedPassword: string
-): Promise<LoginSuccessOutput | null>;
+const describeSession = (signIn: SignIn): StoredSession => ({
+  sign_in_method: signIn.method,
+  provider_connection_id:
+    signIn.method === 'provider' ? signIn.connectionId : null,
+  provider_confirmed_at: signIn.method === 'provider' ? new Date() : null,
+  expires_at: signIn.method === 'server-link' ? signIn.expiresAt : null,
+});
+
 export async function buildLoginSuccessOutput(
   account: SelectAccount,
   client: ClientContext,
-  expectedPassword?: string
+  signIn: SignIn
 ): Promise<LoginSuccessOutput | null> {
   if (account.status === AccountStatus.Suspended) return null;
+  const session = describeSession(signIn);
+  // Before anything is created for a person who may not come in this way. The
+  // transaction below asks again.
+  if (!(await acceptsSession(account, session, await readActiveProvider())))
+    return null;
+  const expectedPassword =
+    'expectedPassword' in signIn ? signIn.expectedPassword : undefined;
   const manual = (await readAccountVerificationMode()) === 'manual';
   if (manual && account.status !== AccountStatus.Active) return null;
   const users = await database
@@ -205,6 +230,7 @@ export async function buildLoginSuccessOutput(
         platform: trimString(client.platform, 255),
         version: client.version,
         created_at: new Date(),
+        ...session,
       })
       .returning('id')
       .executeTakeFirst();
@@ -212,6 +238,10 @@ export async function buildLoginSuccessOutput(
   // Device issuance must serialize with suspension and, when a password was
   // verified, with password changes.
   const device = await database.transaction().execute(async (trx) => {
+    // Held until the session exists, so that nobody can come in another way
+    // while an operator is making the provider a requirement.
+    const provider = await holdActiveProvider(trx);
+    if (!(await acceptsSession(account, session, provider, trx))) return null;
     const currentManual = (await readAccountVerificationMode(trx)) === 'manual';
     const checkStatus = expectedPassword !== undefined || currentManual;
     const match = await trx

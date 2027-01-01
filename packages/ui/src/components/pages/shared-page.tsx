@@ -15,6 +15,7 @@ import {
   SharedPageEditor,
   type SharedPageEditorHandle,
 } from '@colanode/ui/components/pages/shared-page-editor';
+import { DeletedNotice } from '@colanode/ui/components/trash/deleted-notice';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useFollowBlockLink } from '@colanode/ui/hooks/use-follow-block-link';
@@ -110,22 +111,36 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
     return () => window.eventBus.unsubscribe(subscription);
   }, [userId, refresh]);
 
+  useEffect(() => {
+    if (!page?.partialSync) return;
+    const timer = window.setInterval(() => void refresh(), 15_000);
+    return () => window.clearInterval(timer);
+  }, [page?.partialSync, refresh]);
+
   if (busy) return <p className="m-6 text-sm">Loading shared page…</p>;
   if (!page)
     return (
-      <div className="m-6 flex items-center gap-2 text-sm">
-        <p role="alert">This page is unavailable.</p>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setBusy(true);
-            void refresh();
-          }}
-        >
-          Try again
-        </Button>
-      </div>
+      <DeletedNotice
+        nodeId={pageId}
+        onRestore={() => {
+          setBusy(true);
+          void refresh();
+        }}
+      >
+        <div className="m-6 flex items-center gap-2 text-sm">
+          <p role="alert">This page is unavailable.</p>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setBusy(true);
+              void refresh();
+            }}
+          >
+            Try again
+          </Button>
+        </div>
+      </DeletedNotice>
     );
 
   const folderPages = page.pages.filter(
@@ -137,7 +152,8 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
       userId,
       pageId,
       content,
-      revision.current
+      revision.current,
+      shown.current?.editRootId
     );
     revision.current = saved.revision;
     if (shown.current)
@@ -201,9 +217,11 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
               className="my-4 space-y-1 border-y py-3 text-sm"
             >
               <h2 className="font-medium">Pages in folders</h2>
-              <p className="text-xs text-muted-foreground">
-                Folder access is view only. Other permissions may also apply.
-              </p>
+              {!page.partialSync && (
+                <p className="text-xs text-muted-foreground">
+                  Folder access is view only. Other permissions may also apply.
+                </p>
+              )}
               <ul className="max-h-56 overflow-y-auto">
                 {folderPages.map((child) => (
                   <li key={child.id}>

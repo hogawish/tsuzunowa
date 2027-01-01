@@ -19,18 +19,49 @@ import { useQuery } from '@colanode/ui/hooks/use-query';
 const plural = (count: number, word: string) =>
   `${count} ${word}${count === 1 ? '' : 's'}`;
 
+/** Such as "2 edits and 1 file". Leaves out what there is none of. */
+export const countUnsent = ({ edits, files, values }: AccountUnsentChanges) =>
+  [
+    edits && plural(edits, 'edit'),
+    files && plural(files, 'file'),
+    values && plural(values, 'value') + ' you had not chosen yet',
+  ]
+    .filter(Boolean)
+    .join(', ');
+
 const describeUnsent = (unsent: AccountUnsentChanges) => {
-  if (unsent.edits === 0 && unsent.files === 0) {
-    return 'No unsent edits or files were found on this device.';
-  }
-  return `Not yet on the server: ${plural(unsent.edits, 'edit')} and ${plural(unsent.files, 'file')}. They will be lost.`;
+  const { edits, files, values } = unsent;
+  return [
+    edits || files
+      ? `Not yet on the server: ${plural(edits, 'edit')} and ${plural(files, 'file')}. They will be lost.`
+      : values
+        ? ''
+        : 'No unsent edits or files were found on this device.',
+    values &&
+      `Only on this device: ${plural(values, 'value')} you have not chosen yet. ${values === 1 ? 'It' : 'They'} will be lost.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
 };
 
-const UnsentChanges = ({ accountId }: { accountId: string }) => {
+/** Says what a logout would lose, and counts again while it is open. */
+export const UnsentChanges = ({
+  accountId,
+  onlyLosses = false,
+}: {
+  accountId: string;
+  onlyLosses?: boolean;
+}) => {
   const query = useQuery(
     { type: 'account.unsent.changes', accountId },
-    { gcTime: 0, retry: false }
+    { gcTime: 0, retry: false, refetchInterval: 2000 }
   );
+  const { data } = query;
+  if (
+    onlyLosses &&
+    (query.isPending || (data && !data.edits && !data.files && !data.values))
+  )
+    return null;
 
   return (
     <p role="status" className="text-sm font-medium">
@@ -47,9 +78,12 @@ const UnsentChanges = ({ accountId }: { accountId: string }) => {
 export const RemoveDeviceData = ({
   accountId,
   email,
+  isPrevious = false,
 }: {
   accountId: string;
   email: string;
+  /** It is from an earlier server, so signing in does not bring it back. */
+  isPrevious?: boolean;
 }) => {
   const navigate = useNavigate();
   const { mutate, isPending } = useMutation();
@@ -67,16 +101,19 @@ export const RemoveDeviceData = ({
     >
       <AlertDialogTrigger asChild>
         <Button variant="link" className="h-auto p-0">
-          Can&apos;t sign in? Remove this device&apos;s data
+          {isPrevious
+            ? 'Remove what this device saved'
+            : "Can't sign in? Remove this device's data"}
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Remove this device&apos;s data?</AlertDialogTitle>
           <AlertDialogDescription>
-            Everything saved on this device for {email} is deleted, then you can
-            sign in again. Edits that have not reached the server are lost for
-            good. What is already on the server is not affected.
+            Everything saved on this device for {email} is deleted
+            {isPrevious ? '. ' : ', then you can sign in again. '}
+            Edits that have not reached the server are lost for good. What is
+            already on the server is not affected.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <UnsentChanges accountId={accountId} />
@@ -99,7 +136,10 @@ export const RemoveDeviceData = ({
                   requireSignedOut: true,
                 },
                 onSuccess() {
-                  void navigate({ to: '/auth/login', replace: true });
+                  void navigate({
+                    to: isPrevious ? '/' : '/auth/login',
+                    replace: true,
+                  });
                 },
                 onError(error) {
                   setError(error.message);
@@ -107,7 +147,11 @@ export const RemoveDeviceData = ({
               });
             }}
           >
-            {isPending ? 'Removing…' : 'Delete and sign in again'}
+            {isPending
+              ? 'Removing…'
+              : isPrevious
+                ? 'Delete'
+                : 'Delete and sign in again'}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

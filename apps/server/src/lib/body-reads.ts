@@ -6,6 +6,7 @@ import {
   richTextContentSchema,
   UserStatus,
   type Block,
+  type BodyState,
   type GroupRole,
   type GroupRoles,
   type RichTextContent,
@@ -234,113 +235,183 @@ export const readBodyPresence = (workspace: WorkspaceContext, id: string) =>
       .executeTakeFirst();
   });
 
+type ReadableBody = {
+  id: string;
+  type: string;
+  fullAccess: boolean;
+  legacySharedAccess: boolean;
+  offlineAllowed: boolean;
+};
+
+/** The bodies among these that the caller may read. */
+const readReadableBodies = async (
+  trx: Transaction<DatabaseSchema>,
+  workspace: WorkspaceContext,
+  ids: string[]
+): Promise<ReadableBody[]> => {
+  const readable = await readableBodies(trx, workspace);
+  const offlineAllowed = config.chat.enabled
+    ? nodeOutsideConversations(sql.ref('n.id'), workspace.id)
+    : sql<boolean>`true`;
+  return (
+    (await readable
+      ?.select(offlineAllowed.as('offlineAllowed'))
+      .where('n.id', 'in', ids)
+      .execute()) ?? []
+  );
+};
+
 export const readBodySnapshot = (
   workspace: WorkspaceContext,
   id: string,
   contentOnly = false
 ) =>
-  withBodyRead(
-    async (trx): Promise<BodySnapshot | 'too-large' | 'unavailable' | null> => {
-      const readable = await readableBodies(trx, workspace);
-      const offlineAllowed = config.chat.enabled
-        ? nodeOutsideConversations(sql.ref('n.id'), workspace.id)
-        : sql<boolean>`true`;
-      const node = await readable
-        ?.select(offlineAllowed.as('offlineAllowed'))
-        .where('n.id', '=', id)
-        .executeTakeFirst();
-      if (!node || (node.type !== 'page' && node.type !== 'record'))
-        return null;
+  withBodyRead(async (trx) => {
+    const [node] = await readReadableBodies(trx, workspace, [id]);
+    return node ? readSnapshot(trx, workspace, node, contentOnly) : null;
+  });
 
-      const folderShareOnly = !node.fullAccess && !node.legacySharedAccess;
-      const snapshot: BodySnapshot = {
-        id,
-        kind: node.type,
-        mode: node.fullAccess ? 'crdt' : 'shared',
-        revision: null,
-        content: null,
-        state: null,
-        offlineAllowed: node.offlineAllowed && !folderShareOnly,
-        ...(folderShareOnly ? { folderShareOnly: true } : {}),
-      };
-      const document = await trx
-        .selectFrom('documents')
-        .select([
-          'revision',
-          sql<boolean>`octet_length(content::text) > ${maxSnapshotUpdateBytes}`.as(
-            'tooLarge'
-          ),
-        ])
-        .where('id', '=', id)
-        .where('workspace_id', '=', workspace.id)
-        .executeTakeFirst();
-      if (!document) return snapshot;
-      if (document.tooLarge) return 'too-large';
-
-      if (contentOnly || snapshot.mode === 'shared') {
-        const row = await trx
+/**
+ * Reads the states of several bodies for somebody who copies many rows. What
+ * the caller sees only a part of is left out, and so is everything after the
+ * answer has grown to `maxSnapshotUpdateBytes`.
+ */
+export const readBodySnapshots = (
+  workspace: WorkspaceContext,
+  ids: string[]
+): Promise<BodyState[]> =>
+  withBodyRead(async (trx) => {
+    const nodes = (await readReadableBodies(trx, workspace, ids)).filter(
+      (node) => node.fullAccess
+    );
+    if (nodes.length === 0) return [];
+    const written = new Set(
+      (
+        await trx
           .selectFrom('documents')
-          .select('content')
-          .where('id', '=', id)
+          .select('id')
           .where('workspace_id', '=', workspace.id)
-          .executeTakeFirstOrThrow();
-        const content = richTextContentSchema.safeParse(row.content);
-        if (!content.success) return 'unavailable';
-        snapshot.revision = document.revision;
-        snapshot.content =
-          snapshot.mode === 'crdt'
-            ? content.data
-            : {
-                type: 'rich_text',
-                blocks: Object.fromEntries(
-                  visibleBlocks(id, content.data).map((block) => [
-                    block.id,
-                    block,
-                  ])
-                ),
-              };
-        return snapshot;
+          .where(
+            'id',
+            'in',
+            nodes.map((node) => node.id)
+          )
+          .execute()
+      ).map((row) => row.id)
+    );
+
+    const states: BodyState[] = [];
+    let bytes = 0;
+    for (const node of nodes) {
+      if (!written.has(node.id)) {
+        states.push({ id: node.id, revision: null, state: null });
+        continue;
       }
-
-      const updates = trx
-        .selectFrom('document_updates')
-        .where('document_id', '=', id)
-        .where('workspace_id', '=', workspace.id);
-      const budget = await updates
-        .select(
-          sql<boolean>`
-        count(*) > ${maxSnapshotUpdates}
-        or coalesce(sum(octet_length(data)), 0) > ${maxSnapshotUpdateBytes}
-      `.as('tooLarge')
-        )
-        .executeTakeFirstOrThrow();
-      if (budget.tooLarge) return 'too-large';
-
-      const rows = await updates
-        .select(['data', 'revision'])
-        .orderBy('revision', 'asc')
-        .execute();
-      const revision = rows.at(-1)?.revision;
-      if (!revision || BigInt(revision) < BigInt(document.revision))
-        return 'unavailable';
-
-      try {
-        const doc = new YDoc(
-          rows.map((row) => row.data),
-          id
-        );
-        const content = richTextContentSchema.safeParse(
-          doc.getObject<unknown>()
-        );
-        if (!content.success) return 'unavailable';
-        return {
-          ...snapshot,
-          revision,
-          content: content.data,
-          state: doc.getEncodedState(),
-        };
-      } catch {
-        return 'unavailable';
-      }
+      if (bytes >= maxSnapshotUpdateBytes) continue;
+      const snapshot = await readSnapshot(trx, workspace, node, false);
+      if (!snapshot || typeof snapshot === 'string') continue;
+      const { id, revision, state } = snapshot;
+      const size = state?.length ?? 0;
+      // One that is too much on top of the others goes in a request of its own.
+      if (states.length > 0 && bytes + size > maxSnapshotUpdateBytes) continue;
+      bytes += size;
+      states.push({ id, revision, state });
     }
-  );
+    return states;
+  });
+
+const readSnapshot = async (
+  trx: Transaction<DatabaseSchema>,
+  workspace: WorkspaceContext,
+  node: ReadableBody,
+  contentOnly: boolean
+): Promise<BodySnapshot | 'too-large' | 'unavailable' | null> => {
+  const { id } = node;
+  if (node.type !== 'page' && node.type !== 'record') return null;
+
+  const folderShareOnly = !node.fullAccess && !node.legacySharedAccess;
+  const snapshot: BodySnapshot = {
+    id,
+    kind: node.type,
+    mode: node.fullAccess ? 'crdt' : 'shared',
+    revision: null,
+    content: null,
+    state: null,
+    offlineAllowed: node.offlineAllowed && !folderShareOnly,
+    ...(folderShareOnly ? { folderShareOnly: true } : {}),
+  };
+  const document = await trx
+    .selectFrom('documents')
+    .select([
+      'revision',
+      sql<boolean>`octet_length(content::text) > ${maxSnapshotUpdateBytes}`.as(
+        'tooLarge'
+      ),
+    ])
+    .where('id', '=', id)
+    .where('workspace_id', '=', workspace.id)
+    .executeTakeFirst();
+  if (!document) return snapshot;
+  if (document.tooLarge) return 'too-large';
+
+  if (contentOnly || snapshot.mode === 'shared') {
+    const row = await trx
+      .selectFrom('documents')
+      .select('content')
+      .where('id', '=', id)
+      .where('workspace_id', '=', workspace.id)
+      .executeTakeFirstOrThrow();
+    const content = richTextContentSchema.safeParse(row.content);
+    if (!content.success) return 'unavailable';
+    snapshot.revision = document.revision;
+    snapshot.content =
+      snapshot.mode === 'crdt'
+        ? content.data
+        : {
+            type: 'rich_text',
+            blocks: Object.fromEntries(
+              visibleBlocks(id, content.data).map((block) => [block.id, block])
+            ),
+          };
+    return snapshot;
+  }
+
+  const updates = trx
+    .selectFrom('document_updates')
+    .where('document_id', '=', id)
+    .where('workspace_id', '=', workspace.id);
+  const budget = await updates
+    .select(
+      sql<boolean>`
+    count(*) > ${maxSnapshotUpdates}
+    or coalesce(sum(octet_length(data)), 0) > ${maxSnapshotUpdateBytes}
+  `.as('tooLarge')
+    )
+    .executeTakeFirstOrThrow();
+  if (budget.tooLarge) return 'too-large';
+
+  const rows = await updates
+    .select(['data', 'revision'])
+    .orderBy('revision', 'asc')
+    .execute();
+  const revision = rows.at(-1)?.revision;
+  if (!revision || BigInt(revision) < BigInt(document.revision))
+    return 'unavailable';
+
+  try {
+    const doc = new YDoc(
+      rows.map((row) => row.data),
+      id
+    );
+    const content = richTextContentSchema.safeParse(doc.getObject<unknown>());
+    if (!content.success) return 'unavailable';
+    return {
+      ...snapshot,
+      revision,
+      content: content.data,
+      state: doc.getEncodedState(),
+    };
+  } catch {
+    return 'unavailable';
+  }
+};

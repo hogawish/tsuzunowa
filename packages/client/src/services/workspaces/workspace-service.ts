@@ -23,6 +23,7 @@ import { DatabaseAheadService } from '@colanode/client/services/workspaces/datab
 import { DocumentService } from '@colanode/client/services/workspaces/document-service';
 import { FileAheadService } from '@colanode/client/services/workspaces/file-ahead-service';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
+import { KeptValueService } from '@colanode/client/services/workspaces/kept-value-service';
 import { MutationService } from '@colanode/client/services/workspaces/mutation-service';
 import { NodeAheadService } from '@colanode/client/services/workspaces/node-ahead-service';
 import { NodeCountersService } from '@colanode/client/services/workspaces/node-counters-service';
@@ -31,6 +32,7 @@ import { NodeInteractionService } from '@colanode/client/services/workspaces/nod
 import { NodeReactionService } from '@colanode/client/services/workspaces/node-reaction-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import { RadarService } from '@colanode/client/services/workspaces/radar-service';
+import { RecordBulkService } from '@colanode/client/services/workspaces/record-bulk-service';
 import { RootAheadService } from '@colanode/client/services/workspaces/root-ahead-service';
 import { SyncRepairService } from '@colanode/client/services/workspaces/sync-repair-service';
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
@@ -39,6 +41,7 @@ import { Workspace } from '@colanode/client/types/workspaces';
 import {
   createDebugger,
   type PageExportSnapshot,
+  type GroupRoles,
   WorkspaceRole,
   WorkspaceStatus,
 } from '@colanode/core';
@@ -86,10 +89,12 @@ export class WorkspaceService {
   public readonly nodes: NodeService;
   public readonly documents: DocumentService;
   public readonly nodeDuplicates: NodeDuplicateService;
+  public readonly recordBulk: RecordBulkService;
   public readonly nodeInteractions: NodeInteractionService;
   public readonly nodeReactions: NodeReactionService;
   public readonly files: FileService;
   public readonly mutations: WorkspaceMutations;
+  public readonly keptValues: KeptValueService;
   public readonly users: UserService;
   public readonly collaborations: CollaborationService;
   public readonly synchronizer: SyncService;
@@ -133,11 +138,13 @@ export class WorkspaceService {
 
     this.nodes = parts?.nodes(this) ?? new NodeService(this);
     this.nodeDuplicates = new NodeDuplicateService(this);
+    this.recordBulk = new RecordBulkService(this);
     this.nodeInteractions = new NodeInteractionService(this);
     this.nodeReactions = new NodeReactionService(this);
     this.documents = new DocumentService(this);
     this.files = parts?.files(this) ?? new FileService(this);
     this.mutations = parts?.mutations(this) ?? new MutationService(this);
+    this.keptValues = new KeptValueService(this);
     this.users = new UserService(this);
     this.collaborations = new CollaborationService(this);
     this.synchronizer = new SyncService(this);
@@ -206,6 +213,10 @@ export class WorkspaceService {
     return this.workspace.role;
   }
 
+  public get pageRoles(): GroupRoles {
+    return this.workspace.pageRoles ?? {};
+  }
+
   public get maxFileSize(): string | null | undefined {
     return this.workspace.maxFileSize;
   }
@@ -243,6 +254,7 @@ export class WorkspaceService {
     this.workspace.avatar = workspace.avatar;
     this.workspace.role = workspace.role;
     this.workspace.status = workspace.status;
+    this.workspace.pageRoles = workspace.pageRoles;
     return this.applyRole();
   }
 
@@ -261,6 +273,7 @@ export class WorkspaceService {
     await this.pruneNodeStates();
     // Before anything newer arrives, which they were not made in.
     await renewOlderEdits(this);
+    await this.keptValues.init();
     // Account sign-in and workspace settings still use the existing client.
     // Workspace content arrives only through the page and list requests.
     if (this.readOnDemand) {
@@ -339,6 +352,7 @@ export class WorkspaceService {
   // Close only this local service. Retain saved data and unsent changes.
   public async dispose(): Promise<void> {
     if (this.disposed) return;
+    this.keptValues.destroy();
     try {
       this.synchronizer.destroy();
     } finally {

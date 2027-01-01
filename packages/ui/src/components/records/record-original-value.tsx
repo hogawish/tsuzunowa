@@ -32,7 +32,7 @@ export const RecordOriginalValue = ({
 }) => {
   const record = useRecord();
   const workspace = useWorkspace();
-  const canEdit = record.canEdit && !readOnly;
+  const canEdit = record.canEdit && !readOnly && !record.saveSharedRecord;
   const isCheckbox = field.type === 'boolean';
   const hidden =
     !isCheckbox && canEdit && 'group-focus-within/original:invisible';
