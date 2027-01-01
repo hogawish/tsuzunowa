@@ -34,6 +34,7 @@ import {
 import { createLogger } from '@colanode/server/lib/logger';
 import { renewHistory } from '@colanode/server/lib/node-history';
 import {
+  NotionRepairError,
   persistRepairAttributes,
   readRepairNode,
   readRepairUser,
@@ -68,7 +69,8 @@ const isRestored = (
 ) =>
   database.transaction().execute(async (trx) => {
     const deletion = await fetchDeletion({ trx }, nodeId);
-    if (!deletion?.restored_at) return false;
+    if (!deletion?.restored_at || deletion.workspace_id !== workspaceId)
+      return false;
     const user = await readRepairUser(trx, workspaceId, account, false);
     if (!user) throw repairUnavailable();
     await readRepairNode({ trx, user, lock: false }, nodeId);
@@ -84,12 +86,25 @@ export const restoreDeletedNode = async (
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     if (await isRestored(workspaceId, account, nodeId))
       return { status: 'unchanged', movedTo: null };
-    // Nobody else can make the server do the work below.
-    await readDeletedNode(workspaceId, account, nodeId);
-    await collectDeletion(nodeId);
-    const result = await writeTrash((trx) =>
-      writeRestore(trx, workspaceId, account, nodeId)
-    );
+    let result;
+    try {
+      // Nobody else can make the server do the work below.
+      await readDeletedNode(workspaceId, account, nodeId);
+      await collectDeletion(nodeId);
+      result = await writeTrash((trx) =>
+        writeRestore(trx, workspaceId, account, nodeId)
+      );
+    } catch (error) {
+      // Another restore can finish after the initial check, including while
+      // this request is waiting for the Space. Recheck access to the live node.
+      if (
+        error instanceof NotionRepairError &&
+        error.status === 403 &&
+        (await isRestored(workspaceId, account, nodeId))
+      )
+        return { status: 'unchanged', movedTo: null };
+      throw error;
+    }
     if (!result) continue;
     for (const publish of result.publish) publish();
     return { status: 'restored', movedTo: result.movedTo };

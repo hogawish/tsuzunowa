@@ -28,6 +28,7 @@ import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
 import { nodeCleanScanHandler } from '@colanode/server/jobs/node-clean-scan';
 import { config } from '@colanode/server/lib/config';
 import { doEach, NOT_IN_TRASH } from '@colanode/server/lib/deleted-node-batch';
+import * as deletedNodeList from '@colanode/server/lib/deleted-node-list';
 import { createDocument, updateDocument } from '@colanode/server/lib/documents';
 import { clearMemberAccess } from '@colanode/server/lib/member-access';
 import { createNode, fetchNode } from '@colanode/server/lib/nodes';
@@ -659,6 +660,48 @@ describe('restoring', () => {
     await f.remove(f.spaceId);
     expect(await fetchNode(page)).toBeTruthy();
     expect((await read()).statusCode).toBe(404);
+  });
+
+  it('reports an overlapping restore as unchanged when another request finishes first', async () => {
+    const f = await createFixture();
+    const first = await f.page('First');
+    const second = await f.page('Second');
+    await f.remove(first);
+    await f.remove(second);
+    const reached = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const read = deletedNodeList.readDeletedNode;
+    const gate = vi
+      .spyOn(deletedNodeList, 'readDeletedNode')
+      .mockImplementationOnce(async (...args) => {
+        reached.resolve();
+        await resume.promise;
+        return read(...args);
+      });
+    const batch = (who: Person, nodeIds: string[]) =>
+      f.post(who, 'deleted-nodes/restore', { nodeIds });
+    const waiting = batch(f.admin, [first]);
+    try {
+      await Promise.race([
+        reached.promise,
+        waiting.then(() => {
+          throw new Error('The restore check was not reached');
+        }),
+      ]);
+      const other = await batch(f.editor, [second, first]);
+      expect(
+        other.json().results.map(({ status }: DeletedNodeResult) => status)
+      ).toEqual(['restored', 'restored']);
+      resume.resolve();
+      const response = await waiting;
+      expect(
+        response.json().results.map(({ status }: DeletedNodeResult) => status)
+      ).toEqual(['unchanged']);
+    } finally {
+      resume.resolve();
+      await waiting;
+      gate.mockRestore();
+    }
   });
 
   it('is done once when two people restore it', async () => {
