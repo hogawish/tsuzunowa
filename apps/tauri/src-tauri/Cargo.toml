@@ -1,6 +1,6 @@
 [package]
 name = "tsuzunowa"
-version = "0.0.3"
+version = "0.0.4"
 description = "Tsuzunowa for Windows"
 edition = "2024"
 publish = false
