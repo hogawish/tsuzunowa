@@ -4,7 +4,6 @@ import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
 import {
-  AccountStatus,
   ApiErrorCode,
   extractNodeRole,
   groupActionSchema,
@@ -223,38 +222,17 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
                 .forUpdate()
                 .executeTakeFirst();
               if (!existing) return false;
-              const members = await trx
-                .selectFrom('workspace_group_members as member')
-                .innerJoin('users as user', 'user.id', 'member.user_id')
-                .innerJoin(
-                  'accounts as account',
-                  'account.id',
-                  'user.account_id'
-                )
-                .select('member.user_id')
-                .where('member.workspace_id', '=', workspaceId)
-                .where('member.group_id', '=', groupId)
-                .where('user.workspace_id', '=', workspaceId)
-                .where('user.status', '=', UserStatus.Active)
-                .where('user.role', '!=', 'none')
-                .where('account.status', '=', AccountStatus.Active)
-                .forShare('member')
-                .execute();
-              if (!members.length) return false;
               await trx
                 .insertInto('group_partial_sync_consents')
-                .values(
-                  members.map(({ user_id }) => ({
-                    group_id: groupId,
-                    user_id,
-                    page_id: targetId,
-                    root_id: rootId,
-                  }))
-                )
+                .values({
+                  group_id: groupId,
+                  page_id: targetId,
+                  root_id: rootId,
+                })
                 .onConflict((conflict) =>
                   conflict
-                    .columns(['group_id', 'user_id', 'page_id'])
-                    .doNothing()
+                    .columns(['group_id', 'page_id'])
+                    .doUpdateSet({ root_id: rootId })
                 )
                 .execute();
               return true;

@@ -137,12 +137,21 @@ export const readUserGrants = async (
   let confirmedGroupPages: Set<string> | undefined;
   if (partialRootId) {
     shares = shares.where('share.partial_sync_root_id', '=', partialRootId);
-    const confirmations = await db
+    const groupIds = [
+      ...new Set(
+        grants
+          .filter(({ type }) => type === 'page')
+          .map(({ group_id }) => group_id)
+      ),
+    ];
+    const query = db
       .selectFrom('group_partial_sync_consents')
       .select(['group_id', 'page_id'])
-      .where('user_id', '=', userId)
-      .where('root_id', '=', partialRootId)
-      .execute();
+      .where('group_id', 'in', groupIds)
+      .where('root_id', '=', partialRootId);
+    const confirmations = groupIds.length
+      ? await (lock ? query.forShare() : query).execute()
+      : [];
     confirmedGroupPages = new Set(
       confirmations.map(({ group_id, page_id }) => `${group_id}/${page_id}`)
     );

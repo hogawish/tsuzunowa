@@ -560,7 +560,7 @@ describe('a page share that reaches everything below', () => {
     expect(await f.pageRoles(f.reader)).toBeUndefined();
   });
 
-  it('requires confirmation for each group recipient and loses it when they leave', async () => {
+  it('uses current group membership for an explicitly confirmed share', async () => {
     const original = config.partialPageSync;
     config.partialPageSync = true;
     try {
@@ -642,7 +642,9 @@ describe('a page share that reaches everything below', () => {
           })
         ).statusCode
       ).toBe(200);
-      expect(await roots()).toEqual([]);
+      expect(await roots()).toMatchObject([
+        { rootId: f.space, anchors: [f.given] },
+      ]);
     } finally {
       config.partialPageSync = original;
     }

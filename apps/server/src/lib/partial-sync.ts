@@ -191,7 +191,9 @@ export const readPartialSyncScopes = async (
       UNION
       SELECT page.root_id FROM group_partial_sync_consents consent
       JOIN nodes page ON page.id = consent.page_id AND page.root_id = consent.root_id
-      WHERE consent.user_id = ${workspace.user.id} AND page.workspace_id = ${workspace.id}
+      JOIN workspace_group_members member ON member.group_id = consent.group_id
+      WHERE member.user_id = ${workspace.user.id} AND member.workspace_id = ${workspace.id}
+        AND page.workspace_id = ${workspace.id}
       ORDER BY root_id
     `.execute(db);
 

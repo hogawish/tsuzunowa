@@ -11,21 +11,12 @@ export const addPartialSyncConsent: Migration = {
     await db.schema
       .createTable('group_partial_sync_consents')
       .addColumn('group_id', 'varchar(30)', (c) => c.notNull())
-      .addColumn('user_id', 'varchar(30)', (c) => c.notNull())
       .addColumn('page_id', 'varchar(30)', (c) => c.notNull())
       .addColumn('root_id', 'varchar(30)', (c) => c.notNull())
       .addPrimaryKeyConstraint('group_partial_sync_consents_pk', [
         'group_id',
-        'user_id',
         'page_id',
       ])
-      .addForeignKeyConstraint(
-        'group_partial_sync_consents_member',
-        ['group_id', 'user_id'],
-        'workspace_group_members',
-        ['group_id', 'user_id'],
-        (c) => c.onDelete('cascade')
-      )
       .addForeignKeyConstraint(
         'group_partial_sync_consents_grant',
         ['group_id', 'page_id'],
@@ -37,8 +28,6 @@ export const addPartialSyncConsent: Migration = {
 
     await sql`CREATE INDEX group_partial_sync_consents_page
       ON group_partial_sync_consents (page_id, group_id)`.execute(db);
-    await sql`CREATE INDEX group_partial_sync_consents_recipient
-      ON group_partial_sync_consents (user_id, root_id)`.execute(db);
     await sql`CREATE FUNCTION clear_partial_sync_consent() RETURNS trigger
       LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
       BEGIN

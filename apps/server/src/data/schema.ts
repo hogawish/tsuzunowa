@@ -444,7 +444,6 @@ interface PageShareTable {
 
 interface GroupPartialSyncConsentTable {
   group_id: string;
-  user_id: string;
   page_id: string;
   root_id: string;
 }
