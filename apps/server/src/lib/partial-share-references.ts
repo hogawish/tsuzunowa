@@ -132,9 +132,8 @@ export const findSharedRecordChoices = async (
     row.attributes.databaseId !== databaseId
   )
     return [];
-  const field = Object.hasOwn(table.attributes.fields, fieldId)
-    ? table.attributes.fields[fieldId]
-    : undefined;
+  const { fields } = table.attributes;
+  const field = Object.hasOwn(fields, fieldId) ? fields[fieldId] : undefined;
   if (!field || !isSharedReferenceField(field)) return [];
   const current = row.attributes.fields[fieldId];
   const selected = current?.type === 'string_array' ? current.value : [];
@@ -145,15 +144,17 @@ export const findSharedRecordChoices = async (
         'viewer',
       'editor'
     );
-  const choices = await readReferenceChoices(
-    database,
-    workspace,
-    scope,
-    row,
-    table.attributes.fields,
-    field,
-    canEdit ? { search } : { only: selected, search }
-  );
+  const read = (options: { only?: string[] }) =>
+    readReferenceChoices(database, workspace, scope, row, fields, field, {
+      ...options,
+      search,
+    });
+  const choices = await read({ only: selected });
+  if (canEdit) {
+    // What is chosen comes first, as the rest is cut off after some.
+    const chosen = new Set(choices.map(({ id }) => id));
+    choices.push(...(await read({})).filter(({ id }) => !chosen.has(id)));
+  }
   if (
     (await getPartialSyncScope(workspace, rootId))?.generation !==
     scope.generation

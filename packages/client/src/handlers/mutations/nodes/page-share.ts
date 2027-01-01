@@ -277,10 +277,10 @@ export class PageShareMutationHandler
         error instanceof HTTPError &&
         error.response.status === 409
       ) {
-        const { current } = await error.response
+        const { current } = (await error.response
           .clone()
-          .json<{ current?: SharedRecordConflict }>()
-          .catch(() => ({}) as { current?: SharedRecordConflict });
+          .json()
+          .catch(() => ({}))) as { current?: SharedRecordConflict };
         if (current) return { action: 'edit-shared-record-conflict', current };
       }
       if (
@@ -295,6 +295,12 @@ export class PageShareMutationHandler
           readRetryAfter(error.response.headers)
         );
       const apiError = await parseApiError(error);
+      if (
+        input.action === 'create-shared-child' &&
+        error instanceof HTTPError &&
+        error.response.status < 500
+      )
+        return { action: input.action, refused: apiError.message };
       throw new MutationError(MutationErrorCode.ApiError, apiError.message);
     }
   }

@@ -17,7 +17,7 @@ import { RecordUpdatedAtValue } from '@colanode/ui/components/records/values/rec
 import { RecordUpdatedByValue } from '@colanode/ui/components/records/values/record-updated-by-value';
 import { RecordUrlValue } from '@colanode/ui/components/records/values/record-url-value';
 import { useRecord } from '@colanode/ui/contexts/record';
-import { useDatabase } from '@colanode/ui/contexts/database';
+
 import { SharedRecordReferenceValue } from './values/shared-record-reference-value';
 
 interface RecordFieldValueProps {
@@ -31,9 +31,8 @@ interface RecordFieldValueProps {
 
 export const RecordFieldValue = (props: RecordFieldValueProps) => {
   const record = useRecord();
-  const database = useDatabase();
   if (
-    database.partialShare &&
+    record.isSharedView &&
     (props.field.type === 'collaborator' || props.field.type === 'relation')
   ) {
     return (

@@ -226,7 +226,8 @@ export type PageShareMutationOutput =
   | { action: 'edit-shared-record-conflict'; current: SharedRecordConflict }
   | { action: 'read-shared-record'; record: SharedRecordView }
   | { action: 'shared-record-choices'; choices: NamedItem[] }
-  | { action: 'create-shared-child'; id: string };
+  /** Refused is an answer: nothing was made under that ID. */
+  | { action: 'create-shared-child'; id?: string; refused?: string };
 
 declare module '@colanode/client/mutations' {
   interface MutationMap {

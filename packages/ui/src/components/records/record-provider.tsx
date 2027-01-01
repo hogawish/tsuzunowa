@@ -7,6 +7,7 @@ import { NodeContext } from '@colanode/ui/contexts/node';
 import {
   RecordContext,
   type SaveSharedRecord,
+  type SharedRecordDraft,
   type SharedRecordDraftEdit,
 } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -17,12 +18,16 @@ export const RecordProvider = ({
   role,
   saveSharedRecord,
   sharedDraft,
+  onSharedEdit,
+  isSharedView,
   children,
 }: {
   record: LocalRecordNode;
   role: NodeRole;
   saveSharedRecord?: SaveSharedRecord;
   sharedDraft?: SharedRecordDraftEdit;
+  onSharedEdit?: (changes: SharedRecordDraft) => void;
+  isSharedView?: boolean;
   children: React.ReactNode;
 }) => {
   const workspace = useWorkspace();
@@ -54,6 +59,8 @@ export const RecordProvider = ({
         canEdit,
         saveSharedRecord,
         sharedDraft,
+        onSharedEdit,
+        isSharedView,
       }}
     >
       {children}

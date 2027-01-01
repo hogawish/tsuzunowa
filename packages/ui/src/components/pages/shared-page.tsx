@@ -18,8 +18,8 @@ import {
 import { DeletedNotice } from '@colanode/ui/components/trash/deleted-notice';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { useFollowBlockLink } from '@colanode/ui/hooks/use-follow-block-link';
 import { useCreateSharedChild } from '@colanode/ui/hooks/use-create-shared-child';
+import { useFollowBlockLink } from '@colanode/ui/hooks/use-follow-block-link';
 import { useReadingPosition } from '@colanode/ui/hooks/use-reading-position';
 import {
   readSharedPage,

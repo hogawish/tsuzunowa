@@ -31,6 +31,10 @@ interface RecordContext {
   localRevision: string;
   saveSharedRecord?: SaveSharedRecord;
   sharedDraft?: SharedRecordDraftEdit;
+  /** Hears of each change at once. A save that fails takes back later ones. */
+  onSharedEdit?: (changes: SharedRecordDraft) => void;
+  /** Opened from a shared database, where names have to be asked for. */
+  isSharedView?: boolean;
 }
 
 export const RecordContext = createContext<RecordContext>({} as RecordContext);

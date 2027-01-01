@@ -18,6 +18,7 @@ interface DatabaseProps {
     canEdit: boolean;
     reload: () => void;
     saved: SharedRows['saved'];
+    stored: SharedRows['stored'];
   };
   /** The rollups of a shared database, which holds none of the rows behind. */
   rollups?: RollupResults;

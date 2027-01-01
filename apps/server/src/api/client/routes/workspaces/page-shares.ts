@@ -1754,7 +1754,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       if (result === 'conflict')
         return reply.code(409).send({
           code: ApiErrorCode.BadRequest,
-          message: 'This item ID cannot be reused.',
+          message: 'Could not add this. Try again.',
         });
       return result;
     }
@@ -1773,7 +1773,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
             .string()
             .trim()
             .max(100)
-            .refine((value) => !value.includes('\0'))
+            .refine((value) => value.isWellFormed() && !value.includes('\0'))
             .default(''),
         }),
       },

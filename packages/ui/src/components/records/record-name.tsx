@@ -43,6 +43,7 @@ export const RecordName = ({
         }
 
         draft.name = edit(draft.name ?? '');
+        record.onSharedEdit?.({ name: draft.name, fields: {} });
       });
     },
     mutationFn: async ({ transaction }) => {

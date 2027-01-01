@@ -39,6 +39,7 @@ export const useRecordField = <T extends FieldValue>({ field }: Options) => {
         } else {
           draft.fields[field.id] = nextValue;
         }
+        record.onSharedEdit?.({ fields: { [field.id]: nextValue } });
       });
     },
     mutationFn: async ({ transaction }) => {

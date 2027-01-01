@@ -32,11 +32,13 @@ export const SharedRecordReferenceValue = ({
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [choices, setChoices] = useState<{ id: string; name: string }[]>([]);
+  /** The names seen so far. Null until the first answer. */
+  const [names, setNames] = useState<Record<string, string> | null>(null);
   const label = field.type === 'collaborator' ? 'People' : 'Related rows';
+  const listed = ids.join();
 
   useEffect(() => {
-    setChoices([]);
-    if (!open || !rootId) return;
+    if (!rootId) return;
     let active = true;
     const timer = window.setTimeout(() => {
       void window.colanode
@@ -55,8 +57,14 @@ export const SharedRecordReferenceValue = ({
             active &&
             result.success &&
             result.output.action === 'shared-record-choices'
-          )
-            setChoices(result.output.choices);
+          ) {
+            const { choices } = result.output;
+            setChoices(choices);
+            setNames((known) => ({
+              ...known,
+              ...Object.fromEntries(choices.map(({ id, name }) => [id, name])),
+            }));
+          }
         })
         .catch(() => {});
     }, 150);
@@ -66,6 +74,7 @@ export const SharedRecordReferenceValue = ({
     };
   }, [
     open,
+    listed,
     rootId,
     workspace.userId,
     record.id,
@@ -74,11 +83,32 @@ export const SharedRecordReferenceValue = ({
     search,
   ]);
 
+  const shown = names
+    ? ids.flatMap((id) =>
+        Object.hasOwn(names, id) ? [names[id] || 'Unnamed'] : []
+      )
+    : [];
+  // Somebody or something outside the share. It stays when this is changed.
+  const hidden = names ? ids.length - shown.length : 0;
+  const text = [...shown, ...(hidden ? [`${hidden} not shown`] : [])];
+
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        setSearch('');
+      }}
+    >
       <PopoverTrigger asChild>
-        <Button size="sm" variant="ghost">
-          {label}
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label={`${field.name}: ${text.join(', ') || 'Empty'}`}
+          className="h-auto min-h-6 w-full justify-start whitespace-normal p-0 text-left font-normal leading-6 hover:bg-transparent"
+        >
+          {/* Around it, "Empty" is written already. */}
+          {text.join(', ')}
         </Button>
       </PopoverTrigger>
       <PopoverContent className="space-y-2 p-2">
@@ -91,6 +121,9 @@ export const SharedRecordReferenceValue = ({
           />
         )}
         <div className="max-h-60 overflow-auto">
+          {names && choices.length === 0 && (
+            <p className="p-1 text-sm text-muted-foreground">Nothing to show</p>
+          )}
           {choices
             .filter(({ id }) => canEdit || ids.includes(id))
             .map(({ id, name }) =>

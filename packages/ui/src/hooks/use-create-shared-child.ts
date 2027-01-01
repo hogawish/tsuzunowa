@@ -34,7 +34,9 @@ export const useCreateSharedChild = (userId: string) => {
       if (!result.success) throw new Error(result.error.message);
       if (result.output.action !== 'create-shared-child')
         throw new Error('Could not add this item.');
+      // Without an answer it may be there, and is asked for under the same ID.
       requests.current.delete(key);
+      if (!result.output.id) throw new Error(result.output.refused);
       return result.output.id;
     } catch (error) {
       toast.error(

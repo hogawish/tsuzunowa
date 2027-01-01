@@ -808,6 +808,199 @@ describe('a page share that reaches everything below', () => {
     }
   });
 
+  it('adds nothing for who may not, or where it is closed', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      const { groupId } = (
+        await f.manage({ action: 'create', name: 'Team', description: '' })
+      ).json<{ groupId: string }>();
+      const member = (action: 'member.add' | 'member.remove') =>
+        f.manage({ action, groupId, targetUserId: f.outside.id });
+      await member('member.add');
+      const grant = (value: object) =>
+        f.manage({
+          action: 'grant.set',
+          groupId,
+          targetId: f.given,
+          ...value,
+        } as GroupAction);
+      await grant({ role: 'viewer' });
+      const reach = {
+        includeEverything: true,
+        confirmPartialSync: 'viewer' as const,
+      };
+      expect((await grant(reach)).statusCode).toBe(200);
+      const add = (
+        parent: string,
+        kind: 'page' | 'record',
+        who = f.outside,
+        childId = generateId(kind === 'page' ? IdType.Page : IdType.Record)
+      ) =>
+        app.inject({
+          method: 'PUT',
+          url: `/client/v1/workspaces/${f.workspaceId}/page-shares/${parent}/shared-child/${childId}`,
+          headers: who.headers,
+          payload: { rootId: f.space, kind, name: 'New' },
+        });
+      const codes = async () => ({
+        page: (await add(f.folder, 'page')).statusCode,
+        row: (await add(f.table, 'record')).statusCode,
+        inRow: (await add(f.record, 'page')).statusCode,
+      });
+      const all = (code: number) => ({ page: code, row: code, inRow: code });
+
+      expect(await codes()).toEqual(all(403));
+      await grant({ role: 'editor' });
+      expect(await codes()).toEqual(all(200));
+      await member('member.remove');
+      expect(await codes()).toEqual(all(403));
+      await member('member.add');
+
+      // Only what belongs there, and never the Space itself.
+      for (const [parent, kind] of [
+        [f.space, 'page'],
+        [f.table, 'page'],
+        [f.given, 'record'],
+        [f.beside, 'page'],
+      ] as const)
+        expect((await add(parent, kind)).statusCode).toBe(403);
+
+      // An ID belongs to who made it, also once it is gone.
+      const taken = generateId(IdType.Page);
+      expect((await add(f.folder, 'page', f.outside, taken)).statusCode).toBe(
+        200
+      );
+      await f.share(f.given, f.other.id);
+      await f.share(f.given, f.other.id, { role: 'editor' });
+      expect((await add(f.folder, 'page', f.other, taken)).statusCode).not.toBe(
+        200
+      );
+      expect(await f.remove(f.manager, taken)).toBe(MutationStatus.OK);
+      expect((await add(f.folder, 'page', f.outside, taken)).statusCode).toBe(
+        409
+      );
+
+      await f.change(f.manager, f.table, { locked: true });
+      expect(await codes()).toEqual({ page: 200, row: 403, inRow: 403 });
+      await f.change(f.manager, f.table, { locked: false });
+
+      expect(await f.remove(f.manager, f.folder)).toBe(MutationStatus.OK);
+      expect(await codes()).toEqual(all(403));
+    } finally {
+      config.partialPageSync = original;
+    }
+  });
+
+  it('offers and changes only people and rows that are shared', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      await f.share(f.given, f.outside.id);
+      await f.share(f.given, f.outside.id, {
+        includeEverything: true,
+        confirmPartialSync: 'viewer',
+      });
+      await f.share(f.given, f.outside.id, { role: 'editor' });
+      const field = (id: string, type: string, databaseId?: string) => ({
+        [id]: {
+          id,
+          type,
+          name: id,
+          index: 'a0',
+          ...(databaseId && { databaseId }),
+        },
+      });
+      expect(
+        await f.change(f.manager, f.table, {
+          fields: {
+            ...field('who', 'collaborator'),
+            ...field('near', 'relation', f.table),
+            ...field('far', 'relation', f.besideTable),
+          },
+        })
+      ).toBe(MutationStatus.OK);
+      const besideRow = (
+        await database
+          .selectFrom('nodes')
+          .select('id')
+          .where('parent_id', '=', f.besideTable)
+          .executeTakeFirstOrThrow()
+      ).id;
+      const list = (...value: string[]) => ({ type: 'string_array', value });
+      expect(
+        await f.change(f.manager, f.record, {
+          fields: {
+            who: list(f.reader.id, f.other.id),
+            near: list(besideRow),
+            far: list(besideRow),
+          },
+        })
+      ).toBe(MutationStatus.OK);
+
+      const base = `/client/v1/workspaces/${f.workspaceId}/page-shares/${f.record}/shared-record`;
+      const offered = async (fieldId: string, search = '') =>
+        (
+          await app.inject({
+            url: `${base}/choices?rootId=${f.space}&databaseId=${f.table}&fieldId=${fieldId}&search=${search}`,
+            headers: f.outside.headers,
+          })
+        )
+          .json<{ choices: { id: string; name: string }[] }>()
+          .choices.map(({ id }) => id);
+      const save = async (fields: object) =>
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: base,
+            headers: f.outside.headers,
+            payload: {
+              rootId: f.space,
+              databaseId: f.table,
+              expectedRevision: (await fetchNode(f.record))!.revision,
+              fields,
+            },
+          })
+        ).statusCode;
+      const stored = async () =>
+        ((await fetchNode(f.record))!.attributes as { fields: object }).fields;
+
+      expect(await offered('who')).toEqual([f.outside.id]);
+      expect(await offered('who', 'Reader')).toEqual([]);
+      expect(await offered('near')).toEqual([f.record]);
+      expect(await offered('far')).toEqual([]);
+
+      // Nobody can be named from outside, not even by who knows the ID.
+      expect(await save({ who: list(f.manager.id) })).toBe(400);
+      expect(await save({ near: list(f.rowPage) })).toBe(400);
+      // What is not shown stays, also when all that is shown is taken out.
+      expect(
+        await save({ who: list(f.outside.id), near: list(f.record) })
+      ).toBe(200);
+      expect(await stored()).toMatchObject({
+        who: list(f.reader.id, f.other.id, f.outside.id),
+        near: list(besideRow, f.record),
+        far: list(besideRow),
+      });
+      expect(await save({ who: null, near: null, far: null })).toBe(200);
+      expect(await stored()).toMatchObject({
+        who: list(f.reader.id, f.other.id),
+        near: list(besideRow),
+        far: list(besideRow),
+      });
+
+      await f.share(f.given, f.outside.id, { role: 'viewer' });
+      expect(await offered('who')).toEqual([]);
+      expect(await save({ who: list(f.outside.id) })).toBe(403);
+      await f.share(f.given, f.outside.id, { includeEverything: false });
+      expect(await offered('near')).toEqual([]);
+    } finally {
+      config.partialPageSync = original;
+    }
+  });
+
   it('ends for a person and a group when several are restored at once', async () => {
     const original = config.partialPageSync;
     config.partialPageSync = true;

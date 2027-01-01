@@ -332,7 +332,7 @@ const SharedDatabaseContent = ({
 }) => {
   const workspace = useWorkspace();
   const rollups = useMemo(() => readSharedRollups(data), [data]);
-  const [{ nodes, receive, saved }] = useState(() =>
+  const [{ nodes, receive, saved, stored }] = useState(() =>
     createSharedRows(toLocalNodes(data, rollups))
   );
   useEffect(() => {
@@ -361,6 +361,7 @@ const SharedDatabaseContent = ({
                 canEdit: !!data.editRootId,
                 reload,
                 saved,
+                stored,
               }
             : undefined
         }

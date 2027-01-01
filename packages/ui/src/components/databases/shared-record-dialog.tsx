@@ -1,5 +1,6 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { Link } from '@tanstack/react-router';
+import { isEqual } from 'lodash-es';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import type {
@@ -8,9 +9,13 @@ import type {
 } from '@colanode/client/mutations';
 import type { PageExportSnapshot } from '@colanode/core';
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
-import { SharedPageEditor } from '@colanode/ui/components/pages/shared-page-editor';
+import {
+  SharedPageEditor,
+  type SharedPageEditorHandle,
+} from '@colanode/ui/components/pages/shared-page-editor';
 import { RecordAttributes } from '@colanode/ui/components/records/record-attributes';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
+import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -28,7 +33,18 @@ import {
   readSharedRecord,
   saveSharedPage,
 } from '@colanode/ui/lib/shared-page-save';
-import { Button } from '@colanode/ui/components/ui/button';
+
+const nothingTyped: SharedRecordDraft = { fields: {} };
+
+/** The later ones win. */
+const joinDrafts = (...drafts: (SharedRecordDraft | undefined)[]) =>
+  drafts.reduce<SharedRecordDraft>(
+    (joined, draft) => ({
+      name: draft?.name ?? joined.name,
+      fields: { ...joined.fields, ...draft?.fields },
+    }),
+    nothingTyped
+  );
 
 export const SharedRecordDialog = ({
   recordId,
@@ -47,6 +63,10 @@ export const SharedRecordDialog = ({
   const workspace = useWorkspace();
   const childrenAdd = useCreateSharedChild(workspace.userId);
   const bodyRevision = useRef<string | null>(null);
+  const bodyEditor = useRef<SharedPageEditorHandle | null>(null);
+  /** Counts the bodies that came from the server, each for a new editor. */
+  const [bodyCount, setBodyCount] = useState(0);
+  const closing = useRef(false);
   const [unsupported, setUnsupported] = useState(false);
   const [open, setOpen] = useState(initialOpen);
   const [snapshot, setSnapshot] = useState<
@@ -60,23 +80,30 @@ export const SharedRecordDialog = ({
   } | null>(null);
   const pendingConflict = useRef(conflict);
   const [retrying, setRetrying] = useState(false);
+  /** What was typed here and is not known to be saved. */
+  const typed = useRef(nothingTyped);
+  const hold = (changes: SharedRecordDraft, current: SharedRecordConflict) => {
+    pendingConflict.current = { changes, current };
+    setConflict(pendingConflict.current);
+  };
+  /** Keeps a change that was not saved, with all that was typed after it. */
   const retain = (
-    changes: SharedRecordDraft,
+    unsaved: SharedRecordDraft,
     current = pendingConflict.current?.current
   ) => {
     if (!current) return;
-    const previous = pendingConflict.current?.changes;
-    const next = {
-      current,
-      changes: {
-        name: changes.name ?? previous?.name,
-        fields: { ...previous?.fields, ...changes.fields },
-      },
-    };
-    pendingConflict.current = next;
-    setConflict(next);
+    const { name, fields } = unsaved;
+    hold(
+      joinDrafts(
+        { name, fields },
+        typed.current,
+        pendingConflict.current?.changes
+      ),
+      current
+    );
   };
   const clearConflict = () => {
+    typed.current = nothingTyped;
     pendingConflict.current = null;
     setConflict(null);
     setError(null);
@@ -123,8 +150,28 @@ export const SharedRecordDialog = ({
       const { revision } = result.output;
       database.partialShare?.saved(recordId, patch, revision);
       if (retry) clearConflict();
+      else {
+        const { name, fields } = typed.current;
+        typed.current = {
+          name: name === patch.name ? undefined : name,
+          fields: Object.fromEntries(
+            Object.entries(fields).filter(
+              ([id, value]) =>
+                !Object.hasOwn(patch.fields, id) ||
+                !isEqual(value, patch.fields[id])
+            )
+          ),
+        };
+      }
       return revision;
     } catch (cause) {
+      const stored = database.partialShare?.stored(recordId);
+      if (!pendingConflict.current && stored?.type === 'record')
+        retain(patch, {
+          revision: stored.serverRevision,
+          name: stored.name,
+          fields: stored.fields,
+        });
       setError(
         cause instanceof Error ? cause.message : 'Could not save the record.'
       );
@@ -184,18 +231,71 @@ export const SharedRecordDialog = ({
     };
   }, [open, inDatabase, recordId, workspace.userId, rootId, database.id]);
 
+  useEffect(() => {
+    if (!open || !rootId || !inDatabase) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      if (bodyEditor.current?.hasUnsaved()) return;
+      const before = bodyRevision.current;
+      const next = await readSharedRecord(
+        workspace.userId,
+        recordId,
+        rootId,
+        database.id
+      );
+      if (
+        !active ||
+        !next ||
+        bodyEditor.current?.hasUnsaved() ||
+        // Saved in the meantime, so that the answer can be from before that.
+        bodyRevision.current !== before
+      )
+        return;
+      setSnapshot((shown) => {
+        if (!shown || !('canEditBody' in shown)) return shown;
+        const isSame =
+          next.revision === shown.revision || next.revision === before;
+        const view = isSame ? { ...next, content: shown.content } : next;
+        return isEqual(view, shown) ? shown : view;
+      });
+      if (next.revision !== before) {
+        bodyRevision.current = next.revision;
+        setBodyCount((count) => count + 1);
+      }
+    }, 15_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [open, rootId, inDatabase, workspace.userId, recordId, database.id]);
+
+  const show = (next: boolean) => {
+    closing.current = false;
+    setSnapshot(null);
+    setError(null);
+    clearConflict();
+    setUnsupported(false);
+    setLoading(next);
+    setOpen(next);
+    if (!next) onClose?.();
+  };
+  /** The text is saved first. Who closes it once more is asked. */
+  const mayClose = () => {
+    const isSaving = !!bodyEditor.current?.hasUnsaved();
+    if (!isSaving && !pendingConflict.current) return true;
+    if (isSaving && !pendingConflict.current && !closing.current) {
+      closing.current = true;
+      return false;
+    }
+    return window.confirm('Changes are still unsaved. Close this row?');
+  };
+
   if (!inDatabase) return null;
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        setSnapshot(null);
-        setError(null);
-        clearConflict();
-        setUnsupported(false);
-        setLoading(next);
-        setOpen(next);
-        if (!next) onClose?.();
+        if (next || mayClose()) show(next);
       }}
     >
       <DialogTrigger asChild>
@@ -294,8 +394,24 @@ export const SharedRecordDialog = ({
               role="viewer"
               saveSharedRecord={save}
               sharedDraft={
-                conflict ? { ...conflict, change: retain } : undefined
+                conflict
+                  ? {
+                      ...conflict,
+                      change: (changes) => {
+                        const held = pendingConflict.current;
+                        if (held)
+                          hold(joinDrafts(held.changes, changes), held.current);
+                      },
+                    }
+                  : undefined
               }
+              onSharedEdit={
+                save &&
+                ((changes) => {
+                  typed.current = joinDrafts(typed.current, changes);
+                })
+              }
+              isSharedView={!!rootId}
             >
               <RecordAttributes />
             </RecordProvider>
@@ -334,6 +450,11 @@ export const SharedRecordDialog = ({
                 !unsupported
                   ? (content) => (
                       <SharedPageEditor
+                        key={bodyCount}
+                        ref={bodyEditor}
+                        onSaved={() => {
+                          if (closing.current && mayClose()) show(false);
+                        }}
                         pageId={recordId}
                         content={content}
                         onSave={async (next) => {

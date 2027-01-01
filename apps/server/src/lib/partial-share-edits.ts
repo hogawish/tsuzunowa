@@ -145,10 +145,17 @@ export const createPartialChild = async (
   const result = await commitShareEdit(async (trx) => {
     const access = await lockEditableTree(trx, scope);
     const parent = access?.path.at(-1);
+    // A row is as closed as the database it is in.
+    const closing =
+      parent?.type === 'record'
+        ? access?.path.slice(-2)
+        : access?.path.slice(-1);
     if (
       !access ||
       !parent ||
-      ('locked' in parent.attributes && parent.attributes.locked)
+      closing?.some(
+        ({ attributes }) => 'locked' in attributes && attributes.locked
+      )
     )
       return 'denied' as const;
     if (

@@ -56,6 +56,8 @@ export const createSharedRows = (initial: LocalNode[]) => {
 
   return {
     nodes,
+    /** What the server has, without what is being typed. */
+    stored: (id: string) => stored.get(id),
     /** An answer from before a save of this screen is older than the row. */
     receive: (next: LocalNode[]) => {
       const ids = new Set(next.map(({ id }) => id));
