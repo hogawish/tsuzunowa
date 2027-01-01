@@ -1,4 +1,5 @@
 import { WorkspaceQueryHandlerBase } from '@colanode/client/handlers/queries/workspace-query-handler-base';
+import { isRefusal } from '@colanode/client/lib/ky';
 import type {
   ChangeCheckResult,
   QueryHandler,
@@ -18,7 +19,12 @@ export class SharedPagesListQueryHandler
     const workspace = this.getWorkspace(input.userId);
     const { pages } = await workspace.account.client
       .get(`v1/workspaces/${workspace.workspaceId}/page-shares/mine`)
-      .json<{ pages: SharedPageListItem[] }>();
+      .json<{ pages: SharedPageListItem[] }>()
+      .catch((error) => {
+        // Nothing is shared any more. Any other failure leaves the list as it is.
+        if (isRefusal(error)) return { pages: [] };
+        throw error;
+      });
     return pages;
   }
 

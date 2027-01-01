@@ -33,6 +33,7 @@ import {
   WorkspaceContext,
 } from '@colanode/ui/contexts/workspace';
 import { useCreateSharedChild } from '@colanode/ui/hooks/use-create-shared-child';
+import { isRefused } from '@colanode/ui/lib/shared-page-save';
 import { createSharedRows } from '@colanode/ui/lib/shared-rows';
 
 type ChildDatabase = NonNullable<SharedPage['databases']>[number];
@@ -178,7 +179,17 @@ const SharedDatabaseView = ({
     let timer: number | undefined;
     let reads = 0;
     let canEnd = false;
+    let isShown = false;
     setResult(undefined);
+    const wait = () => {
+      if (canEnd) timer = window.setTimeout(() => void refresh(), 15_000);
+    };
+    // Without an answer, what is on the screen stays there, and with it the
+    // row that is open and what is typed in it.
+    const fail = () => {
+      if (!isShown) setResult(null);
+      wait();
+    };
     const refresh = (): Promise<void> => {
       const read = ++reads;
       window.clearTimeout(timer);
@@ -193,16 +204,18 @@ const SharedDatabaseView = ({
         })
         .then((response) => {
           if (!active || read !== reads) return;
+          if (!response.success && !isRefused(response)) return fail();
           const next =
             response.success && response.output.action === 'read-database'
               ? response.output.database
               : null;
+          isShown = !!next;
           setResult(next);
           canEnd = !!next?.partialSync;
-          if (canEnd) timer = window.setTimeout(() => void refresh(), 15_000);
+          wait();
         })
         .catch(() => {
-          if (active && read === reads) setResult(null);
+          if (active && read === reads) fail();
         });
     };
     void refresh();

@@ -36,6 +36,7 @@ import type {
   SaveSharedRecord,
   SharedRecordDraft,
 } from '@colanode/ui/contexts/record';
+import { SharedDraftsContext } from '@colanode/ui/contexts/shared-drafts';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useCreateSharedChild } from '@colanode/ui/hooks/use-create-shared-child';
 import {
@@ -323,7 +324,9 @@ const RecordDialog = ({
       )
         return;
       setSnapshot((shown) => {
-        if (!shown || !('canEditBody' in shown)) return shown;
+        // Nothing is shown when it could not be read at first.
+        if (!shown) return next;
+        if (!('canEditBody' in shown)) return shown;
         const isSame =
           next.revision === shown.revision || next.revision === before;
         const view = isSame ? { ...next, content: shown.content } : next;
@@ -339,6 +342,18 @@ const RecordDialog = ({
       window.clearInterval(timer);
     };
   }, [open, rootId, inDatabase, workspace.userId, recordId, database.id]);
+
+  const holdDraft = useContext(SharedDraftsContext);
+  useEffect(() => {
+    if (!open) return;
+    return holdDraft?.(
+      () =>
+        !!pendingConflict.current ||
+        !!bodyEditor.current?.hasUnsaved() ||
+        typed.current.name !== undefined ||
+        Object.keys(typed.current.fields).length > 0
+    );
+  }, [open, holdDraft]);
 
   const show = (next: boolean) => {
     closing.current = false;
@@ -508,7 +523,7 @@ const RecordDialog = ({
                     setSnapshot((previous) =>
                       next && previous && 'canEditBody' in previous
                         ? { ...previous, pages: next.pages }
-                        : next
+                        : (previous ?? next)
                     );
                   }
                 }}

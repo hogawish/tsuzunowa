@@ -124,6 +124,8 @@ export enum MutationErrorCode {
   Unknown = 'unknown',
   ApiError = 'api_error',
   TooManyRequests = 'too_many_requests',
+  /** The server answered that this person may not see it, or that it is gone. */
+  SharedItemUnavailable = 'shared_item_unavailable',
   AccountNotFound = 'account_not_found',
   AccountLoginFailed = 'account_login_failed',
   AccountRegisterFailed = 'account_register_failed',

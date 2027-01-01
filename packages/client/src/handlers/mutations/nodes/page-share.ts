@@ -1,7 +1,7 @@
 import { HTTPError } from 'ky';
 
 import { WorkspaceMutationHandlerBase } from '@colanode/client/handlers/mutations/workspace-mutation-handler-base';
-import { parseApiError } from '@colanode/client/lib/ky';
+import { isRefusal, parseApiError } from '@colanode/client/lib/ky';
 import { readExportWithBackoff } from '@colanode/client/lib/read-export';
 import { readRetryAfter } from '@colanode/client/lib/retry-after';
 import type { MutationHandler } from '@colanode/client/lib/types';
@@ -23,6 +23,13 @@ import type {
   KeptStaticSite,
   StaticSiteProgress,
 } from '@colanode/core';
+
+const readActions = new Set<PageShareMutationInput['action']>([
+  'read',
+  'read-database',
+  'read-linked-database',
+  'read-shared-record',
+]);
 
 export class PageShareMutationHandler
   extends WorkspaceMutationHandlerBase
@@ -301,7 +308,12 @@ export class PageShareMutationHandler
         error.response.status < 500
       )
         return { action: input.action, refused: apiError.message };
-      throw new MutationError(MutationErrorCode.ApiError, apiError.message);
+      throw new MutationError(
+        readActions.has(input.action) && isRefusal(error)
+          ? MutationErrorCode.SharedItemUnavailable
+          : MutationErrorCode.ApiError,
+        apiError.message
+      );
     }
   }
 }
