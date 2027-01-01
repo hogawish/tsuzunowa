@@ -156,17 +156,8 @@ export const TsuzunowaImportDialog = ({
   const ambiguous = plan?.into?.ambiguous ?? [];
   const missingColumns = countMissingColumns(plan?.notes ?? []);
   const notes = useMemo(
-    () =>
-      summarizeNotes(
-        [...(plan?.notes ?? []), ...bodyNotes],
-        oneNote
-          ? {
-              'source-content-omitted':
-                'Some OneNote sections or content were skipped. Check the details before importing.',
-            }
-          : {}
-      ),
-    [plan, bodyNotes, oneNote]
+    () => summarizeNotes([...(plan?.notes ?? []), ...bodyNotes]),
+    [plan, bodyNotes]
   );
 
   const open = async (file: File | Uint8Array | undefined) => {
