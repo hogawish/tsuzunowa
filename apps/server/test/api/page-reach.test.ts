@@ -10,8 +10,10 @@ import {
   type NodeAttributes,
   richTextContentSchema,
 } from '@colanode/core';
-import { encodeState, YDoc } from '@colanode/crdt';
+import { decodeState, encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
+import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
+import { config } from '@colanode/server/lib/config';
 import {
   getUserGrantRoles,
   getUserSpaceGroupRoles,
@@ -24,11 +26,13 @@ import {
 import { jobService } from '@colanode/server/services/job-service';
 
 import { buildTestApp } from '../helpers/app';
+import { refreshBodySearch } from '../helpers/body-search';
 import {
   buildAuthHeader,
   buildCreateNodeMutation,
   createAccount,
   createDevice,
+  createFileNode,
   createUser,
   createWorkspace,
 } from '../helpers/seed';
@@ -258,12 +262,15 @@ const setup = async () => {
     folder,
     table: database_,
     record,
+    rowPage,
+    beside,
     besideTable,
     manager,
     reader,
     other,
     outside,
     change,
+    write,
     makeRow,
     makePage,
     remove,
@@ -287,6 +294,244 @@ const allDone = (results: object) => ({
 });
 
 describe('a page share that reaches everything below', () => {
+  it('keeps Space sync closed to page-only recipients by default', async () => {
+    const f = await setup();
+    expect((await f.share(f.given, f.outside.id)).statusCode).toBe(200);
+    const base = `/client/v1/workspaces/${f.workspaceId}`;
+    const states = async (headers: typeof f.outside.headers) => {
+      const response = await app.inject({
+        method: 'POST',
+        url: `${base}/node-states`,
+        headers,
+        payload: { ids: [f.given, f.folder, f.record, f.besideTable] },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response
+        .json<{ states: { id: string }[] }>()
+        .states.map(({ id }) => id)
+        .sort();
+    };
+
+    expect(await states(f.outside.headers)).toEqual([]);
+    const partial = await app.inject({
+      method: 'POST',
+      url: `${base}/partial-sync/v1`,
+      headers: f.outside.headers,
+      payload: { rootId: f.space, stream: 'nodes' },
+    });
+    expect(partial.json()).toEqual({ status: 'unavailable' });
+    // A retained flag can exist after the recipient loses Space access.
+    await database
+      .updateTable('page_shares')
+      .set({ include_everything: true })
+      .where('page_id', '=', f.given)
+      .where('viewer_id', '=', f.outside.id)
+      .execute();
+
+    expect(await states(f.outside.headers)).toEqual([]);
+    expect(await states(f.reader.headers)).toEqual(
+      [f.given, f.folder, f.record, f.besideTable].sort()
+    );
+    const legacy = await app.inject({
+      url: `${base}/page-shares/${f.given}`,
+      headers: f.outside.headers,
+    });
+    expect(legacy.statusCode, legacy.body).toBe(200);
+  });
+
+  it('delivers only confirmed page scope and invalidates its cursor on archive or revocation', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      expect((await f.share(f.given, f.outside.id)).statusCode).toBe(200);
+      const base = `/client/v1/workspaces/${f.workspaceId}`;
+      const pendingFile = (parentId: string) =>
+        createFileNode({
+          workspaceId: f.workspaceId,
+          userId: f.manager.id,
+          parentId,
+          rootId: f.space,
+          size: 1,
+        });
+      const [sharedFile, hiddenFile] = await Promise.all([
+        pendingFile(f.folder),
+        pendingFile(f.beside),
+      ]);
+      const read = async (payload: object = {}) => {
+        const response = await app.inject({
+          method: 'POST',
+          url: `${base}/partial-sync/v1`,
+          headers: f.outside.headers,
+          payload: { rootId: f.space, stream: 'nodes', ...payload },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        return response.json<{
+          status: string;
+          generation: string;
+          anchors: string[];
+          cursor: string;
+          items: { id: string; state: string | null }[];
+        }>();
+      };
+      const grant = () =>
+        database
+          .updateTable('page_shares')
+          .where('page_id', '=', f.given)
+          .where('viewer_id', '=', f.outside.id);
+
+      await grant().set({ include_everything: true }).execute();
+      expect(await read()).toEqual({ status: 'unavailable' });
+      expect(await read({ rootId: f.besideTable })).toEqual({
+        status: 'unavailable',
+      });
+      const wrongRole = await f.share(f.given, f.outside.id, {
+        includeEverything: true,
+        confirmPartialSync: 'editor',
+      });
+      expect(wrongRole.statusCode).toBe(404);
+      expect(await read()).toEqual({ status: 'unavailable' });
+      const confirmed = await f.share(f.given, f.outside.id, {
+        includeEverything: true,
+        confirmPartialSync: 'viewer',
+      });
+      expect(confirmed.statusCode, confirmed.body).toBe(200);
+
+      const first = await read();
+      expect(first.status).toBe('ok');
+      expect(first.anchors).toEqual([f.given]);
+      const ids = first.items.map(({ id }) => id);
+      expect(ids).toEqual(
+        expect.arrayContaining([f.given, f.folder, f.table, f.record])
+      );
+      expect(ids).not.toContain(f.besideTable);
+      expect(ids).not.toContain(f.space);
+      expect(ids).toContain(sharedFile);
+      expect(ids).not.toContain(hiddenFile);
+      const fileAccess = (fileId: string) =>
+        app.inject({
+          url: `${base}/files/${fileId}/download-permission`,
+          headers: f.outside.headers,
+        });
+      expect((await fileAccess(sharedFile)).statusCode).toBe(400);
+      expect((await fileAccess(hiddenFile)).statusCode).toBe(404);
+      const titleSearch = async (query: string) =>
+        (
+          await app.inject({
+            method: 'POST',
+            url: `${base}/partial-sync/v1/search`,
+            headers: f.outside.headers,
+            payload: { rootId: f.space, query },
+          })
+        ).json();
+      expect(await titleSearch('page in a row')).toEqual({
+        results: [{ id: f.rowPage, kind: 'page', name: 'Page in a row' }],
+      });
+      expect(await titleSearch('Beside')).toEqual({ results: [] });
+      const openShared = (path: string) =>
+        app.inject({
+          url: `${base}/page-shares/${path}`,
+          headers: f.outside.headers,
+        });
+      const rowPage = await openShared(f.rowPage);
+      expect(rowPage.statusCode, rowPage.body).toBe(200);
+      expect(rowPage.json()).toMatchObject({
+        name: 'Page in a row',
+        canEdit: false,
+        location: { spaceName: null, ancestorNames: ['Given', 'Folder'] },
+      });
+      expect((await openShared(f.beside)).statusCode).toBe(404);
+      const treeDatabase = await openShared(`${f.given}/databases/${f.table}`);
+      expect(treeDatabase.statusCode, treeDatabase.body).toBe(200);
+      expect(treeDatabase.json().nodes).toMatchObject([{ id: f.record }]);
+      const anchor = first.items.find(({ id }) => id === f.given)?.state;
+      if (!anchor) throw new Error('Expected the shared page checkpoint');
+      expect(new YDoc(decodeState(anchor)).getObject()).toMatchObject({
+        name: 'Given',
+        parentId: f.space,
+      });
+      expect(await f.change(f.manager, f.given, { name: 'Current name' })).toBe(
+        MutationStatus.OK
+      );
+      const changed = await read({
+        generation: first.generation,
+        after: first.cursor,
+      });
+      expect(changed.generation).toBe(first.generation);
+      expect(changed.items.map(({ id }) => id)).toEqual([f.given]);
+      const updated = changed.items[0]?.state;
+      if (!updated) throw new Error('Expected the updated checkpoint');
+      expect(
+        Buffer.from(decodeState(updated)).includes(Buffer.from('Given'))
+      ).toBe(false);
+      expect(new YDoc(decodeState(updated)).getObject()).toMatchObject({
+        name: 'Current name',
+      });
+      expect(
+        await f.change(f.manager, f.beside, { name: 'Unshared update' })
+      ).toBe(MutationStatus.OK);
+      const gap = await read({
+        generation: changed.generation,
+        after: changed.cursor,
+      });
+      expect(gap.items).toEqual([]);
+      expect(BigInt(gap.cursor) > BigInt(changed.cursor)).toBe(true);
+
+      expect(await f.write(f.manager, f.rowPage)).toBe(MutationStatus.OK);
+      expect(await f.write(f.manager, f.beside)).toBe(MutationStatus.OK);
+      const documents = await read({ stream: 'documents' });
+      expect(documents.items.map(({ id }) => id)).toEqual([f.rowPage]);
+      expect(documents.items[0]?.state).toEqual(expect.any(String));
+      const hidden = await app.inject({
+        method: 'POST',
+        url: `${base}/node-states`,
+        headers: f.outside.headers,
+        payload: { ids: [f.space, f.besideTable, generateId(IdType.Page)] },
+      });
+      expect(hidden.json()).toEqual({ states: [] });
+
+      await database
+        .insertInto('node_archives')
+        .values({
+          node_id: f.folder,
+          workspace_id: f.workspaceId,
+          archived_at: new Date(),
+          archived_by: f.manager.id,
+        })
+        .execute();
+      const reset = await read({
+        generation: gap.generation,
+        after: gap.cursor,
+      });
+      expect(reset).toEqual({
+        status: 'reset',
+        generation: expect.any(String),
+      });
+      expect(reset.generation).not.toBe(first.generation);
+      expect((await read()).items.map(({ id }) => id)).toEqual([f.given]);
+      expect((await openShared(f.rowPage)).statusCode).toBe(404);
+      expect((await fileAccess(sharedFile)).statusCode).toBe(404);
+      expect(await titleSearch('page in a row')).toEqual({ results: [] });
+      expect(
+        (await openShared(`${f.given}/databases/${f.table}`)).statusCode
+      ).toBe(404);
+
+      await grant().set({ include_everything: false }).execute();
+      expect(await read({ generation: reset.generation })).toEqual({
+        status: 'unavailable',
+      });
+      await grant().set({ include_everything: true }).execute();
+      expect(await read()).toEqual({ status: 'unavailable' });
+      const available = await app.inject({
+        url: `${base}/partial-sync/v1/roots`,
+        headers: f.outside.headers,
+      });
+      expect(available.json()).toEqual({ roots: [] });
+    } finally {
+      config.partialPageSync = original;
+    }
+  });
+
   it('lets a person who sees the space edit below the page and nowhere else', async () => {
     const f = await setup();
     const everything = { includeEverything: true };
@@ -315,6 +560,668 @@ describe('a page share that reaches everything below', () => {
     expect(ended).toEqual(every(ended, MutationStatus.FORBIDDEN));
     expect(await f.pageRoles(f.reader)).toBeUndefined();
   });
+
+  it('uses current group membership for an explicitly confirmed share', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      const group = await f.manage({
+        action: 'create',
+        name: 'Partial readers',
+        description: '',
+      });
+      expect(group.statusCode, group.body).toBe(200);
+      const { groupId } = group.json<{ groupId: string }>();
+      expect(
+        (
+          await f.manage({
+            action: 'member.add',
+            groupId,
+            targetUserId: f.outside.id,
+          })
+        ).statusCode
+      ).toBe(200);
+      expect(
+        (
+          await f.manage({
+            action: 'grant.set',
+            groupId,
+            targetId: f.given,
+            role: 'viewer',
+          })
+        ).statusCode
+      ).toBe(200);
+      // Model an existing reaching grant. The new delivery still needs explicit consent.
+      await database
+        .updateTable('workspace_group_grants')
+        .set({ include_everything: true })
+        .where('group_id', '=', groupId)
+        .where('target_id', '=', f.given)
+        .execute();
+      const roots = async () => {
+        const response = await app.inject({
+          url: `/client/v1/workspaces/${f.workspaceId}/partial-sync/v1/roots`,
+          headers: f.outside.headers,
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        return response.json<{
+          roots: { rootId: string; anchors: string[] }[];
+        }>().roots;
+      };
+      expect(await roots()).toEqual([]);
+      expect(
+        (
+          await f.manage({
+            action: 'grant.set',
+            groupId,
+            targetId: f.given,
+            includeEverything: true,
+            confirmPartialSync: 'viewer',
+          })
+        ).statusCode
+      ).toBe(200);
+      expect(await roots()).toMatchObject([
+        { rootId: f.space, anchors: [f.given] },
+      ]);
+      expect(
+        (
+          await f.manage({
+            action: 'member.remove',
+            groupId,
+            targetUserId: f.outside.id,
+          })
+        ).statusCode
+      ).toBe(200);
+      expect(await roots()).toEqual([]);
+      expect(
+        (
+          await f.manage({
+            action: 'member.add',
+            groupId,
+            targetUserId: f.outside.id,
+          })
+        ).statusCode
+      ).toBe(200);
+      expect(await roots()).toMatchObject([
+        { rootId: f.space, anchors: [f.given] },
+      ]);
+    } finally {
+      config.partialPageSync = original;
+    }
+  });
+
+  it('finds rows in folders of a shared page, and ends with a restore from the trash', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      const created = await f.manage({
+        action: 'create',
+        name: 'Readers',
+        description: '',
+      });
+      const { groupId } = created.json<{ groupId: string }>();
+      await f.manage({
+        action: 'member.add',
+        groupId,
+        targetUserId: f.outside.id,
+      });
+      await f.manage({
+        action: 'grant.set',
+        groupId,
+        targetId: f.given,
+        role: 'viewer',
+      });
+      const group = await f.manage({
+        action: 'grant.set',
+        groupId,
+        targetId: f.given,
+        includeEverything: true,
+        confirmPartialSync: 'viewer',
+      });
+      expect(group.statusCode, group.body).toBe(200);
+      const everything = {
+        includeEverything: true,
+        confirmPartialSync: 'viewer',
+      };
+      await f.share(f.given, f.outside.id);
+      expect(
+        (await f.share(f.given, f.outside.id, everything)).statusCode
+      ).toBe(200);
+      const base = `/client/v1/workspaces/${f.workspaceId}`;
+      const get = async (path: string, who: typeof f.outside) =>
+        (
+          await app.inject({ url: `${base}/${path}`, headers: who.headers })
+        ).json();
+      const roots = async () =>
+        (await get('partial-sync/v1/roots', f.outside)).roots.length;
+
+      await refreshBodySearch();
+      const search = async (q: string) => {
+        const response = await app.inject({
+          method: 'POST',
+          url: `${base}/bodies/search`,
+          headers: f.outside.headers,
+          payload: { q, databases: true },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        return response.json<{ results: object[] }>().results;
+      };
+      const shared = { pageId: f.given, databaseId: f.table };
+      expect(await search('Table')).toMatchObject([{ id: f.table, shared }]);
+      expect(await search('Row')).toMatchObject([
+        { id: f.record, shared },
+        { id: f.rowPage, shared: { pageId: f.rowPage } },
+      ]);
+      expect(await search('Beside')).toEqual([]);
+      expect((await get('page-shares/mine', f.outside)).pages).toEqual([
+        { id: f.given, name: 'Given', partialSync: true },
+      ]);
+
+      expect(await roots()).toBe(1);
+      expect(await f.remove(f.manager, f.given)).toBe(MutationStatus.OK);
+      expect(await roots()).toBe(0);
+      const restored = await app.inject({
+        method: 'POST',
+        url: `${base}/deleted-nodes/restore`,
+        headers: f.manager.headers,
+        payload: { nodeIds: [f.given] },
+      });
+      expect(restored.statusCode, restored.body).toBe(200);
+      expect(restored.json()).toMatchObject({
+        results: [{ nodeId: f.given, status: 'restored' }],
+      });
+      expect(await roots()).toBe(0);
+      // What was shared before is shared as it was, and no further.
+      expect((await get(`page-shares/${f.given}`, f.outside)).name).toBe(
+        'Given'
+      );
+      expect((await get(`page-shares/${f.rowPage}`, f.outside)).code).toBe(
+        'not_found'
+      );
+    } finally {
+      config.partialPageSync = original;
+    }
+  });
+
+  it('ends for a person and a group when several are restored at once', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      const { groupId } = (
+        await f.manage({ action: 'create', name: 'Team', description: '' })
+      ).json<{ groupId: string }>();
+      await f.manage({
+        action: 'member.add',
+        groupId,
+        targetUserId: f.outside.id,
+      });
+      const everything = {
+        includeEverything: true,
+        confirmPartialSync: 'viewer' as const,
+      };
+      const toGroup = { action: 'grant.set', groupId, targetId: f.beside };
+      /** One page for the person, and one for the group. */
+      const reachBelow = async () => {
+        await f.share(f.given, f.outside.id);
+        await f.manage({ ...toGroup, role: 'viewer' } as GroupAction);
+        for (const response of [
+          await f.share(f.given, f.outside.id, everything),
+          await f.manage({ ...toGroup, ...everything } as GroupAction),
+        ])
+          expect(response.statusCode, response.body).toBe(200);
+      };
+      const base = `/client/v1/workspaces/${f.workspaceId}`;
+      const get = (path: string) =>
+        app.inject({ url: `${base}/${path}`, headers: f.outside.headers });
+      const anchors = async () =>
+        (await get('partial-sync/v1/roots'))
+          .json<{ roots: { anchors: string[] }[] }>()
+          .roots.flatMap((root) => root.anchors)
+          .sort();
+      const codes = async () => ({
+        given: (await get(`page-shares/${f.given}`)).statusCode,
+        beside: (await get(`page-shares/${f.beside}`)).statusCode,
+        below: (await get(`page-shares/${f.rowPage}`)).statusCode,
+      });
+      const restore = async (nodeIds: string[]) => {
+        const response = await app.inject({
+          method: 'POST',
+          url: `${base}/deleted-nodes/restore`,
+          headers: f.manager.headers,
+          payload: { nodeIds },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({
+          results: nodeIds.map((nodeId) => ({ nodeId, status: 'restored' })),
+        });
+      };
+      const pages = [f.given, f.beside];
+
+      // The pages by themselves, and then the Space with both of them in it.
+      for (const nodeIds of [pages, [f.space]]) {
+        await reachBelow();
+        expect(await anchors()).toEqual([...pages].sort());
+        expect(await codes()).toEqual({ given: 200, beside: 200, below: 200 });
+        for (const nodeId of nodeIds)
+          expect(await f.remove(f.manager, nodeId)).toBe(MutationStatus.OK);
+        // Ended at once, before the job has collected what was inside.
+        expect(await anchors()).toEqual([]);
+        expect((await codes()).below).toBe(404);
+        for (const nodeId of nodeIds)
+          await nodeCleanHandler({
+            type: 'node.clean',
+            nodeId,
+            workspaceId: f.workspaceId,
+            userId: f.manager.id,
+          });
+        expect(await codes()).toEqual({ given: 404, beside: 404, below: 404 });
+        await restore(nodeIds);
+        // The pages are shared as they were, and nothing below them is.
+        expect(await anchors()).toEqual([]);
+        expect(await codes()).toEqual({ given: 200, beside: 200, below: 404 });
+      }
+    } finally {
+      config.partialPageSync = original;
+    }
+  });
+
+  it('edits descendants with a confirmed editor grant and rejects stale or revoked saves', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      const folderPage = generateId(IdType.Page);
+      expect(
+        await createNode({
+          workspaceId: f.workspaceId,
+          userId: f.manager.id,
+          nodeId: folderPage,
+          rootId: f.space,
+          attributes: {
+            type: 'page',
+            name: 'Folder child',
+            parentId: f.folder,
+          },
+        })
+      ).toBe(true);
+      const base = `/client/v1/workspaces/${f.workspaceId}/page-shares`;
+      const body = (pageId: string, rootId = f.space) =>
+        app.inject({
+          method: 'PUT',
+          url: `${base}/${pageId}`,
+          headers: f.outside.headers,
+          payload: {
+            rootId,
+            revision: null,
+            content: {
+              type: 'rich_text',
+              blocks: {
+                note: {
+                  id: 'note',
+                  parentId: pageId,
+                  type: 'paragraph',
+                  index: 'a0',
+                  content: [{ type: 'text', text: 'Changed' }],
+                },
+              },
+            },
+          },
+        });
+      const row = (expectedRevision: string) =>
+        app.inject({
+          method: 'PATCH',
+          url: `${base}/${f.record}/shared-record`,
+          headers: f.outside.headers,
+          payload: {
+            rootId: f.space,
+            databaseId: f.table,
+            expectedRevision,
+            name: 'New row title',
+            fields: { summary: { type: 'text', value: 'Updated row value' } },
+          },
+        });
+      expect((await f.share(f.given, f.outside.id)).statusCode).toBe(200);
+      expect(
+        (
+          await f.share(f.given, f.outside.id, {
+            includeEverything: true,
+            confirmPartialSync: 'viewer',
+          })
+        ).statusCode
+      ).toBe(200);
+      const revision = (await fetchNode(f.record))!.revision;
+      expect((await body(folderPage)).statusCode).toBe(403);
+      expect((await row(revision)).statusCode).toBe(403);
+
+      expect(
+        (await f.share(f.given, f.outside.id, { role: 'editor' })).statusCode
+      ).toBe(200);
+      expect(
+        await f.change(f.manager, f.table, {
+          fields: {
+            summary: {
+              type: 'text',
+              id: 'summary',
+              name: 'Summary',
+              index: 'a0',
+            },
+          },
+        })
+      ).toBe(MutationStatus.OK);
+      expect((await body(folderPage)).statusCode).toBe(200);
+      expect((await body(f.rowPage)).statusCode).toBe(200);
+      expect((await body(f.beside)).statusCode).toBe(403);
+      expect((await body(folderPage, f.besideTable)).statusCode).toBe(403);
+      expect((await row(revision)).statusCode).toBe(200);
+      expect((await row(revision)).statusCode).toBe(409);
+      // The usual ways to change something stay closed.
+      const denied = MutationStatus.FORBIDDEN;
+      expect(await f.change(f.outside, f.record, { name: 'Taken' })).toBe(
+        denied
+      );
+      expect(await f.change(f.outside, f.table, { name: 'Taken' })).toBe(
+        denied
+      );
+      expect(await f.write(f.outside, folderPage)).toBe(denied);
+      expect(await f.makePage(f.outside, f.folder)).toBe(denied);
+      expect(await f.makeRow(f.outside, f.table)).toBe(denied);
+      expect(await f.remove(f.outside, f.record)).toBe(denied);
+
+      // A lock on a page is for that page, and keeps what was written before.
+      await f.change(f.manager, f.given, { locked: true });
+      const locked = async (pageId: string) => {
+        const saved = await app.inject({
+          method: 'PUT',
+          url: `${base}/${pageId}`,
+          headers: f.outside.headers,
+          payload: {
+            rootId: f.space,
+            revision: (
+              await app.inject({
+                url: `${base}/${pageId}`,
+                headers: f.outside.headers,
+              })
+            ).json<{ revision: string | null }>().revision,
+            content: {
+              type: 'rich_text',
+              blocks: {
+                note: {
+                  id: 'note',
+                  parentId: pageId,
+                  type: 'paragraph',
+                  index: 'a0',
+                  content: [{ type: 'text', text: 'Changed again' }],
+                },
+              },
+            },
+          },
+        });
+        expect(saved.statusCode, saved.body).toBe(200);
+        return !!saved.json<{ locked?: boolean }>().locked;
+      };
+      expect(await locked(folderPage)).toBe(false);
+      expect(await locked(f.given)).toBe(true);
+      await f.change(f.manager, f.table, { locked: true });
+      expect(
+        (await row((await fetchNode(f.record))!.revision)).statusCode
+      ).toBe(403);
+      await f.change(f.manager, f.table, { locked: false });
+      expect(
+        (await row((await fetchNode(f.record))!.revision)).statusCode
+      ).toBe(200);
+      expect((await fetchNode(f.record))?.attributes).toMatchObject({
+        name: 'New row title',
+        fields: { summary: { value: 'Updated row value' } },
+      });
+
+      expect(
+        (await f.share(f.given, f.outside.id, { includeEverything: false }))
+          .statusCode
+      ).toBe(200);
+      expect((await body(folderPage)).statusCode).toBe(403);
+      expect(
+        (await row((await fetchNode(f.record))!.revision)).statusCode
+      ).toBe(403);
+    } finally {
+      config.partialPageSync = original;
+    }
+  });
+
+  it.each(['person', 'group'] as const)(
+    'closes what moves to another Space for a %s that has it open',
+    async (kind) => {
+      const original = config.partialPageSync;
+      config.partialPageSync = true;
+      try {
+        const f = await setup();
+        const elsewhere = generateId(IdType.Space);
+        expect(
+          await createNode({
+            workspaceId: f.workspaceId,
+            userId: f.manager.id,
+            nodeId: elsewhere,
+            rootId: elsewhere,
+            attributes: {
+              type: 'space',
+              name: 'Elsewhere',
+              visibility: 'private',
+              collaborators: { [f.manager.id]: 'admin' },
+            },
+          })
+        ).toBe(true);
+
+        const everything = {
+          includeEverything: true,
+          confirmPartialSync: 'viewer' as const,
+        };
+        let groupId = '';
+        if (kind === 'group')
+          groupId = (
+            await f.manage({ action: 'create', name: 'Team', description: '' })
+          ).json<{ groupId: string }>().groupId;
+        const grant = (value: object) =>
+          kind === 'person'
+            ? f.share(f.given, f.outside.id, value)
+            : f.manage({
+                action: 'grant.set',
+                groupId,
+                targetId: f.given,
+                ...value,
+              } as GroupAction);
+        if (kind === 'group')
+          await f.manage({
+            action: 'member.add',
+            groupId,
+            targetUserId: f.outside.id,
+          });
+        const reachBelow = async () => {
+          if (kind === 'person') await f.share(f.given, f.outside.id);
+          for (const value of [
+            { role: 'viewer' },
+            everything,
+            { role: 'editor' },
+          ]) {
+            const response = await grant(value);
+            expect(response.statusCode, response.body).toBe(200);
+          }
+        };
+        const consents = async () =>
+          kind === 'person'
+            ? (
+                await database
+                  .selectFrom('page_shares')
+                  .select('partial_sync_root_id as root_id')
+                  .where('page_id', '=', f.given)
+                  .where('partial_sync_root_id', 'is not', null)
+                  .execute()
+              ).map(({ root_id }) => root_id)
+            : (
+                await database
+                  .selectFrom('group_partial_sync_consents')
+                  .select('root_id')
+                  .where('page_id', '=', f.given)
+                  .execute()
+              ).map(({ root_id }) => root_id);
+
+        const base = `/client/v1/workspaces/${f.workspaceId}`;
+        const ask = async (
+          method: 'GET' | 'POST' | 'PUT' | 'PATCH',
+          path: string,
+          payload?: object
+        ) =>
+          app.inject({
+            method,
+            url: `${base}/${path}`,
+            headers: f.outside.headers,
+            ...(payload && { payload }),
+          });
+        const code = async (...input: Parameters<typeof ask>) =>
+          (await ask(...input)).statusCode;
+        /** What an open screen goes on to ask, with the Space it knows. */
+        const reads = async (rootId = f.space) => ({
+          page: await code('GET', `page-shares/${f.rowPage}`),
+          database: await code(
+            'GET',
+            `page-shares/${f.given}/databases/${f.table}`
+          ),
+          row: await code(
+            'GET',
+            `page-shares/${f.record}/shared-record?rootId=${rootId}&databaseId=${f.table}`
+          ),
+        });
+        const saves = async (rootId = f.space) => {
+          const document = await database
+            .selectFrom('documents')
+            .select('revision')
+            .where('id', '=', f.rowPage)
+            .executeTakeFirst();
+          return {
+            page: await code('PUT', `page-shares/${f.rowPage}`, {
+              rootId,
+              revision: document?.revision ?? null,
+              content: {
+                type: 'rich_text',
+                blocks: {
+                  note: {
+                    id: 'note',
+                    parentId: f.rowPage,
+                    type: 'paragraph',
+                    index: 'a0',
+                    content: [{ type: 'text', text: generateId(IdType.Page) }],
+                  },
+                },
+              },
+            }),
+            row: await code('PATCH', `page-shares/${f.record}/shared-record`, {
+              rootId,
+              databaseId: f.table,
+              expectedRevision: (await fetchNode(f.record))!.revision,
+              name: generateId(IdType.Page),
+              fields: {},
+            }),
+          };
+        };
+        const sync = async (rootId = f.space) =>
+          (
+            await ask('POST', 'partial-sync/v1', { rootId, stream: 'nodes' })
+          ).json<{ status: string; items?: { id: string }[] }>();
+        const roots = async () =>
+          (await ask('GET', 'partial-sync/v1/roots')).json<{
+            roots: { rootId: string; anchors: string[] }[];
+          }>().roots;
+        const move = async (
+          nodeId: string,
+          originalParentId: string,
+          parentId: string
+        ) => {
+          const send = (phase: string, payload: object) =>
+            app.inject({
+              method: 'POST',
+              url: `${base}/space-moves/${phase}`,
+              headers: f.manager.headers,
+              payload,
+            });
+          const candidate = { nodeId, originalParentId, parentId };
+          const preview = await send('preview', candidate);
+          expect(preview.statusCode, preview.body).toBe(200);
+          const moved = await send('apply', {
+            candidate,
+            shares: 'keep',
+            approval: preview.json<{ approval: string }>().approval,
+          });
+          expect(moved.statusCode, moved.body).toBe(200);
+        };
+        const open = { page: 200, database: 200, row: 200 };
+        const closed = { page: 404, database: 404, row: 404 };
+        const saved = { page: 200, row: 200 };
+        const denied = { page: 403, row: 403 };
+        const expectClosed = async () => {
+          const before = (await fetchNode(f.record))!.revision;
+          for (const rootId of [f.space, elsewhere]) {
+            expect(await reads(rootId)).toEqual(closed);
+            expect(await saves(rootId)).toEqual(denied);
+          }
+          expect((await fetchNode(f.record))!.revision).toBe(before);
+        };
+
+        await reachBelow();
+        expect(await reads()).toEqual(open);
+        expect(await saves()).toEqual(saved);
+
+        // A part of it moves out. The rest stays as it was.
+        await move(f.folder, f.given, elsewhere);
+        await expectClosed();
+        expect(await consents()).toEqual([f.space]);
+        expect(await roots()).toMatchObject([
+          { rootId: f.space, anchors: [f.given] },
+        ]);
+        expect((await sync()).items?.map(({ id }) => id)).toEqual([f.given]);
+        expect(await sync(elsewhere)).toEqual({ status: 'unavailable' });
+        await move(f.folder, elsewhere, f.given);
+        expect(await reads()).toEqual(open);
+        expect(await saves()).toEqual(saved);
+
+        // All of it moves, with its shares. The reach below ends there.
+        const expectEnded = async () => {
+          await expectClosed();
+          expect(await roots()).toEqual([]);
+          for (const rootId of [f.space, elsewhere])
+            expect(await sync(rootId)).toEqual({ status: 'unavailable' });
+        };
+        await move(f.given, f.space, elsewhere);
+        expect(await consents()).toEqual([]);
+        await expectEnded();
+        expect(await code('GET', `page-shares/${f.given}`)).toBe(200);
+
+        // A confirmation for the Space it has left opens nothing by itself.
+        if (kind === 'person')
+          await database
+            .updateTable('page_shares')
+            .set({ partial_sync_root_id: f.space })
+            .where('page_id', '=', f.given)
+            .execute();
+        else
+          await database
+            .insertInto('group_partial_sync_consents')
+            .values({ group_id: groupId, page_id: f.given, root_id: f.space })
+            .execute();
+        await expectEnded();
+
+        // Nor does it come back with the page.
+        await move(f.given, elsewhere, f.space);
+        expect(await consents()).toEqual([]);
+        await expectEnded();
+        await reachBelow();
+        expect(await reads()).toEqual(open);
+        expect(await saves()).toEqual(saved);
+      } finally {
+        config.partialPageSync = original;
+      }
+    }
+  );
 
   it('keeps the reach of every share that did not ask for more', async () => {
     const f = await setup();

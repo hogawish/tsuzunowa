@@ -6,7 +6,10 @@ import { Input } from '@colanode/ui/components/ui/input';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useTextBox } from '@colanode/ui/hooks/use-text-box';
-import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
+import {
+  applyNodeTransaction,
+  applySharedRecordTransaction,
+} from '@colanode/ui/lib/nodes';
 import { focusUnasked } from '@colanode/ui/lib/own-input';
 import { saveWhileTyping } from '@colanode/ui/lib/typing-saves';
 import { cn } from '@colanode/ui/lib/utils';
@@ -43,6 +46,11 @@ export const RecordName = ({
       });
     },
     mutationFn: async ({ transaction }) => {
+      if (record.saveSharedRecord)
+        return applySharedRecordTransaction(
+          transaction,
+          record.saveSharedRecord
+        );
       await applyNodeTransaction(workspace.userId, transaction);
     },
     strategy: saveWhileTyping(),

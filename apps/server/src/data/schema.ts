@@ -449,6 +449,11 @@ interface CounterTable {
 interface PageShareTable {
   include_folder_descendants: ColumnType<boolean, boolean | undefined, boolean>;
   include_everything: ColumnType<boolean, boolean | undefined, boolean>;
+  partial_sync_root_id: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
   page_id: ColumnType<string, string, never>;
   viewer_id: ColumnType<string, string, never>;
   role: ColumnType<
@@ -456,6 +461,12 @@ interface PageShareTable {
     'viewer' | 'editor' | undefined,
     'viewer' | 'editor'
   >;
+}
+
+interface GroupPartialSyncConsentTable {
+  group_id: string;
+  page_id: string;
+  root_id: string;
 }
 
 interface PageInvitationTable {
@@ -1082,6 +1093,7 @@ export interface DatabaseSchema {
   workspace_groups: WorkspaceGroupTable;
   workspace_group_members: WorkspaceGroupMemberTable;
   workspace_group_grants: WorkspaceGroupGrantTable;
+  group_partial_sync_consents: GroupPartialSyncConsentTable;
   content_reviews: ContentReviewTable;
   server_operators: ServerOperatorTable;
   server_operator_visits: ServerOperatorVisitTable;
