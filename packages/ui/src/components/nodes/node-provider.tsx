@@ -72,7 +72,12 @@ const buildContextValue = (
     parentContext?.handoff ??
     handoffs.get(node.id) ??
     handoffs.get(WHOLE_WORKSPACE);
-  const role = resolveRole(breadcrumb, userId, groupRoles, !!archived || !!handoff);
+  const role = resolveRole(
+    breadcrumb,
+    userId,
+    groupRoles,
+    !!archived || !!handoff
+  );
 
   if (!role) return null;
 

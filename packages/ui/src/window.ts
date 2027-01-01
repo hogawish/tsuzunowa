@@ -12,8 +12,8 @@ import type {
   RestoreTrashResult,
 } from '@colanode/client/services';
 import { AppInitOutput, TempFile } from '@colanode/client/types';
-import type { LibraryMoves } from '@colanode/ui/lib/transfer/moves';
 import type { ProviderProblem, ProviderPurpose } from '@colanode/core';
+import type { LibraryMoves } from '@colanode/ui/lib/transfer/moves';
 
 /** What comes back from the sign-in provider. */
 export type ProviderAnswer =

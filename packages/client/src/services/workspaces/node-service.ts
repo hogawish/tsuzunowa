@@ -787,7 +787,15 @@ export class NodeService {
     // undo it.
     const currentAttributes = ydoc.getObject<NodeAttributes>();
     const updatedAttributes = updater(currentAttributes as T);
-    if (!this.canUpdateNode(tree, node, currentAttributes, updatedAttributes, moves))
+    if (
+      !this.canUpdateNode(
+        tree,
+        node,
+        currentAttributes,
+        updatedAttributes,
+        moves
+      )
+    )
       return 'unauthorized';
 
     const model = getNodeModel(updatedAttributes.type);
@@ -943,11 +951,13 @@ export class NodeService {
     tree: LocalNode[],
     node: LocalNode,
     before: NodeAttributes,
-    after: NodeAttributes, moves = false
+    after: NodeAttributes,
+    moves = false
   ): boolean {
     if (
-      !moves && ('parentId' in before ? before.parentId : null) !==
-      ('parentId' in after ? after.parentId : null)
+      !moves &&
+      ('parentId' in before ? before.parentId : null) !==
+        ('parentId' in after ? after.parentId : null)
     )
       return false;
 
