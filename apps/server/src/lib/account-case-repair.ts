@@ -17,6 +17,9 @@ type PlannedMembership = Omit<AccountCaseMembership, 'revisionAfter'>;
 const historyOnly = new Set([
   'access_history',
   'account_case_repairs',
+  // A counter that the database advances when a membership ends, also by a
+  // repair. It gives no access.
+  'agent_membership_epochs',
   'kysely_migration',
   'kysely_migration_lock',
 ]);

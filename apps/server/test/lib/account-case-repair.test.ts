@@ -4,8 +4,11 @@ import { expect, it } from 'vitest';
 import { AccountStatus, generateId, IdType, UserStatus } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { repairCaseVariantAccount } from '@colanode/server/lib/account-case-repair';
+import { config } from '@colanode/server/lib/config';
 
+import { buildTestApp } from '../helpers/app';
 import {
+  buildAuthHeader,
   createAccount,
   createDevice,
   createPageNode,
@@ -229,5 +232,144 @@ it('rolls back the membership and retirement when recording the repair fails', a
     await sql`drop function reject_case_repair_for_test() cascade`.execute(
       database
     );
+  }
+});
+
+it.each(['account_identities', 'operator_sign_in_links'] as const)(
+  'does not take an account with a row in %s for an unused invitation',
+  async (table) => {
+    const f = await pairFixture();
+    await f.member((await f.workspace()).id);
+    const now = new Date();
+    if (table === 'account_identities')
+      await database
+        .insertInto(table)
+        .values({
+          account_id: f.source.id,
+          issuer: 'https://provider.example.test',
+          subject: f.source.id.toUpperCase(),
+          stable_id: 'person',
+          linked_at: now,
+          last_sign_in_at: now,
+          last_connection_id: 'connection',
+        })
+        .execute();
+    else
+      await database
+        .insertInto(table)
+        .values({
+          account_id: f.source.id,
+          token_hash: 'hash',
+          created_at: now,
+          expires_at: now,
+        })
+        .execute();
+    for (const mode of ['preview', 'apply'] as const)
+      expect(await repairCaseVariantAccount(mode, f.pair)).toEqual({
+        status: 'blocked',
+        reason: 'explicit-reference-requires-review',
+        references: [`${table}.account_id`],
+      });
+    expect(await account(f.source.id)).toEqual({
+      status: AccountStatus.Pending,
+      email: f.source.email,
+    });
+  }
+);
+
+it('looks for the account in the changes to the sign-in provider', async () => {
+  const f = await pairFixture();
+  await database
+    .insertInto('sign_in_provider_audit')
+    .values([
+      {
+        action: 'linked',
+        actor_account_id: f.target.id,
+        subject_account_id: f.source.id,
+        fields: '[]',
+      },
+      {
+        action: 'changed',
+        actor_account_id: f.source.id,
+        subject_account_id: null,
+        fields: '[]',
+      },
+    ])
+    .execute();
+  expect(await repairCaseVariantAccount('apply', f.pair)).toMatchObject({
+    status: 'blocked',
+    references: [
+      'sign_in_provider_audit.actor_account_id',
+      'sign_in_provider_audit.subject_account_id',
+    ],
+  });
+});
+
+it('leaves no column that names an account out of the search', async () => {
+  const { rows } = await sql<{ name: string }>`
+    select table_name || '.' || column_name as name
+    from information_schema.columns
+    where table_schema = current_schema()
+      and column_name ~* 'password|secret|token|cipher|credential|salt|nonce|verification_code'
+      and column_name ~* '(account|user|actor|owner|member|person|viewer|_by$)'
+  `.execute(database);
+  expect(rows).toEqual([]);
+});
+
+it('works for somebody who signs in with the provider', async () => {
+  const f = await pairFixture();
+  const now = new Date();
+  await database
+    .insertInto('account_identities')
+    .values({
+      account_id: f.target.id,
+      issuer: 'https://provider.example.test',
+      subject: f.target.id,
+      stable_id: 'person',
+      linked_at: now,
+      last_sign_in_at: now,
+      last_connection_id: 'connection',
+    })
+    .execute();
+  expect(await repairCaseVariantAccount('apply', f.pair)).toMatchObject({
+    status: 'applied',
+  });
+});
+
+it('keeps a repaired account out of the suspended people until it is undone', async () => {
+  const f = await pairFixture();
+  const operator = await createAccount();
+  const headers = buildAuthHeader(
+    (await createDevice({ accountId: operator.id })).token
+  );
+  const before = config.administration.operatorAccountIds;
+  config.administration.operatorAccountIds = [operator.id];
+  const app = buildTestApp();
+  const url = '/client/v1/accounts/server-administration/accounts';
+  const post = (path: string, payload: object) =>
+    app.inject({ method: 'POST', url: `${url}${path}`, headers, payload });
+  const suspended = async () =>
+    (await post('/search', { suspended: true })).json().suspendedCount;
+  try {
+    const count = await suspended();
+    await repairCaseVariantAccount('apply', f.pair);
+    const found = await post('/search', { search: f.source.id });
+    expect(found.statusCode).toBe(200);
+    expect(found.json().items).toEqual([]);
+    expect(await suspended()).toBe(count);
+
+    const resumed = await post(`/${f.source.id}/resume`, {});
+    expect(resumed.statusCode).toBe(409);
+    expect(resumed.json().message).toContain('Undo the repair');
+    expect(await repairCaseVariantAccount('undo', f.pair)).toEqual({
+      status: 'undone',
+    });
+    const back = await post('/search', { search: f.source.email });
+    expect(back.json().items.map(({ id }: { id: string }) => id)).toContain(
+      f.source.id
+    );
+  } finally {
+    config.administration.operatorAccountIds = before;
+    await app.close();
   }
 });
