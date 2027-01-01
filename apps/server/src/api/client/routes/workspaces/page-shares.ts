@@ -1694,11 +1694,12 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           code: ApiErrorCode.Forbidden,
           message: 'You cannot edit this record.',
         });
-      if (result === 'conflict')
+      if (result === 'conflict' || (typeof result === 'object' && 'current' in result))
         return reply.code(409).send({
           code: ApiErrorCode.BadRequest,
           message:
             'Someone else changed this row first. Your last change was not saved.',
+          ...(typeof result === 'object' && { current: result.current }),
         });
       if (result === 'invalid')
         return reply.code(400).send({

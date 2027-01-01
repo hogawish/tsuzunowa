@@ -319,8 +319,13 @@ export const savePartialRecord = async (
       target.attributes.databaseId !== parent.id
     )
       return 'denied' as const;
-    if (target.revision !== input.expectedRevision) return 'conflict' as const;
     const definitions = parent.attributes.fields;
+    if (target.revision !== input.expectedRevision) {
+      const current = target.attributes;
+      const fields = Object.fromEntries(Object.keys(input.fields).filter((id) => Object.hasOwn(definitions, id))
+        .map((id) => [id, current.fields[id] ?? null]));
+      return { current: { revision: target.revision, name: current.name, fields } };
+    }
     const fields = { ...target.attributes.fields };
     const workspace = {
       id: scope.workspaceId,
@@ -415,6 +420,7 @@ export const savePartialRecord = async (
     );
     return { revision: written.updatedNode.revision, written };
   });
+  if (typeof result !== 'string' && 'current' in result) return result;
   if (typeof result !== 'string' && result.written)
     publishNodeUpdate(result.written);
   return typeof result === 'string' ? result : { revision: result.revision };

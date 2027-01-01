@@ -1015,7 +1015,10 @@ describe('a page share that reaches everything below', () => {
       expect((await body(f.beside)).statusCode).toBe(403);
       expect((await body(folderPage, f.besideTable)).statusCode).toBe(403);
       expect((await row(revision)).statusCode).toBe(200);
-      expect((await row(revision)).statusCode).toBe(409);
+      const conflict = await row(revision);
+      expect(conflict.statusCode).toBe(409);
+      expect(conflict.json().current).toMatchObject({ revision: (await fetchNode(f.record))!.revision,
+        name: 'New row title', fields: { summary: { type: 'text', value: 'Updated row value' } } });
       // The usual ways to change something stay closed.
       const denied = MutationStatus.FORBIDDEN;
       expect(await f.change(f.outside, f.record, { name: 'Taken' })).toBe(

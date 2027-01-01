@@ -7,18 +7,22 @@ import { NodeContext } from '@colanode/ui/contexts/node';
 import {
   RecordContext,
   type SaveSharedRecord,
+  type SharedRecordDraftEdit,
 } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { sharedRecordDraftFields } from '@colanode/ui/lib/shared-rows';
 
 export const RecordProvider = ({
   record,
   role,
   saveSharedRecord,
+  sharedDraft,
   children,
 }: {
   record: LocalRecordNode;
   role: NodeRole;
   saveSharedRecord?: SaveSharedRecord;
+  sharedDraft?: SharedRecordDraftEdit;
   children: React.ReactNode;
 }) => {
   const workspace = useWorkspace();
@@ -36,9 +40,9 @@ export const RecordProvider = ({
     <RecordContext.Provider
       value={{
         id: record.id,
-        name: record.name,
+        name: sharedDraft?.changes.name ?? record.name,
         avatar: record.avatar,
-        fields: record.fields,
+        fields: sharedDraft ? sharedRecordDraftFields(record.fields, sharedDraft.changes.fields) : record.fields,
         createdBy: record.createdBy,
         createdAt: record.createdAt,
         updatedBy: record.updatedBy,
@@ -47,6 +51,7 @@ export const RecordProvider = ({
         localRevision: record.localRevision,
         canEdit,
         saveSharedRecord,
+        sharedDraft,
       }}
     >
       {children}

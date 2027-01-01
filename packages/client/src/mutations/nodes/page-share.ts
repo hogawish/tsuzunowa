@@ -167,6 +167,12 @@ export type SharedRecordPatch = {
   fields: Record<string, FieldValue | null>;
 };
 
+export type SharedRecordConflict = {
+  revision: string;
+  name: string;
+  fields: Record<string, FieldValue | null>;
+};
+
 export type SharedRecordView = {
   content: RichTextContent | null;
   revision: string | null;
@@ -217,6 +223,7 @@ export type PageShareMutationOutput =
   | { action: 'set' | 'cancel-invitation' }
   | { action: 'edit'; revision?: string; locked?: boolean }
   | { action: 'edit-shared-record'; revision: string }
+  | { action: 'edit-shared-record-conflict'; current: SharedRecordConflict }
   | { action: 'read-shared-record'; record: SharedRecordView }
   | { action: 'shared-record-choices'; choices: NamedItem[] }
   | { action: 'create-shared-child'; id: string };
