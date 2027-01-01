@@ -30,12 +30,12 @@ import {
 } from '@colanode/server/lib/usage/collector';
 import { websocketBytes } from '@colanode/server/lib/usage/traffic';
 import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
-import { SocketSyncReaders } from '@colanode/server/services/socket-sync-readers';
 import {
   findEnd,
   NodeUpdateFeeds,
   type NodeUpdateFeed,
 } from '@colanode/server/services/node-update-feeds';
+import { SocketSyncReaders } from '@colanode/server/services/socket-sync-readers';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
 import { CollaborationSynchronizer } from '@colanode/server/synchronizers/collaborations';
 import {
