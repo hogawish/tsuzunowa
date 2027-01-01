@@ -36,7 +36,7 @@ const titles = {
   link: ['Is this your account?', 'You have to confirm this only once'],
 } as const;
 
-export const Login = () => {
+export const Login = ({ email }: { email?: string }) => {
   const navigate = useNavigate();
   const auth = useAuth();
 
@@ -197,6 +197,7 @@ export const Login = () => {
         {state.type === 'login' && !onlyProvider && (
           <>
             <LoginForm
+              email={email}
               onSubmit={handleLoginSubmit}
               isPending={isEmailLoginPending}
             />

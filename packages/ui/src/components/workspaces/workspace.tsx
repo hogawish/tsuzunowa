@@ -1,7 +1,9 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 
+import { getSignedOutReason } from '@colanode/client/lib';
 import { WorkspaceKind, WorkspaceRole } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
+import { PreviousServerAccount } from '@colanode/ui/components/auth/previous-server-account';
 import { ReauthenticateAccount } from '@colanode/ui/components/auth/reauthenticate-account';
 import { ArchivesProvider } from '@colanode/ui/components/nodes/archives-provider';
 import { ServerNotice } from '@colanode/ui/components/servers/server-notice';
@@ -56,11 +58,22 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
           email: accounts.email,
           server: accounts.server,
           token: accounts.token,
+          serverInstance: accounts.serverInstance,
           localAvailable: accounts.localAvailable,
         }))
         .findOne(),
     [workspaceQuery.data?.accountId]
   );
+
+  const domain = accountQuery.data?.server;
+  const server = useLiveQuery(
+    (q) =>
+      q
+        .from({ servers: collections.servers })
+        .where(({ servers }) => eq(servers.domain, domain))
+        .findOne(),
+    [domain]
+  ).data;
 
   const role = workspaceQuery.data?.role;
   const workspaceId = workspaceQuery.data?.workspaceId;
@@ -77,14 +90,25 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
     return <WorkspaceUnavailable />;
   }
   if (!account.token) {
+    const reason = getSignedOutReason(account, server?.attributes);
     return (
       <div className="flex min-h-full flex-col">
-        <ReauthenticateAccount
-          key={account.id}
-          accountId={account.id}
-          email={account.email}
-          server={account.server}
-        />
+        {server && reason !== 'expired' ? (
+          <PreviousServerAccount
+            key={account.id}
+            accountId={account.id}
+            email={account.email}
+            server={server}
+            isReplaced={reason === 'replaced'}
+          />
+        ) : (
+          <ReauthenticateAccount
+            key={account.id}
+            accountId={account.id}
+            email={account.email}
+            server={account.server}
+          />
+        )}
         <ServerRefusal domain={account.server} sticky />
         <ServerNotice domain={account.server} sticky />
       </div>
