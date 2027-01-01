@@ -467,6 +467,7 @@ pub fn run() {
             if let Some(server) = last {
                 place::show_server(app, MAIN, &server, None);
             }
+            onenote::start(find_settings_folder(app)?.join("onenote"));
             let own = app.clone();
             single.listen(move |request| {
                 // The next one is heard while this one is still being shown.

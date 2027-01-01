@@ -24,6 +24,7 @@ const NODE_LIMIT: usize = 5_000;
 const FILE_LIMIT: usize = 5_000;
 const FILE_SIZE: u64 = 512 * 1024 * 1024;
 const BODY_SIZE: usize = 6 * 1024 * 1024;
+pub const MANIFEST_SIZE: usize = 64 * 1024 * 1024;
 
 fn check_attachment(count: usize, used: u64, size: u64) -> Result<()> {
     ensure!(count < FILE_LIMIT, "OneNote exceeds 5,000 items");
@@ -177,13 +178,18 @@ pub fn write_notebooks(
     for note in notes {
         conversion.note("n0", note.code, &note.detail);
     }
+    let mut written = 0;
     let imported = nodes.iter().enumerate().map(|(index, node)| {
         let id = node_id(index);
         let body = match node.page {
             Some(page) => conversion.page(page, &id)?,
             None => Vec::new(),
         };
-        ensure!(serde_json::to_vec(&body)?.len() <= BODY_SIZE, "Page {} exceeds Tsuzunowa's document size limit", node.name);
+        let size = serde_json::to_vec(&body)?.len();
+        ensure!(size <= BODY_SIZE, "Page {} exceeds Tsuzunowa's document size limit", node.name);
+        // All of them are held in memory until the end.
+        written += size;
+        ensure!(written <= MANIFEST_SIZE, "The text of this notebook exceeds 64 MB in total");
         Ok(json!({ "id": id, "parentId": node.parent.map(node_id), "kind": "page", "name": node.name, "body": body }))
     }).collect::<Result<Vec<_>>>()?;
     ensure!(

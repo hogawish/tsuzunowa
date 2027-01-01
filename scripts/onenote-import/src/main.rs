@@ -73,7 +73,7 @@ fn main() -> Result<()> {
     let manifest = convert::write_notebooks(&notebooks, &mut archive, &staged, input, recycled)?;
     let manifest = serde_json::to_vec(&manifest)?;
     ensure!(
-        manifest.len() <= 64 * 1024 * 1024,
+        manifest.len() <= convert::MANIFEST_SIZE,
         "Transfer manifest exceeds Tsuzunowa's size limit"
     );
     archive.start_file("tsuzunowa.json", SimpleFileOptions::default())?;
