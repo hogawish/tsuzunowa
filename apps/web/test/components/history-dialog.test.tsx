@@ -290,3 +290,74 @@ it('says when the history cannot be read, or has nothing in it', async () => {
     await screen.findByText('Nothing was changed in the last 30 days.')
   ).toBeInTheDocument();
 });
+
+it('shows what was not kept and puts it back', async () => {
+  const lost: HistoryEntry[] = [
+    {
+      id: '4',
+      at,
+      userIds: ['other'],
+      kind: 'lost-body',
+      range: { lostFrom: 'u1', lostTo: 'u2' },
+      changes: 1,
+    },
+    {
+      id: '3',
+      at,
+      userIds: ['other'],
+      kind: 'lost-field',
+      fieldId: 'status',
+      before: null,
+      after: { status: option('open') },
+    },
+    {
+      id: '2',
+      at,
+      userIds: ['user'],
+      kind: 'lost-name',
+      before: 'cut_010',
+      after: 'cut_010_b',
+    },
+    { id: '1', at, userIds: ['user'], kind: 'lost-text', text: 'somewhere' },
+  ];
+  const database = await open(({ type }) =>
+    type === 'change.history'
+      ? page(lost)
+      : {
+          changes: [
+            {
+              id: 'a',
+              kind: 'added',
+              before: null,
+              after: { type: 'paragraph', text: 'typed at once' },
+            },
+          ],
+        }
+  );
+  const [body, value, name, text] = await rows();
+  for (const row of [body, value, name, text])
+    expect(row).toHaveTextContent('not kept');
+
+  fireEvent.click(within(body!).getByRole('button', { name: '1 change' }));
+  expect(await within(body!).findByText('typed at once')).toBeVisible();
+  expect(database.query).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'change.history.body',
+      range: { lostFrom: 'u1', lostTo: 'u2' },
+    })
+  );
+
+  // What there was before is not known any more.
+  expect(value).toHaveTextContent('In review');
+  expect(within(value!).queryByRole('img', { name: 'changed to' })).toBeNull();
+  expect(name).toHaveTextContent('cut_010_b');
+  expect(text).toHaveTextContent('somewhere');
+  expect(within(text!).queryByRole('button')).toBeNull();
+
+  fireEvent.click(restoreIn(value!));
+  fireEvent.click(restoreIn(name!));
+  await waitFor(() => {
+    expect(restoreIn(value!)).toBeDisabled();
+    expect(restoreIn(name!)).toBeDisabled();
+  });
+});

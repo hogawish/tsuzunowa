@@ -19,7 +19,9 @@ import {
   richTextContentSchema,
   type Mutation,
   type NodeAttributes,
+  type NodeStatesOutput,
   type PageExportSnapshot,
+  type RichTextContent,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 
@@ -379,6 +381,25 @@ class Client {
     return this.json<PageExportSnapshot>(
       this.base + '/page-shares/' + id + '/export?offset=' + offset
     );
+  }
+
+  /** The saved state of one node, or undefined when it is not shown to us. */
+  async nodeState(id: string) {
+    const { states } = await this.json<NodeStatesOutput>(
+      this.base + '/node-states',
+      { ids: [id] }
+    );
+    return states.find((state) => state.id === id);
+  }
+
+  /** The body of a page or row, with the state an update has to build on. */
+  body(id: string) {
+    return this.json<{
+      revision: string | null;
+      content: RichTextContent | null;
+      state: string | null;
+      mode: 'crdt' | 'shared';
+    }>(this.base + '/bodies/' + id + '/snapshot');
   }
 
   async record(id: string): Promise<RecordMetadata | null> {

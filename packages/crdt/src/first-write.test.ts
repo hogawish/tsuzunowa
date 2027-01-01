@@ -96,9 +96,9 @@ describe('two people write something for the first time', () => {
       body(block('a', 'from A')),
       body(block('a', 'from B')),
       (result) =>
-        expect(
-          result.blocks.a.content.map((leaf: any) => leaf.text).sort()
-        ).toEqual(['from A', 'from B'])
+        expect(['from Afrom B', 'from Bfrom A']).toContain(
+          result.blocks.a.content.map((leaf: any) => leaf.text).join('')
+        )
     );
   });
 

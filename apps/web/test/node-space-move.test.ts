@@ -10,6 +10,7 @@ import { DocumentService } from '@colanode/client/services/workspaces/document-s
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
+  BODY_FORM,
   type Block,
   generateId,
   IdType,
@@ -69,6 +70,15 @@ const setup = async () => {
   sqlite.exec('PRAGMA foreign_keys = OFF');
 
   const moveOpenDocument = vi.fn(async () => {});
+  const archives = { noteDeleted: vi.fn() };
+  type Asked = { id: string; after: string }[];
+  /** What the server answers when it is asked for updates of nodes. */
+  const catchUp = vi.fn(
+    async (_nodes: Asked): Promise<{ nodeId: string }[]> => []
+  );
+  const post = (_url: string, { json }: { json: { nodes: Asked } }) => ({
+    json: async () => ({ updates: await catchUp(json.nodes) }),
+  });
   const workspace = {
     database,
     workspaceId: 'workspace',
@@ -76,7 +86,8 @@ const setup = async () => {
     accountId: 'account',
     role: 'owner',
     fetchesNodeStates: false,
-    account: { id: 'account' },
+    account: { id: 'account', client: { post } },
+    archives,
     collaborations: { getGroupRoles: () => ({}) },
     mutations: { scheduleSync: vi.fn() },
     synchronizer: { moveOpenDocument },
@@ -162,6 +173,8 @@ const setup = async () => {
     row,
     body,
     moveOpenDocument,
+    archives,
+    catchUp,
     lastRevision: () => `${revision}`,
     editBody: async () => {
       const { state } = await database
@@ -171,7 +184,8 @@ const setup = async () => {
         .executeTakeFirstOrThrow();
       await documents.updateDocument(
         page,
-        new YDoc(state).update(richTextContentSchema, content(page, 'Unsent'))!
+        new YDoc(state).update(richTextContentSchema, content(page, 'Unsent'))!,
+        BODY_FORM
       );
     },
     /** What the server sends about the page in the Space it has left. */
@@ -438,5 +452,108 @@ describe('a person who cannot read the next Space', () => {
     );
     await device.nodes.syncServerNodeUpdate(returned);
     expect(await device.row()).toMatchObject({ root_id: oldSpace });
+  });
+});
+
+describe('a deletion older than what is held here', () => {
+  const apply = async (isBatch: boolean) => {
+    const item = device.leave('1');
+    if (!isBatch) return device.nodes.syncServerNodeDelete(item);
+    const other = { ...item, id: generateId(IdType.Page) };
+    expect(
+      await device.nodes.trySyncServerNodeDeleteBatch([other, item], () => true)
+    ).toBe(2);
+  };
+  const restore = () =>
+    device.nodes.syncServerNodeUpdate(device.write(oldSpace, 'Restored'));
+  beforeEach(restore);
+
+  it.each([false, true])(
+    'leaves a page that is there again, with what was not sent (batch: %s)',
+    async (isBatch) => {
+      await device.editBody();
+      device.catchUp.mockImplementation(async ([node]) => [
+        { nodeId: node!.id },
+      ]);
+      await apply(isBatch);
+
+      expect(device.catchUp.mock.calls).toEqual([
+        [[{ id: device.page, after: '1' }]],
+      ]);
+      expect(JSON.parse((await device.row())!.attributes).name).toBe(
+        'Restored'
+      );
+      expect(await device.body()).toContain('Unsent');
+      expect(await device.queued()).toEqual(['document.update']);
+      expect(await device.undone()).toEqual([]);
+      expect(device.archives.noteDeleted).not.toHaveBeenCalledWith(device.page);
+    }
+  );
+
+  it.each([false, true])(
+    'takes away a page the server no longer has (batch: %s)',
+    async (isBatch) => {
+      await apply(isBatch);
+      expect(device.catchUp).toHaveBeenCalledOnce();
+      expect(await device.row()).toBeUndefined();
+      expect(await device.body()).toBeUndefined();
+      expect(device.archives.noteDeleted).toHaveBeenCalledWith(device.page);
+    }
+  );
+
+  it('waits for the server when it cannot be asked', async () => {
+    device.catchUp.mockRejectedValueOnce(new Error('offline'));
+    await expect(apply(false)).rejects.toThrow('offline');
+    expect(await device.row()).toBeDefined();
+    await apply(false);
+    expect(await device.row()).toBeUndefined();
+  });
+
+  it('asks again when the page changes while the server answers', async () => {
+    device.catchUp
+      .mockImplementationOnce(async () => {
+        await device.nodes.syncServerNodeUpdate(
+          device.write(oldSpace, 'Changed')
+        );
+        return [];
+      })
+      .mockImplementationOnce(async ([node]) => [{ nodeId: node!.id }]);
+    await apply(false);
+    expect(device.catchUp).toHaveBeenCalledTimes(2);
+    expect(await device.row()).toBeDefined();
+  });
+
+  it('asks until every page has an answer', async () => {
+    const other = generateId(IdType.Page);
+    await device.nodes.syncServerNodeUpdate({
+      ...device.write(oldSpace, 'Page'),
+      nodeId: other,
+      data: encodeState(
+        new YDoc().update(pageAttributesSchema, {
+          type: 'page',
+          name: 'Other',
+          parentId: oldSpace,
+        })!
+      ),
+    });
+    // The first answer has room for one of the two.
+    device.catchUp.mockImplementation(async (nodes) => [
+      { nodeId: nodes[0]!.id },
+    ]);
+    await device.nodes.trySyncServerNodeDeleteBatch(
+      [device.leave('1'), { ...device.leave('1'), id: other }],
+      () => true
+    );
+    expect(
+      device.catchUp.mock.calls.map(([nodes]) => nodes.map(({ id }) => id))
+    ).toEqual([[device.page, other], [other]]);
+    expect(await device.row()).toBeDefined();
+  });
+
+  it('does not ask when access to the Space was taken away', async () => {
+    const { nodeRevision: _, ...revoked } = device.leave('1');
+    await device.nodes.syncServerNodeDelete(revoked);
+    expect(device.catchUp).not.toHaveBeenCalled();
+    expect(await device.row()).toBeUndefined();
   });
 });

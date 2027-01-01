@@ -13,12 +13,14 @@ import { buildQueryHandlerMap } from '@colanode/client/handlers/queries';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import type { AppService } from '@colanode/client/services/app-service';
 import { DocumentService } from '@colanode/client/services/workspaces/document-service';
+import { KeptValueService } from '@colanode/client/services/workspaces/kept-value-service';
 import { MutationService } from '@colanode/client/services/workspaces/mutation-service';
 import { NodeReactionService } from '@colanode/client/services/workspaces/node-reaction-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import type { Event } from '@colanode/client/types';
 import {
+  BODY_FORM,
   type Block,
   generateId,
   getNodeModel,
@@ -113,9 +115,10 @@ const setup = async () => {
     fetchesNodeStates: false,
     canReadCachedNode: async () => true,
     account: {
+      socket: { wake: () => undefined },
       id: 'account',
       token: 'token',
-      server: { isAvailable: true },
+      server: { isAvailable: true, takesBodies: true },
       client: { post },
       app: { jobs: { addJob: vi.fn() } },
     },
@@ -248,7 +251,8 @@ const setup = async () => {
       return (content: RichTextContent) =>
         documents.updateDocument(
           id,
-          doc.update(richTextContentSchema, content)!
+          doc.update(richTextContentSchema, content)!,
+          BODY_FORM
         );
     },
     readBody,
@@ -448,7 +452,7 @@ describe('what the server keeps refusing', () => {
     expect(await device.readBody(id)).toEqual(written);
   });
 
-  it('says that a reaction was not saved', async () => {
+  it('takes a reaction back without a notice', async () => {
     renderHook(() => useRefusedChanges('member'));
     const channelId = generateId(IdType.Channel);
     const messageId = generateId(IdType.Message);
@@ -471,9 +475,8 @@ describe('what the server keeps refusing', () => {
     expect(
       await device.database.selectFrom('node_reactions').selectAll().execute()
     ).toEqual([]);
-    await waitFor(() =>
-      expect(notice().title).toBe('Could not save your reaction.')
-    );
+    await waitFor(async () => expect(await device.kept()).toBe(0));
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('is one notice for a page and what is in it', async () => {
@@ -600,6 +603,34 @@ it('gives the text back when the page went away under it', async () => {
   vi.stubGlobal('navigator', { clipboard: { writeText } });
   notice().cancel!.props.onClick();
   expect(writeText.mock.calls[0]![0]).toContain('Written by hand');
+});
+
+it('gives a value back that was still to be chosen when the page went away', async () => {
+  renderHook(() => useRefusedChanges('member'));
+  const id = await device.page('Theirs');
+  const keptValues = new KeptValueService(device.workspace);
+  await device.database.transaction().execute((trx) =>
+    keptValues.keep(trx, {
+      nodeId: id,
+      place: 'name',
+      base: 'Before',
+      mine: 'Written by hand',
+    })
+  );
+  await device.nodes.syncServerNodeDelete({
+    id,
+    rootId: device.spaceId,
+    workspaceId: 'workspace',
+    deletedBy: 'other',
+    deletedAt: '2026-12-02T00:00:00.000Z',
+    revision: '99',
+  });
+  await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
+  const writeText = vi.fn(async (_: string) => {});
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  notice().cancel!.props.onClick();
+  expect(writeText.mock.calls[0]![0]).toContain('Written by hand');
+  expect(await keptValues.list()).toEqual([]);
 });
 
 it('takes a page away that was deleted before its creation was answered', async () => {

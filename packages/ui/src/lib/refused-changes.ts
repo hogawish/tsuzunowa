@@ -4,6 +4,7 @@ import { mapNodeAttributes } from '@colanode/client/lib';
 import type { MutationInput } from '@colanode/client/mutations';
 import type { LocalNode, StoredUndoneChange } from '@colanode/client/types';
 import {
+  BODY_FORM,
   type DocumentContent,
   extractBlockTexts,
   extractDocumentText,
@@ -65,7 +66,6 @@ export const addRefusedChanges = (
   const undeleted: string[] = [];
   const files: string[] = [];
   const settled: string[] = [];
-  let hasReaction = false;
   let isAdded = false;
 
   for (const { id, change } of stored) {
@@ -73,7 +73,7 @@ export const addRefusedChanges = (
     reported.add(id);
 
     if (change.type === 'node.reaction') {
-      hasReaction = true;
+      // It is no longer shown, which says enough.
       settled.push(id);
       continue;
     }
@@ -146,7 +146,6 @@ export const addRefusedChanges = (
         : 'Some files could not be added. Add them again from the originals.',
       { duration: Infinity, closeButton: true }
     );
-  if (hasReaction) toast.error('Could not save your reaction.');
   if (settled.length > 0) clear(userId, settled);
   return isAdded;
 };
@@ -217,7 +216,7 @@ const readBody = async (userId: string, documentId: string) => {
       documentId,
     }),
   ]);
-  const ydoc = new YDoc(state?.state);
+  const ydoc = new YDoc(state?.state, documentId);
   for (const update of updates) ydoc.applyUpdate(update.data);
   return ydoc;
 };
@@ -291,6 +290,7 @@ export const tryRefusedAgain = async (
           userId,
           documentId: node.id,
           update: encodeState(update),
+          form: BODY_FORM,
         });
     }
   } catch {

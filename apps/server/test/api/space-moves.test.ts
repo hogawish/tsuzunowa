@@ -465,7 +465,11 @@ describe('moving to another Space', () => {
     const body = await new DocumentUpdateSynchronizer(
       'body',
       s.newOnly.reader,
-      { type: 'document.scoped.updates', rootId: s.to, documentId: s.child },
+      {
+        type: 'document.scoped.updates.text',
+        rootId: s.to,
+        documentId: s.child,
+      },
       '0'
     ).fetchData();
     expect(body?.items).toHaveLength(1);

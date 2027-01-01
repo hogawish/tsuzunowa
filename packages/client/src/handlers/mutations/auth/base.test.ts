@@ -500,6 +500,7 @@ it('retries after a file deletion failure without disposing an open workspace tw
     ),
     database: { destroy },
     synchronizer: { destroy: vi.fn() },
+    keptValues: { destroy: vi.fn() },
     radar: { destroy: vi.fn() },
     dispose: WorkspaceService.prototype.dispose,
     delete: WorkspaceService.prototype.delete,

@@ -284,7 +284,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
       <NodeDeleteDialog
         id={page.id}
         title="Are you sure you want delete this page?"
-        description="This action cannot be undone. This page will no longer be accessible by you or others you've shared it with."
+        description="This page will no longer be accessible by you or others you've shared it with."
         open={showDeleteDialog}
         onOpenChange={setShowDeleteModal}
       />

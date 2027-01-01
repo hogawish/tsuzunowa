@@ -196,7 +196,7 @@ export type UpdateDocumentState = Updateable<DocumentStateTable>;
 interface DocumentUpdateTable {
   id: ColumnType<string, string, never>;
   document_id: ColumnType<string, string, never>;
-  data: ColumnType<Uint8Array, Uint8Array, never>;
+  data: ColumnType<Uint8Array, Uint8Array, Uint8Array>;
   created_at: ColumnType<string, string, never>;
 }
 
@@ -204,10 +204,13 @@ export type SelectDocumentUpdate = Selectable<DocumentUpdateTable>;
 export type CreateDocumentUpdate = Insertable<DocumentUpdateTable>;
 export type UpdateDocumentUpdate = Updateable<DocumentUpdateTable>;
 
+/** `node.edit` never leaves this device. See `lib/node-edits.ts`. */
+type QueuedType = MutationType | 'node.edit';
+
 interface MutationTable {
   id: ColumnType<string, string, never>;
-  type: ColumnType<MutationType, MutationType, never>;
-  data: ColumnType<string, string, never>;
+  type: ColumnType<QueuedType, QueuedType, 'node.update'>;
+  data: ColumnType<string, string, string>;
   created_at: ColumnType<string, string, never>;
   retries: ColumnType<number, number, number>;
 }
@@ -301,6 +304,14 @@ export type SelectDownload = Selectable<DownloadTable>;
 export type CreateDownload = Insertable<DownloadTable>;
 export type UpdateDownload = Updateable<DownloadTable>;
 
+export interface KeptValueTable {
+  node_id: ColumnType<string, string, never>;
+  place: ColumnType<string, string, never>;
+  base: ColumnType<string | null, string | null, never>;
+  mine: ColumnType<string | null, string | null, string | null>;
+  created_at: ColumnType<string, string, string>;
+}
+
 interface UndoneChangeTable {
   id: ColumnType<string, string, never>;
   data: ColumnType<string, string, never>;
@@ -338,5 +349,6 @@ export interface WorkspaceDatabaseSchema {
   mutations: MutationTable;
   tombstones: TombstoneTable;
   undone_changes: UndoneChangeTable;
+  kept_values: KeptValueTable;
   cursors: CursorTable;
 }

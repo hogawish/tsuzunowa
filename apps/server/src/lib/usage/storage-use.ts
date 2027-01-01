@@ -25,7 +25,13 @@ type StorageUse = UsageOverview['storage'];
 const readFiles = async (db: Db) => {
   const { rows } = await sql<
     Record<
-      'files' | 'bytes' | 'movedFiles' | 'movedBytes' | 'copyBytes',
+      | 'files'
+      | 'bytes'
+      | 'movedFiles'
+      | 'movedBytes'
+      | 'copyBytes'
+      | 'trashFiles'
+      | 'trashBytes',
       number
     >
   >`/* usage */
@@ -37,8 +43,12 @@ const readFiles = async (db: Db) => {
         SELECT 1 FROM storage_deletions d
         WHERE d.file_id = u.file_id AND d.deleted_at IS NULL
           AND d.storage_id = ${PRIMARY_STORAGE_ID}
-      )), 0)::float8 AS "copyBytes"
-    FROM (SELECT file_id, size, storage_id = ${PRIMARY_STORAGE_ID} AS here
+      )), 0)::float8 AS "copyBytes",
+      count(*) FILTER (WHERE deleted)::float8 AS "trashFiles",
+      coalesce(sum(size) FILTER (WHERE deleted), 0)::float8 AS "trashBytes"
+    FROM (SELECT file_id, size, storage_id = ${PRIMARY_STORAGE_ID} AS here,
+        EXISTS (SELECT 1 FROM deleted_nodes
+          WHERE id = uploads.file_id) AS deleted
       FROM uploads WHERE uploaded_at IS NOT NULL) u
   `.execute(db);
   return rows[0]!;
@@ -94,6 +104,7 @@ export const readStorageUse = async (
     attachments: { files: files.files, bytes: files.bytes },
     uploading,
     copyBytes: files.copyBytes,
+    trash: { files: files.trashFiles, bytes: files.trashBytes },
     external:
       files.movedFiles || config.storage.external.length
         ? { files: files.movedFiles, bytes: files.movedBytes }

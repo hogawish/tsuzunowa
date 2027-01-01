@@ -7,13 +7,17 @@ import { cloneDeep } from 'lodash-es';
 import { toast } from 'sonner';
 
 import { mapNodeAttributes } from '@colanode/client/lib';
-import type { MutationInput } from '@colanode/client/mutations';
+import type {
+  MutationInput,
+  NodeUpdateMutationInput,
+} from '@colanode/client/mutations';
 import {
   LocalNode,
   NodeCollaborator,
   NodeReaction,
 } from '@colanode/client/types';
 import { extractNodeCollaborators, Node } from '@colanode/core';
+import { noteWhenLeaving } from '@colanode/ui/lib/left-changes';
 import { describeNode } from '@colanode/ui/lib/node-changes';
 import { reportUndone } from '@colanode/ui/lib/unsaved-changes';
 
@@ -64,6 +68,20 @@ const execute = async <T extends MutationInput>(input: T) => {
     throw new NotSavedError();
 };
 
+const executeUpdate = async (input: NodeUpdateMutationInput) => {
+  const note = noteWhenLeaving(input);
+  try {
+    await execute(input);
+  } catch (error) {
+    // The page was left in the middle of it, and came back.
+    const again = note.getAgain();
+    if (error instanceof NotSavedError || !again) throw error;
+    await execute(again);
+  } finally {
+    note.forget();
+  }
+};
+
 export const applyNodeTransaction = async (
   userId: string,
   transaction: TransactionWithMutations<LocalNode, OperationType>
@@ -98,7 +116,7 @@ const saveNodeTransaction = async (
         });
         created.push(node.id);
       } else if (mutation.type === 'update') {
-        await execute({
+        await executeUpdate({
           type: 'node.update',
           userId,
           nodeId: mutation.key,
@@ -119,11 +137,7 @@ const saveNodeTransaction = async (
 
       if (!isReportedByCaller(mutation.metadata)) {
         if (mutation.type === 'delete') {
-          toast.error(
-            isUnknown
-              ? `Could not confirm that ${describeNode(node)} was deleted.`
-              : `Could not delete ${describeNode(node)}.`
-          );
+          toast.error(`Could not delete ${describeNode(node)}.`);
         } else {
           const writes = transaction.mutations.filter(
             ({ type }) => type === mutation.type
@@ -133,8 +147,7 @@ const saveNodeTransaction = async (
             writes.map(({ type, original, modified }) => ({
               before: type === 'update' ? (original as LocalNode) : undefined,
               after: modified,
-            })),
-            isUnknown
+            }))
           );
         }
       }
@@ -177,7 +190,7 @@ export const applyNodeReactionTransaction = async (
     }
   } catch (error) {
     transaction.isPersisted.promise.catch(() => {});
-    toast.error('Could not save your reaction.');
+    // It is taken back on the screen, which says enough.
     throw error;
   }
 };

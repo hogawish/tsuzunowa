@@ -3,6 +3,7 @@ import { sql } from 'kysely';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMutation } from '@colanode/client/lib/mappers';
+import { listNodeEdits } from '@colanode/client/lib/node-edits';
 import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
@@ -36,6 +37,7 @@ export class MutationService {
   }
 
   public async scheduleSync(): Promise<void> {
+    this.workspace.account.socket.wake('edit');
     await this.workspace.account.app.jobs.addJob(
       {
         type: 'mutations.sync',
@@ -52,12 +54,17 @@ export class MutationService {
   }
 
   public async schedulePending(): Promise<void> {
+    if (await this.hasPending()) await this.scheduleSync();
+  }
+
+  private async hasPending(): Promise<boolean> {
     const pending = await this.workspace.database
       .selectFrom('mutations')
       .select('id')
+      .where('retries', '<', REFUSALS_LIMIT)
       .limit(1)
       .executeTakeFirst();
-    if (pending) await this.scheduleSync();
+    return !!pending;
   }
 
   public async sync(): Promise<boolean> {
@@ -67,7 +74,9 @@ export class MutationService {
       let batch = await this.sendMutations();
       while (batch === 'more') batch = await this.sendMutations();
       await this.revertInvalidMutations();
-      return batch === 'complete';
+      if (batch !== 'complete') return false;
+      // One can be left when a deletion was refused and the node is back.
+      return (await listNodeEdits(this.workspace.database)).length === 0;
     } catch (error) {
       debug(`Error syncing mutations: ${error}`);
       return false;
@@ -82,23 +91,34 @@ export class MutationService {
       return 'retry';
     }
 
+    const isWaiting = !(await this.workspace.nodes.settleNodeEdits());
+    // A server from before this app could not read a body that it changed.
+    const { takesBodies } = this.workspace.account.server;
     const pendingMutations = await this.workspace.database
       .selectFrom('mutations')
       .selectAll()
       // Without this the refused ones would be sent for as long as the server
       // answers, and never be taken back.
       .where('retries', '<', REFUSALS_LIMIT)
+      // One that still waits for the state of its node. Others go ahead.
+      .where('type', '!=', 'node.edit')
+      .$if(!takesBodies, (query) =>
+        query.where('type', '!=', 'document.update')
+      )
       .orderBy('id', 'asc')
       .limit(READ_SIZE)
       .execute();
 
     if (pendingMutations.length === 0) {
-      return 'complete';
+      if (!takesBodies && (await this.hasPending())) return 'retry';
+      return isWaiting ? 'retry' : 'complete';
     }
 
     const allMutations: Mutation[] = pendingMutations.map(mapMutation);
     const { validMutations, deletedMutationIds, superseded } =
       this.consolidateMutations(allMutations);
+
+    await this.supersedeNodeEdits(validMutations, superseded);
 
     if (deletedMutationIds.size > 0) {
       await this.deleteMutations(
@@ -203,6 +223,26 @@ export class MutationService {
     }
 
     return hasServerErrors ? 'retry' : 'more';
+  }
+
+  /** Edits of a node go when the server has taken its deletion. */
+  private async supersedeNodeEdits(
+    mutations: Mutation[],
+    superseded: Map<string, string[]>
+  ): Promise<void> {
+    const deletions = new Map(
+      mutations.flatMap(({ id, type, data }) =>
+        type === 'node.delete' ? [[data.nodeId, id] as const] : []
+      )
+    );
+    if (deletions.size === 0) return;
+    const edits = await listNodeEdits(this.workspace.database, [
+      ...deletions.keys(),
+    ]);
+    for (const { id, nodeId } of edits) {
+      const deletion = deletions.get(nodeId)!;
+      superseded.set(deletion, [...(superseded.get(deletion) ?? []), id]);
+    }
   }
 
   private reportDocumentFailures(mutations: Mutation[]): void {

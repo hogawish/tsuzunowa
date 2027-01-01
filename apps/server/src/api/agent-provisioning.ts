@@ -561,7 +561,10 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
             .where('document_id', '=', leaf.id)
             .orderBy('revision')
             .execute();
-          const ydoc = new YDoc(updates.map((row) => row.data));
+          const ydoc = new YDoc(
+            updates.map((row) => row.data),
+            leaf.id
+          );
           const parsed = richTextContentSchema.safeParse(ydoc.getObject());
           if (!parsed.success) return null;
           const content = parsed.data;

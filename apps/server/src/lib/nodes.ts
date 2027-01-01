@@ -49,6 +49,10 @@ import {
 } from '@colanode/server/lib/collaborations';
 import { config } from '@colanode/server/lib/config';
 import { canCreateSpace } from '@colanode/server/lib/creation-policy';
+import {
+  isKeptWhenDeleted,
+  keepDeletedNode,
+} from '@colanode/server/lib/deleted-nodes';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { canSyncRoot, findSyncReaders } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
@@ -1107,6 +1111,46 @@ export const deleteNodeFromMutation = async (
   return MutationStatus.INTERNAL_SERVER_ERROR;
 };
 
+/** Deletes a node for good. False if it is not in this Space any more. */
+const deleteAtOnce = (
+  workspace: WorkspaceContext,
+  mutation: DeleteNodeMutationData,
+  node: SelectNode
+): Promise<boolean> =>
+  database.transaction().execute(async (trx) => {
+    await waitForSpaceMoves(trx, node.root_id);
+    const deletedNode = await trx
+      .deleteFrom('nodes')
+      .returningAll()
+      .where('id', '=', mutation.nodeId)
+      .where('workspace_id', '=', workspace.id)
+      .where('root_id', '=', node.root_id)
+      .executeTakeFirst();
+
+    if (!deletedNode) {
+      return false;
+    }
+
+    const createdTombstone = await trx
+      .insertInto('node_tombstones')
+      .returningAll()
+      .values({
+        id: node.id,
+        root_id: node.root_id,
+        workspace_id: node.workspace_id,
+        node_revision: deletedNode.revision,
+        deleted_at: new Date(mutation.deletedAt),
+        deleted_by: workspace.user.id,
+      })
+      .executeTakeFirst();
+
+    if (!createdTombstone) {
+      throw new Error('Failed to create tombstone');
+    }
+
+    return true;
+  });
+
 /** Null means the node went to another Space, where access may differ. */
 const tryDeleteNodeFromMutation = async (
   workspace: WorkspaceContext,
@@ -1142,43 +1186,17 @@ const tryDeleteNodeFromMutation = async (
     return MutationStatus.FORBIDDEN;
   }
 
-  const deletedNode = await database.transaction().execute(async (trx) => {
-    await waitForSpaceMoves(trx, node.root_id);
-    const deletedNode = await trx
-      .deleteFrom('nodes')
-      .returningAll()
-      .where('id', '=', mutation.nodeId)
-      .where('workspace_id', '=', workspace.id)
-      .where('root_id', '=', node.root_id)
-      .executeTakeFirst();
-
-    if (!deletedNode) {
-      return null;
-    }
-
-    const createdTombstone = await trx
-      .insertInto('node_tombstones')
-      .returningAll()
-      .values({
-        id: node.id,
-        root_id: node.root_id,
-        workspace_id: node.workspace_id,
-        node_revision: deletedNode.revision,
-        deleted_at: new Date(mutation.deletedAt),
-        deleted_by: workspace.user.id,
-      })
-      .executeTakeFirst();
-
-    if (!createdTombstone) {
-      throw new Error('Failed to create tombstone');
-    }
-
-    return deletedNode;
-  });
-
+  const isKept = isKeptWhenDeleted(node, tree[0]!);
+  const deletedNode = isKept
+    ? await keepDeletedNode(
+        node,
+        tree.slice(0, -1).map((ancestor) => ancestor.id),
+        workspace.user.id
+      )
+    : await deleteAtOnce(workspace, mutation, node);
   if (!deletedNode) return null;
 
-  if (deletedNode.type === 'file') {
+  if (node.type === 'file' && !isKept) {
     const upload = await database
       .selectFrom('uploads')
       .selectAll()

@@ -313,9 +313,14 @@ it('sends an empty node completion only to a client that requested it', async ()
   }
 });
 
-it.each(['commit', 'rollback'] as const)(
-  'sends what waited for a transaction after its %s, without another event',
-  async (end) => {
+it.each([
+  ['commit', 'node.updates'],
+  ['rollback', 'node.updates'],
+  ['commit', 'document.updates.text'],
+  ['rollback', 'document.updates.text'],
+] as const)(
+  'sends what waited for a transaction after its %s, without another event, in %s',
+  async (end, type) => {
     const account = await createAccount();
     const { device } = await createDevice({ accountId: account.id });
     const workspace = await createWorkspace({ createdBy: account.id });
@@ -340,29 +345,39 @@ it.each(['commit', 'rollback'] as const)(
     const trx = await database.startTransaction().execute();
     try {
       const slowId = generateId(IdType.Page);
-      await trx
-        .insertInto('node_updates')
-        .values({
-          id: generateId(IdType.Update),
-          node_id: slowId,
-          root_id: rootId,
-          workspace_id: workspace.id,
-          data: new YDoc().getState(),
-          created_at: new Date(),
-          created_by: user.id,
-        })
-        .execute();
+      const slow = {
+        id: generateId(IdType.Update),
+        root_id: rootId,
+        workspace_id: workspace.id,
+        data: new YDoc().getState(),
+        created_at: new Date(),
+        created_by: user.id,
+      };
+      const isBody = type === 'document.updates.text';
+      await (
+        isBody
+          ? trx
+              .insertInto('document_updates')
+              .values({ ...slow, document_id: slowId })
+          : trx.insertInto('node_updates').values({ ...slow, node_id: slowId })
+      ).execute();
       const quickId = await createPageNode({
         ...scope,
         parentId: rootId,
         rootId,
       });
+      if (isBody)
+        await createDocument({
+          ...scope,
+          nodeId: quickId,
+          content: { type: 'rich_text', blocks: {} },
+        });
       const input: SynchronizerInputMessage = {
         type: 'synchronizer.input',
         id: 'held',
         userId: user.id,
-        cursor,
-        input: { type: 'node.updates', rootId },
+        cursor: isBody ? '0' : cursor,
+        input: { type, rootId },
       };
       emitter.emit('message', Buffer.from(JSON.stringify(input)));
       await new Promise((resolve) => setTimeout(resolve, 300));
@@ -373,7 +388,7 @@ it.each(['commit', 'rollback'] as const)(
       expect(emitter.messages[0]).toMatchObject({
         id: 'held',
         items: [...(end === 'commit' ? [slowId] : []), quickId].map(
-          (nodeId) => ({ data: { nodeId } })
+          (id) => ({ data: isBody ? { documentId: id } : { nodeId: id } })
         ),
       });
     } finally {

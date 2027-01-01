@@ -194,6 +194,7 @@ export class ArchiveService {
             .where('type', 'in', [
               'node.create',
               'node.update',
+              'node.edit',
               'document.update',
             ])
             .where(written, 'in', ids)
