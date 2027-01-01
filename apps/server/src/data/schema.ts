@@ -269,8 +269,16 @@ interface DeletedNodeTable {
   created_by: ColumnType<string, string, never>;
   updated_at: ColumnType<Date | null, Date | null, Date | null>;
   updated_by: ColumnType<string | null, string | null, string | null>;
-  page_shares: KeptRows<{ viewer_id: string; role: 'viewer' | 'editor' }>;
-  group_grants: KeptRows<{ group_id: string; role: 'viewer' | 'editor' }>;
+  page_shares: KeptRows<{
+    viewer_id: string;
+    role: 'viewer' | 'editor';
+    include_everything?: boolean;
+  }>;
+  group_grants: KeptRows<{
+    group_id: string;
+    role: 'viewer' | 'editor';
+    include_everything?: boolean;
+  }>;
   content_reviews: KeptRows<{ id: string }>;
   download_limit: ColumnType<object | null, string | null, string | null>;
 }

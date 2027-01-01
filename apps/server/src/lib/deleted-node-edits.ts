@@ -3,6 +3,7 @@ import { sql, type Transaction } from 'kysely';
 import {
   type CanCreateNodeContext,
   type CreateNodeMutationData,
+  extractNodeRole,
   FileStatus,
   generateId,
   getNodeModel,
@@ -34,6 +35,10 @@ import {
 } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import {
+  getPageRoles,
+  getUserSpaceGroupRoles,
+} from '@colanode/server/lib/groups';
+import {
   adaptLateAttributes,
   applyNodeEdit,
   canNameDatabase,
@@ -58,7 +63,7 @@ type HeldNode = {
   node: SelectNode;
   /** From the Space down to the node, as it was. */
   tree: SelectNode[];
-  /** With what their groups give them there. */
+  /** With what their groups, and the shares it had, give them there. */
   workspace: WorkspaceContext;
 };
 
@@ -72,6 +77,62 @@ export const isBeingDeleted = async (tree: SelectNode[]): Promise<boolean> => {
     .where('id', '=', parentId)
     .executeTakeFirst();
   return !!parent;
+};
+
+/**
+ * The pages among these that were shared with the person to edit, with all
+ * below them. As on a live page, that counts only for who can see the Space
+ * now. It is for late edits: nobody can open anything in the trash with it.
+ */
+const readKeptPageRoles = async (
+  trx: Trx,
+  workspace: WorkspaceContext,
+  deletion: SelectNodeDeletion,
+  space: SelectNode,
+  rows: SelectDeletedNode[]
+): Promise<GroupRoles> => {
+  if (space.type !== 'space' || space.id === deletion.node_id) return {};
+  const { id: userId } = workspace.user;
+  const toEdit = (share: { role: string; include_everything?: boolean }) =>
+    share.include_everything && share.role === 'editor';
+  const pages = rows.filter(({ attributes }) => attributes.type === 'page');
+  const shared = pages.flatMap(({ id, page_shares }) =>
+    (page_shares ?? [])
+      .filter((share) => share.viewer_id === userId && toEdit(share))
+      .map(({ role }) => ({ page_id: id, role }))
+  );
+  const grants = pages.flatMap(({ id, group_grants }) =>
+    (group_grants ?? [])
+      .filter(toEdit)
+      .map(({ role, group_id }) => ({ page_id: id, role, groupId: group_id }))
+  );
+  if (!shared.length && !grants.length) return {};
+
+  const spaceRoles = await getUserSpaceGroupRoles(
+    workspace.id,
+    userId,
+    trx,
+    true
+  );
+  if (!extractNodeRole(mapNode(space), userId, spaceRoles)) return {};
+  const groups = grants.length
+    ? await trx
+        .selectFrom('workspace_group_members')
+        .select('group_id')
+        .where('workspace_id', '=', workspace.id)
+        .where('user_id', '=', userId)
+        .where('group_id', 'in', [
+          ...new Set(grants.map(({ groupId }) => groupId)),
+        ])
+        .where('created_at', '<=', deletion.deleted_at)
+        .forShare()
+        .execute()
+    : [];
+  const groupIds = new Set(groups.map(({ group_id }) => group_id));
+  return getPageRoles([
+    ...shared,
+    ...grants.filter(({ groupId }) => groupIds.has(groupId)),
+  ]);
 };
 
 const readHeldNode = async (
@@ -112,6 +173,13 @@ const readHeldNode = async (
   const tree = [...place.above, ...rows.map(asNode)];
   if (!config.chat.enabled && isInConversation(tree.map(({ id }) => id)))
     return null;
+  const sharedRoles = await readKeptPageRoles(
+    trx,
+    workspace,
+    deletion,
+    tree[0]!,
+    rows
+  );
   return {
     trx,
     deletion,
@@ -119,7 +187,7 @@ const readHeldNode = async (
     tree,
     workspace: {
       ...workspace,
-      user: { ...user, groupRoles: place.groupRoles },
+      user: { ...user, groupRoles: { ...place.groupRoles, ...sharedRoles } },
     },
   };
 };

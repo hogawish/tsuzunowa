@@ -124,6 +124,12 @@ export const readBrowseRoots = (workspace: WorkspaceContext, cursor?: string) =>
           ]),
           eb.and([
             eb('n.type', '=', 'page'),
+            eb.exists(
+              eb
+                .selectFrom('nodes as root')
+                .select('root.id')
+                .whereRef('root.id', '=', 'n.root_id')
+            ),
             eb.or([
               sql<boolean>`n.id = any(${[...access.pageGrants]}::varchar[])`,
               eb.exists(
@@ -258,7 +264,7 @@ const resolveBrowseNode = async (
     sharedAncestors.add(page.id);
     page = parent(page);
   }
-  if (!sharedAncestors.size) return null;
+  if (!sharedAncestors.size || !ancestors.has(node.root_id)) return null;
   const hasShare =
     [...sharedAncestors].some((id) => access.pageGrants.has(id)) ||
     (await trx
