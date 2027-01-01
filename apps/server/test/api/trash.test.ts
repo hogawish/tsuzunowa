@@ -324,6 +324,25 @@ const share = (pageId: string, userId: string, role: 'viewer' | 'editor') =>
     .insertInto('page_shares')
     .values({ page_id: pageId, viewer_id: userId, role })
     .execute();
+/** Shares a page, and all below it, to edit. */
+const shareAll = (pageId: string, userId: string) =>
+  database
+    .insertInto('page_shares')
+    .values({
+      page_id: pageId,
+      viewer_id: userId,
+      role: 'editor',
+      include_everything: true,
+    })
+    .execute();
+const addToSpace = (spaceId: string, userId: string) =>
+  sql`UPDATE nodes SET attributes = jsonb_set(attributes,
+    ${`{collaborators,${userId}}`}::text[], '"viewer"')
+    WHERE id = ${spaceId}`.execute(database);
+const removeFromSpace = (spaceId: string, userId: string) =>
+  sql`UPDATE nodes SET attributes = attributes
+    #- ${`{collaborators,${userId}}`}::text[]
+    WHERE id = ${spaceId}`.execute(database);
 
 describe('restoring', () => {
   it('brings a page back with all it held, as it was', async () => {
@@ -1382,6 +1401,57 @@ describe('an edit that arrives after the deletion', () => {
     expect(Object.keys(await readBlocks(page))).toEqual(['first']);
   });
 
+  it('is taken for a row on a page shared to edit, while they can see the Space', async () => {
+    const f = await createFixture();
+    const leaver = await createPerson(f.workspaceId);
+    await addToSpace(f.spaceId, leaver.id);
+    const top = await f.page('Shared');
+    await shareAll(top, f.viewer.id);
+    await shareAll(top, leaver.id);
+    const table = await f.add(
+      IdType.Database,
+      { type: 'database', name: 'Table', parentId: top, fields: {} },
+      f.spaceId
+    );
+    const attributes = {
+      type: 'record' as const,
+      name: 'Row',
+      parentId: table,
+      databaseId: table,
+      fields: {},
+    };
+    const row = await f.add(IdType.Record, attributes, f.spaceId);
+    await f.write(row, block('first', row, 'a0', 'paragraph'));
+    const edit = async (name: string) => [
+      await rename(row, name),
+      await write(row, name),
+      buildCreateNodeMutation({
+        nodeId: generateId(IdType.Record),
+        attributes: { ...attributes, name },
+      }),
+    ];
+    const kept = await edit('kept');
+    const refused = await edit('refused');
+    await f.remove(top);
+    await f.collect(top);
+    await removeFromSpace(f.spaceId, leaver.id);
+
+    expect(await send(f, refused, leaver)).toEqual([
+      FORBIDDEN,
+      FORBIDDEN,
+      FORBIDDEN,
+    ]);
+    expect(await send(f, kept, f.viewer)).toEqual([OK, OK, CREATED]);
+    await f.restore(top);
+    expect(await nameOf(row)).toBe('kept');
+    expect(Object.keys(await readBlocks(row)).sort()).toEqual([
+      'first',
+      'kept',
+    ]);
+    expect(await nameOf(kept[2]!.data.nodeId)).toBe('kept');
+    expect(await fetchNode(refused[2]!.data.nodeId)).toBeFalsy();
+  });
+
   it('is refused for a row of a database that is closed to them', async () => {
     const f = await createFixture();
     const database = (rootId: string) =>
@@ -1597,11 +1667,13 @@ describe('files', () => {
     f: Awaited<ReturnType<typeof createFixture>>,
     parentId: string,
     body: string,
-    between?: () => Promise<void>
+    between?: () => Promise<void>,
+    person = f.admin,
+    status = 200
   ) => {
     const fileId = await createFileNode({
       workspaceId: f.workspaceId,
-      userId: f.admin.id,
+      userId: person.id,
       parentId,
       rootId: f.spaceId,
       size: body.length,
@@ -1610,7 +1682,7 @@ describe('files', () => {
       method: 'POST',
       url: `/client/v1/workspaces/${f.workspaceId}/files/${fileId}/tus`,
       headers: {
-        ...f.admin.headers,
+        ...person.headers,
         'Tus-Resumable': '1.0.0',
         'Upload-Length': String(body.length),
       },
@@ -1622,14 +1694,14 @@ describe('files', () => {
       method: 'PATCH',
       url: pathname,
       headers: {
-        ...f.admin.headers,
+        ...person.headers,
         'Tus-Resumable': '1.0.0',
         'Upload-Offset': '0',
         'Content-Type': 'application/offset+octet-stream',
       },
       payload: body,
     });
-    expect(response.statusCode, response.body).toBe(200);
+    expect(response.statusCode, response.body).toBe(status);
     return fileId;
   };
   const download = (
@@ -1660,6 +1732,37 @@ describe('files', () => {
     await f.restore(page);
     expect((await fetchNode(fileId))?.attributes).toMatchObject({ status: 1 });
     expect((await download(f, fileId)).body).toBe('whole');
+  });
+
+  it('are sent to the end on a page shared to edit, while the sender can see the Space', async () => {
+    const f = await createFixture();
+    const leaver = await createPerson(f.workspaceId);
+    await addToSpace(f.spaceId, leaver.id);
+    const kept = await f.page('Kept');
+    const refused = await f.page('Refused');
+    await shareAll(kept, f.viewer.id);
+    await shareAll(refused, leaver.id);
+    const remove = async (page: string) => {
+      await f.remove(page);
+      await f.collect(page);
+    };
+    const whole = await upload(f, kept, 'whole', () => remove(kept), f.viewer);
+    const unsent = await upload(
+      f,
+      refused,
+      'unsent',
+      async () => {
+        await remove(refused);
+        await removeFromSpace(f.spaceId, leaver.id);
+      },
+      leaver,
+      403
+    );
+
+    await f.restore(kept);
+    await f.restore(refused);
+    expect((await download(f, whole)).body).toBe('whole');
+    expect((await fetchNode(unsent))?.attributes).toMatchObject({ status: 0 });
   });
 
   it('stay stored but closed until they are restored', async () => {
