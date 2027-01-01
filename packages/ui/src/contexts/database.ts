@@ -22,6 +22,7 @@ interface DatabaseContext {
     canEdit: boolean;
     reload: () => void;
     saved: SharedRows['saved'];
+    stored: SharedRows['stored'];
   };
   rootId: string;
   toggleLock: () => void;

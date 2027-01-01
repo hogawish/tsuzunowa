@@ -11,10 +11,14 @@ import type { SharedPage } from '@colanode/client/mutations';
 import { SidebarHeader } from '@colanode/ui/components/layouts/sidebars/sidebar-header';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useQuery } from '@colanode/ui/hooks/use-query';
+import { isRefused } from '@colanode/ui/lib/shared-page-save';
 import { cn } from '@colanode/ui/lib/utils';
 
 const rowClass =
   'sidebar-row flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-sidebar-foreground hover:bg-sidebar-accent';
+
+/** The pages listed so far stay on any other failure. */
+class RefusedError extends Error {}
 
 const SharedPageBranch = ({
   page,
@@ -39,6 +43,7 @@ const SharedPageBranch = ({
         userId,
       });
       if (!result.success || result.output.action !== 'read') {
+        if (isRefused(result)) throw new RefusedError();
         throw new Error('Could not load child pages.');
       }
       return {
@@ -101,7 +106,8 @@ const SharedPageBranch = ({
           <p role="status" className="pl-6 text-xs text-muted-foreground">
             Loading…
           </p>
-        ) : children.isError ? (
+        ) : children.isError &&
+          (!children.data || children.error instanceof RefusedError) ? (
           <button
             type="button"
             className="pl-6 text-xs text-muted-foreground underline"
@@ -207,7 +213,7 @@ export const SidebarSharedPages = () => {
         <p className="px-2 text-xs text-muted-foreground">
           Loading shared pages…
         </p>
-      ) : query.isError ? (
+      ) : query.isError && !query.data ? (
         <p className="px-2 text-xs text-muted-foreground">
           Could not load shared pages.
         </p>

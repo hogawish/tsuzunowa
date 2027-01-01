@@ -18,6 +18,8 @@ import { RecordUpdatedByValue } from '@colanode/ui/components/records/values/rec
 import { RecordUrlValue } from '@colanode/ui/components/records/values/record-url-value';
 import { useRecord } from '@colanode/ui/contexts/record';
 
+import { SharedRecordReferenceValue } from './values/shared-record-reference-value';
+
 interface RecordFieldValueProps {
   field: FieldAttributes;
   readOnly?: boolean;
@@ -29,6 +31,17 @@ interface RecordFieldValueProps {
 
 export const RecordFieldValue = (props: RecordFieldValueProps) => {
   const record = useRecord();
+  if (
+    record.isSharedView &&
+    (props.field.type === 'collaborator' || props.field.type === 'relation')
+  ) {
+    return (
+      <SharedRecordReferenceValue
+        field={props.field}
+        readOnly={props.readOnly}
+      />
+    );
+  }
   const { original } = readFieldCell(record.fields, props.field);
   if (original === null) return <RecordTypedValue {...props} />;
   return (

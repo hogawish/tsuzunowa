@@ -1,4 +1,5 @@
 import type { Transaction } from 'kysely';
+import { sql } from 'kysely';
 
 import {
   clearCell,
@@ -8,6 +9,7 @@ import {
   sharedRecordFieldValueTypes,
   type FieldValue,
   type RichTextContent,
+  WorkspaceStatus,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
@@ -21,10 +23,17 @@ import {
   fetchNodeUpdates,
   mapNode,
   persistNodeUpdate,
+  persistNodeCreation,
+  publishNodeCreation,
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
 import { readRepairUser } from '@colanode/server/lib/notion-repair-context';
 import { mergeSharedPageBody } from '@colanode/server/lib/page-shares';
+import {
+  isSharedReferenceField,
+  readReferenceChoices,
+} from '@colanode/server/lib/partial-share-references';
+import { readPartialSyncScope } from '@colanode/server/lib/partial-sync';
 import type { AccountContext } from '@colanode/server/types/api';
 
 type Scope = {
@@ -125,18 +134,109 @@ const lockEditableTree = async (
   return { path, actor };
 };
 
+export const createPartialChild = async (
+  scope: Scope,
+  input: {
+    id: string;
+    kind: 'page' | 'record';
+    name: string;
+  }
+) => {
+  const result = await commitShareEdit(async (trx) => {
+    const access = await lockEditableTree(trx, scope);
+    const parent = access?.path.at(-1);
+    // A row is as closed as the database it is in.
+    const closing =
+      parent?.type === 'record'
+        ? access?.path.slice(-2)
+        : access?.path.slice(-1);
+    if (
+      !access ||
+      !parent ||
+      closing?.some(
+        ({ attributes }) => 'locked' in attributes && attributes.locked
+      )
+    )
+      return 'denied' as const;
+    if (
+      input.kind === 'record'
+        ? parent.type !== 'database'
+        : !['page', 'folder', 'record'].includes(parent.type)
+    )
+      return 'denied' as const;
+
+    await sql`select pg_advisory_xact_lock(hashtextextended(${'partial-child/' + input.id}, 0))`.execute(
+      trx
+    );
+    const existing = await trx
+      .selectFrom('nodes')
+      .select([
+        'id',
+        'workspace_id',
+        'root_id',
+        'parent_id',
+        'type',
+        'created_by',
+      ])
+      .where('id', '=', input.id)
+      .executeTakeFirst();
+    if (existing)
+      return existing.workspace_id === scope.workspaceId &&
+        existing.root_id === scope.rootId &&
+        existing.parent_id === parent.id &&
+        existing.type === input.kind &&
+        existing.created_by === access.actor.id
+        ? { id: existing.id, created: null }
+        : ('conflict' as const);
+    const deleted = await trx
+      .selectFrom('node_tombstones')
+      .select('id')
+      .where('id', '=', input.id)
+      .executeTakeFirst();
+    if (deleted) return 'conflict' as const;
+    const common = { name: input.name, parentId: parent.id };
+    const created = await persistNodeCreation(trx, {
+      nodeId: input.id,
+      rootId: scope.rootId,
+      workspaceId: scope.workspaceId,
+      userId: access.actor.id,
+      attributes:
+        input.kind === 'record'
+          ? { ...common, type: 'record', databaseId: parent.id, fields: {} }
+          : { ...common, type: 'page' },
+    });
+    if (!created) throw new Error('Could not create the shared child.');
+    return { id: created.createdNode.id, created };
+  });
+  if (typeof result === 'string') return result;
+  if (result.created) publishNodeCreation(result.created);
+  return { id: result.id };
+};
+
 export const savePartialPageBody = async (
   scope: Scope,
   expectedRevision: string | null,
-  next: RichTextContent
+  next: RichTextContent,
+  databaseId?: string
 ): Promise<{ revision: string; locked: boolean } | 'denied' | 'conflict'> => {
   const result = await commitShareEdit(async (trx) => {
     const access = await lockEditableTree(trx, scope);
-    const page = access?.path.at(-1)?.attributes;
-    if (!access || page?.type !== 'page') return 'denied' as const;
+    const subject = access?.path.at(-1)?.attributes;
+    const parent = access?.path.at(-2);
+    if (!access || !subject) return 'denied' as const;
+    if (
+      databaseId !== undefined
+        ? subject.type !== 'record' ||
+          subject.databaseId !== databaseId ||
+          parent?.id !== databaseId ||
+          parent.attributes.type !== 'database' ||
+          !!parent.attributes.locked
+        : subject.type !== 'page'
+    )
+      return 'denied' as const;
     // Written before the lock was known of, so it is kept. The screen learns
     // from the answer that it has to stop.
-    const locked = !!page.locked;
+    const locked = subject.type === 'page' && !!subject.locked;
     const current = await trx
       .selectFrom('documents')
       .select('revision')
@@ -159,7 +259,11 @@ export const savePartialPageBody = async (
     );
     const content = mergeSharedPageBody(scope.nodeId, doc.getObject(), next);
     if (!content) return 'conflict' as const;
-    const delta = doc.update(getNodeModel('page').documentSchema!, content);
+    const delta = doc.update(
+      getNodeModel(databaseId === undefined ? 'page' : 'record')
+        .documentSchema!,
+      content
+    );
     if (!delta)
       return current
         ? { revision: current.revision, locked, changed: false }
@@ -222,12 +326,72 @@ export const savePartialRecord = async (
       target.attributes.databaseId !== parent.id
     )
       return 'denied' as const;
-    if (target.revision !== input.expectedRevision) return 'conflict' as const;
     const definitions = parent.attributes.fields;
+    if (target.revision !== input.expectedRevision) {
+      const current = target.attributes;
+      const fields = Object.fromEntries(
+        Object.keys(input.fields)
+          .filter((id) => Object.hasOwn(definitions, id))
+          .map((id) => [id, current.fields[id] ?? null])
+      );
+      return {
+        current: { revision: target.revision, name: current.name, fields },
+      };
+    }
     const fields = { ...target.attributes.fields };
+    const workspace = {
+      id: scope.workspaceId,
+      status: WorkspaceStatus.Active,
+      user: access.actor,
+    };
+    const references = Object.keys(input.fields).some(
+      (id) =>
+        Object.hasOwn(definitions, id) &&
+        isSharedReferenceField(definitions[id]!)
+    );
+    const partial = references
+      ? await readPartialSyncScope(trx, workspace, scope.rootId)
+      : null;
     for (const [id, value] of Object.entries(input.fields)) {
       if (!Object.hasOwn(definitions, id)) return 'invalid' as const;
       const definition = definitions[id]!;
+      if (isSharedReferenceField(definition)) {
+        const previous = fields[id];
+        if (
+          !partial ||
+          (value && value.type !== 'string_array') ||
+          (previous && previous.type !== 'string_array')
+        )
+          return 'invalid' as const;
+        const old = previous?.value ?? [];
+        const requested = new Set(value?.value ?? []);
+        const choices = await readReferenceChoices(
+          trx,
+          workspace,
+          partial,
+          target,
+          definitions,
+          definition,
+          { only: [...new Set([...old, ...requested])] }
+        );
+        const allowed = new Set(choices.map(({ id: choiceId }) => choiceId));
+        const existing = new Set(old);
+        if (
+          [...requested].some(
+            (choiceId) => !existing.has(choiceId) && !allowed.has(choiceId)
+          )
+        )
+          return 'invalid' as const;
+        const next = [
+          ...old.filter(
+            (choiceId) => !allowed.has(choiceId) || requested.has(choiceId)
+          ),
+          ...[...requested].filter((choiceId) => !existing.has(choiceId)),
+        ];
+        if (next.length) fields[id] = { type: 'string_array', value: next };
+        else delete fields[id];
+        continue;
+      }
       if (
         !Object.hasOwn(sharedRecordFieldValueTypes, definition.type) ||
         (value && sharedRecordFieldValueTypes[definition.type] !== value.type)
@@ -268,6 +432,7 @@ export const savePartialRecord = async (
     );
     return { revision: written.updatedNode.revision, written };
   });
+  if (typeof result !== 'string' && 'current' in result) return result;
   if (typeof result !== 'string' && result.written)
     publishNodeUpdate(result.written);
   return typeof result === 'string' ? result : { revision: result.revision };

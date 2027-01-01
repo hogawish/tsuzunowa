@@ -39,6 +39,7 @@ export const useRecordField = <T extends FieldValue>({ field }: Options) => {
         } else {
           draft.fields[field.id] = nextValue;
         }
+        record.onSharedEdit?.({ fields: { [field.id]: nextValue } });
       });
     },
     mutationFn: async ({ transaction }) => {
@@ -56,8 +57,19 @@ export const useRecordField = <T extends FieldValue>({ field }: Options) => {
     return (record.fields[field.id] as T | undefined) ?? null;
   }, [record.fields, field.id]) as T | null;
 
-  const setValue = useCallback((next: T) => mutate(() => next), [mutate]);
-  const clearValue = useCallback(() => mutate(() => null), [mutate]);
+  const changeValue = useCallback(
+    (change: (current: T | null) => T | null) => {
+      if (record.sharedDraft)
+        record.sharedDraft.change({ fields: { [field.id]: change(value) } });
+      else mutate(change);
+    },
+    [record.sharedDraft, field.id, value, mutate]
+  );
+  const setValue = useCallback(
+    (next: T) => changeValue(() => next),
+    [changeValue]
+  );
+  const clearValue = useCallback(() => changeValue(() => null), [changeValue]);
 
-  return { value, setValue, clearValue, changeValue: mutate };
+  return { value, setValue, clearValue, changeValue };
 };

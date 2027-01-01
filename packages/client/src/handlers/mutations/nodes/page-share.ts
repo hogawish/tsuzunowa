@@ -1,7 +1,7 @@
 import { HTTPError } from 'ky';
 
 import { WorkspaceMutationHandlerBase } from '@colanode/client/handlers/mutations/workspace-mutation-handler-base';
-import { parseApiError } from '@colanode/client/lib/ky';
+import { isRefusal, parseApiError } from '@colanode/client/lib/ky';
 import { readExportWithBackoff } from '@colanode/client/lib/read-export';
 import { readRetryAfter } from '@colanode/client/lib/retry-after';
 import type { MutationHandler } from '@colanode/client/lib/types';
@@ -15,6 +15,7 @@ import type {
   SharedDatabase,
   SharedPage,
   SharedRecordView,
+  SharedRecordConflict,
 } from '@colanode/client/mutations/nodes/page-share';
 import type {
   PageExportSnapshot,
@@ -22,6 +23,13 @@ import type {
   KeptStaticSite,
   StaticSiteProgress,
 } from '@colanode/core';
+
+const readActions = new Set<PageShareMutationInput['action']>([
+  'read',
+  'read-database',
+  'read-linked-database',
+  'read-shared-record',
+]);
 
 export class PageShareMutationHandler
   extends WorkspaceMutationHandlerBase
@@ -223,10 +231,21 @@ export class PageShareMutationHandler
                 revision: input.revision,
                 content: input.content,
                 rootId: input.rootId,
+                databaseId: input.databaseId,
               },
             })
             .json<{ revision?: string; locked?: boolean }>();
           return { action: 'edit', revision, ...(locked && { locked }) };
+        }
+        case 'create-shared-child': {
+          const { rootId, childId, kind, name } = input;
+          const { id } = await client
+            .put(`${path}/shared-child/${encodeURIComponent(childId)}`, {
+              json: { rootId, kind, name },
+              retry: 0,
+            })
+            .json<{ id: string }>();
+          return { action: input.action, id };
         }
         case 'read-shared-record': {
           const record = await client
@@ -238,6 +257,15 @@ export class PageShareMutationHandler
             })
             .json<SharedRecordView>();
           return { action: 'read-shared-record', record };
+        }
+        case 'shared-record-choices': {
+          const { rootId, databaseId, fieldId, search } = input;
+          const { choices } = await client
+            .get(`${path}/shared-record/choices`, {
+              searchParams: { rootId, databaseId, fieldId, search },
+            })
+            .json<{ choices: { id: string; name: string }[] }>();
+          return { action: input.action, choices };
         }
         case 'edit-shared-record': {
           const { rootId, databaseId, expectedRevision, name, fields } = input;
@@ -252,6 +280,17 @@ export class PageShareMutationHandler
       }
     } catch (error) {
       if (
+        input.action === 'edit-shared-record' &&
+        error instanceof HTTPError &&
+        error.response.status === 409
+      ) {
+        const { current } = (await error.response
+          .clone()
+          .json()
+          .catch(() => ({}))) as { current?: SharedRecordConflict };
+        if (current) return { action: 'edit-shared-record-conflict', current };
+      }
+      if (
         input.action === 'read-export' &&
         input.reportLimit &&
         error instanceof HTTPError &&
@@ -263,7 +302,18 @@ export class PageShareMutationHandler
           readRetryAfter(error.response.headers)
         );
       const apiError = await parseApiError(error);
-      throw new MutationError(MutationErrorCode.ApiError, apiError.message);
+      if (
+        input.action === 'create-shared-child' &&
+        error instanceof HTTPError &&
+        error.response.status < 500
+      )
+        return { action: input.action, refused: apiError.message };
+      throw new MutationError(
+        readActions.has(input.action) && isRefusal(error)
+          ? MutationErrorCode.SharedItemUnavailable
+          : MutationErrorCode.ApiError,
+        apiError.message
+      );
     }
   }
 }

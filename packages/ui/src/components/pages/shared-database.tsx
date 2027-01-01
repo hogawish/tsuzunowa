@@ -32,6 +32,8 @@ import {
   useWorkspace,
   WorkspaceContext,
 } from '@colanode/ui/contexts/workspace';
+import { useCreateSharedChild } from '@colanode/ui/hooks/use-create-shared-child';
+import { isRefused } from '@colanode/ui/lib/shared-page-save';
 import { createSharedRows } from '@colanode/ui/lib/shared-rows';
 
 type ChildDatabase = NonNullable<SharedPage['databases']>[number];
@@ -164,6 +166,7 @@ const SharedDatabaseView = ({
   closeRecord?: () => void;
 }) => {
   const { userId } = useWorkspace();
+  const children = useCreateSharedChild(userId);
   const [attempt, setAttempt] = useState(0);
   const readAgain = useRef(() => {});
   const reload = useCallback(() => readAgain.current(), []);
@@ -176,7 +179,17 @@ const SharedDatabaseView = ({
     let timer: number | undefined;
     let reads = 0;
     let canEnd = false;
+    let isShown = false;
     setResult(undefined);
+    const wait = () => {
+      if (canEnd) timer = window.setTimeout(() => void refresh(), 15_000);
+    };
+    // Without an answer, what is on the screen stays there, and with it the
+    // row that is open and what is typed in it.
+    const fail = () => {
+      if (!isShown) setResult(null);
+      wait();
+    };
     const refresh = (): Promise<void> => {
       const read = ++reads;
       window.clearTimeout(timer);
@@ -191,16 +204,18 @@ const SharedDatabaseView = ({
         })
         .then((response) => {
           if (!active || read !== reads) return;
+          if (!response.success && !isRefused(response)) return fail();
           const next =
             response.success && response.output.action === 'read-database'
               ? response.output.database
               : null;
+          isShown = !!next;
           setResult(next);
           canEnd = !!next?.partialSync;
-          if (canEnd) timer = window.setTimeout(() => void refresh(), 15_000);
+          wait();
         })
         .catch(() => {
-          if (active && read === reads) setResult(null);
+          if (active && read === reads) fail();
         });
     };
     void refresh();
@@ -242,6 +257,24 @@ const SharedDatabaseView = ({
         <h1 className="shared-database-title mb-4 text-3xl font-semibold">
           {result.database.name}
         </h1>
+      )}
+      {result.editRootId && !result.database.locked && (
+        <Button
+          size="sm"
+          disabled={children.busy}
+          onClick={async () => {
+            if (
+              await children.create(
+                result.editRootId!,
+                result.database.id,
+                'record'
+              )
+            )
+              reload();
+          }}
+        >
+          Add row
+        </Button>
       )}
       <SharedDatabaseContent
         data={result}
@@ -315,7 +348,7 @@ const SharedDatabaseContent = ({
 }) => {
   const workspace = useWorkspace();
   const rollups = useMemo(() => readSharedRollups(data), [data]);
-  const [{ nodes, receive, saved }] = useState(() =>
+  const [{ nodes, receive, saved, stored }] = useState(() =>
     createSharedRows(toLocalNodes(data, rollups))
   );
   useEffect(() => {
@@ -344,6 +377,7 @@ const SharedDatabaseContent = ({
                 canEdit: !!data.editRootId,
                 reload,
                 saved,
+                stored,
               }
             : undefined
         }

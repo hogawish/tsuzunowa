@@ -63,6 +63,16 @@ export const refusalOptions = (
   },
 });
 
+/**
+ * Whether the server answered and said no. Without an answer, or from a server
+ * that is busy or broken, nothing is known about what the person may see.
+ */
+export const isRefusal = (error: unknown): boolean =>
+  error instanceof HTTPError &&
+  error.response.status >= 400 &&
+  error.response.status < 500 &&
+  ![408, 425, 429].includes(error.response.status);
+
 /** Whether the server has a file but cannot read it at the moment. */
 export const isFileUnavailable = (error: unknown): boolean =>
   error instanceof HTTPError && error.response.status === 503;

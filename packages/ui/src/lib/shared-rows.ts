@@ -8,6 +8,19 @@ import { isEqual } from 'lodash-es';
 
 import type { SharedRecordPatch } from '@colanode/client/mutations';
 import type { LocalNode } from '@colanode/client/types';
+import type { FieldValue } from '@colanode/core';
+
+export const sharedRecordDraftFields = (
+  fields: Record<string, FieldValue>,
+  draft: SharedRecordPatch['fields']
+) => {
+  const next = { ...fields };
+  for (const [key, value] of Object.entries(draft)) {
+    if (value) next[key] = value;
+    else delete next[key];
+  }
+  return next;
+};
 
 /**
  * The rows of a shared database on this screen. What the server has goes in
@@ -43,6 +56,8 @@ export const createSharedRows = (initial: LocalNode[]) => {
 
   return {
     nodes,
+    /** What the server has, without what is being typed. */
+    stored: (id: string) => stored.get(id),
     /** An answer from before a save of this screen is older than the row. */
     receive: (next: LocalNode[]) => {
       const ids = new Set(next.map(({ id }) => id));
@@ -65,10 +80,7 @@ export const createSharedRows = (initial: LocalNode[]) => {
     ) => {
       const held = stored.get(id);
       if (held?.type !== 'record') return;
-      const fields = { ...held.fields };
-      for (const [key, value] of Object.entries(patch.fields))
-        if (value) fields[key] = value;
-        else delete fields[key];
+      const fields = sharedRecordDraftFields(held.fields, patch.fields);
       write('update', {
         ...held,
         ...(patch.name !== undefined && { name: patch.name }),

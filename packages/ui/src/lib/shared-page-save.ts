@@ -1,6 +1,12 @@
 import { isEqual, isNil, isPlainObject, omitBy, mapValues } from 'lodash-es';
 
-import type { SharedPage } from '@colanode/client/mutations';
+import {
+  MutationErrorCode,
+  type MutationResult,
+  type PageShareMutationInput,
+  type SharedPage,
+  type SharedRecordView,
+} from '@colanode/client/mutations';
 import type { RichTextContent } from '@colanode/core';
 
 /** Blocks that show another item. They are not part of what is saved. */
@@ -11,10 +17,18 @@ const ATTEMPTS = 3;
 /** Not saved, and it can be tried again without the person. */
 export class NotSavedYetError extends Error {}
 
+/** Whether the server said no, and not that it could not be asked. */
+export const isRefused = (
+  result: MutationResult<PageShareMutationInput>
+): boolean =>
+  !result.success &&
+  result.error?.code === MutationErrorCode.SharedItemUnavailable;
+
+/** Null when the server refuses it, undefined when nobody knows. */
 export const readSharedPage = async (
   userId: string,
   pageId: string
-): Promise<SharedPage | null> => {
+): Promise<SharedPage | null | undefined> => {
   try {
     const result = await window.colanode.executeMutation({
       type: 'page.share',
@@ -24,9 +38,11 @@ export const readSharedPage = async (
     });
     return result.success && result.output.action === 'read'
       ? result.output.page
-      : null;
+      : isRefused(result)
+        ? null
+        : undefined;
   } catch {
-    return null;
+    return undefined;
   }
 };
 
@@ -40,7 +56,7 @@ const bare = (value: unknown): unknown => {
   );
 };
 
-const holds = (page: SharedPage, content: RichTextContent) =>
+const holds = (page: Pick<SharedPage, 'content'>, content: RichTextContent) =>
   isEqual(
     bare(
       omitBy(page.content?.blocks ?? {}, ({ type }) => referenceTypes.has(type))
@@ -60,7 +76,8 @@ export const saveSharedPage = async (
   pageId: string,
   content: RichTextContent,
   revision: string | null,
-  rootId?: string
+  rootId?: string,
+  databaseId?: string
 ): Promise<SavedBody> => {
   let message = 'Could not save the page.';
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
@@ -73,6 +90,7 @@ export const saveSharedPage = async (
         content,
         revision,
         rootId,
+        databaseId,
       });
       if (!result.success) message = result.error.message;
       else if (
@@ -87,7 +105,13 @@ export const saveSharedPage = async (
       if (error instanceof Error) message = error.message;
     }
 
-    const page = await readSharedPage(userId, pageId);
+    const record =
+      rootId && databaseId
+        ? await readSharedRecord(userId, pageId, rootId, databaseId)
+        : null;
+    const page = databaseId
+      ? record && { ...record, locked: false, canEdit: record.canEditBody }
+      : await readSharedPage(userId, pageId);
     if (!page) throw new NotSavedYetError(message);
     if (holds(page, content))
       return { revision: page.revision, locked: !!page.locked };
@@ -99,4 +123,27 @@ export const saveSharedPage = async (
       throw new Error('You cannot edit this page any more. Copy your changes.');
   }
   throw new Error(message);
+};
+
+export const readSharedRecord = async (
+  userId: string,
+  pageId: string,
+  rootId: string,
+  databaseId: string
+): Promise<SharedRecordView | null> => {
+  try {
+    const result = await window.colanode.executeMutation({
+      type: 'page.share',
+      action: 'read-shared-record',
+      userId,
+      pageId,
+      rootId,
+      databaseId,
+    });
+    return result.success && result.output.action === 'read-shared-record'
+      ? result.output.record
+      : null;
+  } catch {
+    return null;
+  }
 };

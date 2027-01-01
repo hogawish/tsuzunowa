@@ -43,6 +43,7 @@ export const RecordName = ({
         }
 
         draft.name = edit(draft.name ?? '');
+        record.onSharedEdit?.({ name: draft.name, fields: {} });
       });
     },
     mutationFn: async ({ transaction }) => {
@@ -56,7 +57,17 @@ export const RecordName = ({
     strategy: saveWhileTyping(),
   });
 
-  const box = useTextBox({ value: record.name ?? '', onEdit: mutate });
+  const box = useTextBox({
+    value: record.name ?? '',
+    onEdit: (edit) => {
+      if (record.sharedDraft)
+        record.sharedDraft.change({
+          name: edit(record.name ?? ''),
+          fields: {},
+        });
+      else mutate(edit);
+    },
+  });
 
   return (
     <Input

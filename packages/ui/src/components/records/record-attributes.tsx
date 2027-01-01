@@ -67,7 +67,12 @@ export const RecordAttributes = () => {
                       multiline
                       readOnly={
                         !!record.saveSharedRecord &&
-                        !Object.hasOwn(sharedRecordFieldValueTypes, field.type)
+                        !Object.hasOwn(
+                          sharedRecordFieldValueTypes,
+                          field.type
+                        ) &&
+                        field.type !== 'collaborator' &&
+                        field.type !== 'relation'
                       }
                     />
                   </div>

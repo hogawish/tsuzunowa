@@ -44,6 +44,7 @@ export type SharedFile = NamedItem & {
 export type SharedPage = {
   partialSync?: true;
   editRootId?: string;
+  createFolders?: NamedItem[];
   name: string;
   location?: SharedPageLocation;
   content: RichTextContent | null;
@@ -139,9 +140,24 @@ type PageShareAction =
       revision: string | null;
       content: RichTextContent;
       rootId?: string;
+      databaseId?: string;
     }
   | ({ action: 'edit-shared-record' } & SharedRecordPatch)
-  | { action: 'read-shared-record'; rootId: string; databaseId: string };
+  | { action: 'read-shared-record'; rootId: string; databaseId: string }
+  | {
+      action: 'shared-record-choices';
+      rootId: string;
+      databaseId: string;
+      fieldId: string;
+      search: string;
+    }
+  | {
+      action: 'create-shared-child';
+      rootId: string;
+      childId: string;
+      kind: 'page' | 'record';
+      name: string;
+    };
 
 export type SharedRecordPatch = {
   rootId: string;
@@ -151,8 +167,16 @@ export type SharedRecordPatch = {
   fields: Record<string, FieldValue | null>;
 };
 
+export type SharedRecordConflict = {
+  revision: string;
+  name: string;
+  fields: Record<string, FieldValue | null>;
+};
+
 export type SharedRecordView = {
   content: RichTextContent | null;
+  revision: string | null;
+  canEditBody: boolean;
   pages: NamedItem[];
   files: SharedFile[];
 };
@@ -199,7 +223,11 @@ export type PageShareMutationOutput =
   | { action: 'set' | 'cancel-invitation' }
   | { action: 'edit'; revision?: string; locked?: boolean }
   | { action: 'edit-shared-record'; revision: string }
-  | { action: 'read-shared-record'; record: SharedRecordView };
+  | { action: 'edit-shared-record-conflict'; current: SharedRecordConflict }
+  | { action: 'read-shared-record'; record: SharedRecordView }
+  | { action: 'shared-record-choices'; choices: NamedItem[] }
+  /** Refused is an answer: nothing was made under that ID. */
+  | { action: 'create-shared-child'; id?: string; refused?: string };
 
 declare module '@colanode/client/mutations' {
   interface MutationMap {

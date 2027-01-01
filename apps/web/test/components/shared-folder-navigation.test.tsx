@@ -63,7 +63,10 @@ it('links only returned folder pages and removes access on reload without changi
     .fn()
     .mockResolvedValueOnce(read(true))
     .mockResolvedValueOnce(read(false))
-    .mockResolvedValueOnce({ success: false });
+    .mockResolvedValueOnce({
+      success: false,
+      error: { code: 'shared_item_unavailable' },
+    });
   window.colanode = { executeMutation } as never;
   const { rerender } = render(<SharedPageView pageId="root" />);
   expect(await screen.findByText('Editing enabled')).toBeInTheDocument();
