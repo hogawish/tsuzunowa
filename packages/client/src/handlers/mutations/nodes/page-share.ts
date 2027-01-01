@@ -250,6 +250,15 @@ export class PageShareMutationHandler
             .json<SharedRecordView>();
           return { action: 'read-shared-record', record };
         }
+        case 'shared-record-choices': {
+          const { rootId, databaseId, fieldId, search } = input;
+          const { choices } = await client
+            .get(`${path}/shared-record/choices`, {
+              searchParams: { rootId, databaseId, fieldId, search },
+            })
+            .json<{ choices: { id: string; name: string }[] }>();
+          return { action: input.action, choices };
+        }
         case 'edit-shared-record': {
           const { rootId, databaseId, expectedRevision, name, fields } = input;
           const { revision } = await client

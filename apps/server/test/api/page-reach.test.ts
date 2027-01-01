@@ -804,6 +804,122 @@ describe('a page share that reaches everything below', () => {
     }
   });
 
+  it('keeps hidden reference values and refuses additions outside the share', async () => {
+    const original = config.partialPageSync;
+    config.partialPageSync = true;
+    try {
+      const f = await setup();
+      const outside = await database
+        .selectFrom('nodes')
+        .select('id')
+        .where('parent_id', '=', f.besideTable)
+        .where('type', '=', 'record')
+        .executeTakeFirstOrThrow();
+      expect(
+        await f.change(f.manager, f.table, {
+          fields: {
+            person: {
+              id: 'person',
+              name: 'Person',
+              index: 'a0',
+              type: 'collaborator',
+            },
+            related: {
+              id: 'related',
+              name: 'Related',
+              index: 'a1',
+              type: 'relation',
+              databaseId: f.table,
+            },
+            external: {
+              id: 'external',
+              name: 'Outside',
+              index: 'a2',
+              type: 'relation',
+              databaseId: f.besideTable,
+            },
+          },
+        })
+      ).toBe(MutationStatus.OK);
+      expect(
+        await f.change(f.manager, f.record, {
+          fields: {
+            person: { type: 'string_array', value: [f.reader.id] },
+            external: { type: 'string_array', value: [outside.id] },
+          },
+        })
+      ).toBe(MutationStatus.OK);
+      await f.share(f.given, f.outside.id);
+      await f.share(f.given, f.outside.id, { role: 'editor' });
+      expect(
+        (
+          await f.share(f.given, f.outside.id, {
+            includeEverything: true,
+            confirmPartialSync: 'editor',
+          })
+        ).statusCode
+      ).toBe(200);
+      const url = `/client/v1/workspaces/${f.workspaceId}/page-shares/${f.record}/shared-record`;
+      const choices = async (fieldId: string) =>
+        (
+          await app.inject({
+            method: 'GET',
+            url: `${url}/choices`,
+            query: { rootId: f.space, databaseId: f.table, fieldId },
+            headers: f.outside.headers,
+          })
+        ).json();
+      const patch = async (fields: object) =>
+        app.inject({
+          method: 'PATCH',
+          url,
+          headers: f.outside.headers,
+          payload: {
+            rootId: f.space,
+            databaseId: f.table,
+            expectedRevision: (await fetchNode(f.record))!.revision,
+            fields,
+          },
+        });
+      const people = await choices('person');
+      expect(people.choices).toMatchObject([{ id: f.outside.id }]);
+      expect(Object.keys(people.choices[0]).sort()).toEqual(['id', 'name']);
+      expect(await choices('external')).toEqual({ choices: [] });
+      expect(
+        (
+          await patch({
+            related: { type: 'string_array', value: [outside.id] },
+          })
+        ).statusCode
+      ).toBe(400);
+      expect(
+        (
+          await patch({
+            person: { type: 'string_array', value: [f.manager.id] },
+          })
+        ).statusCode
+      ).toBe(400);
+      expect(
+        (
+          await patch({
+            person: { type: 'string_array', value: [f.outside.id] },
+            external: null,
+            related: { type: 'string_array', value: [f.record] },
+          })
+        ).statusCode
+      ).toBe(200);
+      expect((await fetchNode(f.record))?.attributes).toMatchObject({
+        fields: {
+          person: { value: [f.reader.id, f.outside.id] },
+          external: { value: [outside.id] },
+          related: { value: [f.record] },
+        },
+      });
+    } finally {
+      config.partialPageSync = original;
+    }
+  });
+
   it('edits descendants with a confirmed editor grant and rejects stale or revoked saves', async () => {
     const original = config.partialPageSync;
     config.partialPageSync = true;

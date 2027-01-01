@@ -9,6 +9,7 @@ import {
   sharedRecordFieldValueTypes,
   type FieldValue,
   type RichTextContent,
+  WorkspaceStatus,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
@@ -28,6 +29,11 @@ import {
 } from '@colanode/server/lib/nodes';
 import { readRepairUser } from '@colanode/server/lib/notion-repair-context';
 import { mergeSharedPageBody } from '@colanode/server/lib/page-shares';
+import {
+  isSharedReferenceField,
+  readReferenceChoices,
+} from '@colanode/server/lib/partial-share-references';
+import { readPartialSyncScope } from '@colanode/server/lib/partial-sync';
 import type { AccountContext } from '@colanode/server/types/api';
 
 type Scope = {
@@ -316,9 +322,59 @@ export const savePartialRecord = async (
     if (target.revision !== input.expectedRevision) return 'conflict' as const;
     const definitions = parent.attributes.fields;
     const fields = { ...target.attributes.fields };
+    const workspace = {
+      id: scope.workspaceId,
+      status: WorkspaceStatus.Active,
+      user: access.actor,
+    };
+    const references = Object.keys(input.fields).some(
+      (id) =>
+        Object.hasOwn(definitions, id) &&
+        isSharedReferenceField(definitions[id]!)
+    );
+    const partial = references
+      ? await readPartialSyncScope(trx, workspace, scope.rootId)
+      : null;
     for (const [id, value] of Object.entries(input.fields)) {
       if (!Object.hasOwn(definitions, id)) return 'invalid' as const;
       const definition = definitions[id]!;
+      if (isSharedReferenceField(definition)) {
+        const previous = fields[id];
+        if (
+          !partial ||
+          (value && value.type !== 'string_array') ||
+          (previous && previous.type !== 'string_array')
+        )
+          return 'invalid' as const;
+        const old = previous?.value ?? [];
+        const requested = new Set(value?.value ?? []);
+        const choices = await readReferenceChoices(
+          trx,
+          workspace,
+          partial,
+          target,
+          definitions,
+          definition,
+          { only: [...new Set([...old, ...requested])] }
+        );
+        const allowed = new Set(choices.map(({ id: choiceId }) => choiceId));
+        const existing = new Set(old);
+        if (
+          [...requested].some(
+            (choiceId) => !existing.has(choiceId) && !allowed.has(choiceId)
+          )
+        )
+          return 'invalid' as const;
+        const next = [
+          ...old.filter(
+            (choiceId) => !allowed.has(choiceId) || requested.has(choiceId)
+          ),
+          ...[...requested].filter((choiceId) => !existing.has(choiceId)),
+        ];
+        if (next.length) fields[id] = { type: 'string_array', value: next };
+        else delete fields[id];
+        continue;
+      }
       if (
         !Object.hasOwn(sharedRecordFieldValueTypes, definition.type) ||
         (value && sharedRecordFieldValueTypes[definition.type] !== value.type)

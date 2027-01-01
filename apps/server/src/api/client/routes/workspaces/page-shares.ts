@@ -72,6 +72,7 @@ import {
   savePartialPageBody,
   savePartialRecord,
 } from '@colanode/server/lib/partial-share-edits';
+import { findSharedRecordChoices } from '@colanode/server/lib/partial-share-references';
 import { getPartialSyncScope } from '@colanode/server/lib/partial-sync';
 import { readResults } from '@colanode/server/lib/record-results';
 import { readAsPerson } from '@colanode/server/lib/static-site/access';
@@ -1752,6 +1753,35 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           message: 'This item ID cannot be reused.',
         });
       return result;
+    }
+  );
+
+  instance.get(
+    '/:pageId/shared-record/choices',
+    {
+      schema: {
+        params,
+        querystring: z.object({
+          rootId: z.string().min(1).max(30),
+          databaseId: z.string().min(1).max(30),
+          fieldId: z.string().min(1).max(100),
+          search: z
+            .string()
+            .trim()
+            .max(100)
+            .refine((value) => !value.includes('\0'))
+            .default(''),
+        }),
+      },
+    },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      return {
+        choices: await findSharedRecordChoices(request.workspace, {
+          ...request.query,
+          recordId: request.params.pageId,
+        }),
+      };
     }
   );
 

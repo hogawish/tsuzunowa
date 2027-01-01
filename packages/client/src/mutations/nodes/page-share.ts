@@ -145,6 +145,13 @@ type PageShareAction =
   | ({ action: 'edit-shared-record' } & SharedRecordPatch)
   | { action: 'read-shared-record'; rootId: string; databaseId: string }
   | {
+      action: 'shared-record-choices';
+      rootId: string;
+      databaseId: string;
+      fieldId: string;
+      search: string;
+    }
+  | {
       action: 'create-shared-child';
       rootId: string;
       childId: string;
@@ -211,6 +218,7 @@ export type PageShareMutationOutput =
   | { action: 'edit'; revision?: string; locked?: boolean }
   | { action: 'edit-shared-record'; revision: string }
   | { action: 'read-shared-record'; record: SharedRecordView }
+  | { action: 'shared-record-choices'; choices: NamedItem[] }
   | { action: 'create-shared-child'; id: string };
 
 declare module '@colanode/client/mutations' {
