@@ -196,7 +196,8 @@ fn zip_path(name: &str) -> Result<PathBuf> {
 }
 
 fn stage_zip(source: File, root: &Path, remaining: &mut u64, recycled: &mut bool) -> Result<()> {
-    let mut archive = ZipArchive::new(source).context("Read OneDrive ZIP")?;
+    let mut archive = ZipArchive::new(source)
+        .context("Cannot read this OneDrive ZIP. It may be damaged or incomplete.")?;
     ensure!(
         archive.len() <= INPUT_ENTRIES,
         "OneDrive ZIP has too many entries"
