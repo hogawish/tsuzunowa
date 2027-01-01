@@ -1,3 +1,4 @@
+/* global window, location */
 // Runs in the pages of a server, before anything of theirs.
 (() => {
   if (window !== window.top || location.origin !== '__ORIGIN__') return;
@@ -29,6 +30,8 @@
     host.releaseBuffer(shared);
     answer(data, bytes);
   });
+  window.tsuzunowaOneNote = ({ op, id, offset, length }) =>
+    ask(op, id, { offset, length });
   window.tsuzunowaMoves = Object.freeze({
     list: () => ask('list'),
     onArrive: (call) => {

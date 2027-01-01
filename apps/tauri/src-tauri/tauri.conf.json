@@ -25,6 +25,7 @@
     }
   },
   "bundle": {
+    "externalBin": ["binaries/tsuzunowa-onenote-import"],
     "active": true,
     "targets": ["nsis"],
     "license": "Apache-2.0",

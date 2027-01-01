@@ -74,7 +74,9 @@ export const SpaceSidebarDropdown = ({
   const [openVisibility, setOpenVisibility] = useState(false);
   const [openReferences, setOpenReferences] = useState(false);
   const [openImport, setOpenImport] = useState(false);
-  const [openTransferImport, setOpenTransferImport] = useState(false);
+  const [openTransferImport, setOpenTransferImport] = useState<
+    false | true | 'oneNote'
+  >(false);
 
   return (
     <Fragment>
@@ -99,6 +101,14 @@ export const SpaceSidebarDropdown = ({
               <Upload className="size-4" /> Import from Tsuzunowa
             </DropdownMenuItem>
           )}
+          {window.tsuzunowaOneNote &&
+            ['admin', 'editor'].includes(effectiveRole ?? '') && (
+              <DropdownMenuItem
+                onSelect={() => setOpenTransferImport('oneNote')}
+              >
+                <Upload className="size-4" /> Import from OneNote
+              </DropdownMenuItem>
+            )}
           <DropdownMenuSeparator />
           {onTogglePin && (
             <DropdownMenuItem onSelect={onTogglePin}>
@@ -223,6 +233,7 @@ export const SpaceSidebarDropdown = ({
       )}
       {openTransferImport && (
         <TsuzunowaImportDialog
+          oneNote={openTransferImport === 'oneNote'}
           parentId={space.id}
           onClose={() => setOpenTransferImport(false)}
         />

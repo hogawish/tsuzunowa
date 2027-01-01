@@ -13,6 +13,7 @@ name = "tsuzunowa_lib"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+tempfile = "3"
 base64 = "0.22"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
 serde = { version = "1", features = ["derive"] }

@@ -7,6 +7,7 @@ mod handoff;
 mod label;
 mod list;
 mod mark;
+mod onenote;
 mod place;
 mod places;
 mod server;
@@ -391,6 +392,7 @@ pub fn run() {
     let is_asked = std::env::args().skip(1).any(|arg| arg == START);
     let handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
+            onenote::onenote,
             data_folder,
             database_open,
             database_query,
@@ -474,6 +476,7 @@ pub fn run() {
             Ok(())
         })
         .manage(Databases::default())
+        .manage(onenote::Session::default())
         .manage(Place::starting(is_asked.then_some(Go::Create)))
         .manage(list::Lists::default())
         .on_page_load(|webview, load| {

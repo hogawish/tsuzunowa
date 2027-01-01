@@ -21,6 +21,7 @@ pub enum Ask {
         library: bool,
     },
     OpenLibrary,
+    OneNote,
     Folder,
 }
 
@@ -43,7 +44,7 @@ unsafe fn choose(owner: HWND, ask: &Ask) -> Result<Option<PathBuf>> {
     unsafe {
         let class = match ask {
             Ask::Save { .. } => &FileSaveDialog,
-            Ask::OpenLibrary | Ask::Folder => &FileOpenDialog,
+            Ask::OpenLibrary | Ask::OneNote | Ask::Folder => &FileOpenDialog,
         };
         let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
         if matches!(ask, Ask::Folder) {
@@ -52,6 +53,13 @@ unsafe fn choose(owner: HWND, ask: &Ask) -> Result<Option<PathBuf>> {
         }
         if let Ask::Save { name, .. } = ask {
             dialog.SetFileName(&HSTRING::from(name))?;
+        }
+        if matches!(ask, Ask::OneNote) {
+            dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM)?;
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                pszName: w!("OneNote export"),
+                pszSpec: w!("*.zip"),
+            }])?;
         }
         if matches!(ask, Ask::OpenLibrary | Ask::Save { library: true, .. }) {
             dialog.SetFileTypes(&[COMDLG_FILTERSPEC {

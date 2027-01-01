@@ -434,7 +434,7 @@ fn is_node_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(is_plain)
 }
 
-fn read_part(path: &Path, asked: &Value) -> Result<Vec<u8>, String> {
+pub(crate) fn read_part(path: &Path, asked: &Value) -> Result<Vec<u8>, String> {
     let offset = asked["offset"].as_u64().ok_or("There is no offset.")?;
     let length = asked["length"].as_u64().ok_or("There is no length.")?;
     if length > MOST_BYTES {

@@ -62,7 +62,9 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
   const [shareScope, setShareScope] = useState<string | null>(null);
   const [showUnusedImages, setShowUnusedImages] = useState(false);
   const [showImport, setShowImport] = useState(false);
-  const [showTransferImport, setShowTransferImport] = useState(false);
+  const [showTransferImport, setShowTransferImport] = useState<
+    false | true | 'oneNote'
+  >(false);
   const [comparison, setComparison] = useState<string | null>(null);
   const [showMove, setShowMove] = useState(false);
   const app = useApp();
@@ -112,6 +114,13 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
             {canEdit && !page.publicationId && (
               <DropdownMenuItem onSelect={() => setShowTransferImport(true)}>
                 <FileInput className="size-4" /> Import from Tsuzunowa
+              </DropdownMenuItem>
+            )}
+            {window.tsuzunowaOneNote && canEdit && !page.publicationId && (
+              <DropdownMenuItem
+                onSelect={() => setShowTransferImport('oneNote')}
+              >
+                <FileInput className="size-4" /> Import from OneNote
               </DropdownMenuItem>
             )}
             {canCompare && (
@@ -271,6 +280,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
       )}
       {showTransferImport && (
         <TsuzunowaImportDialog
+          oneNote={showTransferImport === 'oneNote'}
           parentId={page.id}
           onClose={() => setShowTransferImport(false)}
         />

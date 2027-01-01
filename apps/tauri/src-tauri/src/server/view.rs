@@ -749,6 +749,7 @@ unsafe fn prepare(
 
         let scripts = [include_str!("moves.js"), include_str!("shell.js")].join("\n");
         let scripts = scripts.replace("__ORIGIN__", &server.origin);
+        let onenote = crate::onenote::Session::default();
         page.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |page, args| {
                 let (Some(page), Some(args)) = (page, args) else {
@@ -781,6 +782,17 @@ unsafe fn prepare(
                 let Some(call) = request["moves"].as_u64().filter(|_| !is_own) else {
                     return Ok(());
                 };
+                if request["op"]
+                    .as_str()
+                    .is_some_and(|op| op.starts_with("one"))
+                {
+                    let result = app
+                        .get_webview_window(&window)
+                        .and_then(|w| w.hwnd().ok())
+                        .ok_or_else(|| "The window closed.".to_owned())
+                        .and_then(|owner| onenote.answer(owner, &request));
+                    return reply(&page, &environment, call, result);
+                }
                 let number = shown.load(Ordering::Relaxed);
                 let is_new = asked.swap(number, Ordering::Relaxed) != number;
                 let state = app.state::<State>();

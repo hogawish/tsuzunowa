@@ -30,6 +30,7 @@ import {
   describeCounts,
   summarizeNotes,
 } from '@colanode/ui/lib/transfer/messages';
+import { convertOneNote } from '@colanode/ui/lib/transfer/onenote';
 import {
   outsideReferences,
   planTransfer,
@@ -75,10 +76,12 @@ const saveReport = (result: ImportResult) => {
 };
 
 export const TsuzunowaImportDialog = ({
+  oneNote = false,
   parentId,
   database,
   onClose,
 }: {
+  oneNote?: boolean;
   parentId: string;
   /** The database it was opened from, which can take the rows of the file. */
   database?: LocalDatabaseNode;
@@ -153,11 +156,20 @@ export const TsuzunowaImportDialog = ({
   const ambiguous = plan?.into?.ambiguous ?? [];
   const missingColumns = countMissingColumns(plan?.notes ?? []);
   const notes = useMemo(
-    () => summarizeNotes([...(plan?.notes ?? []), ...bodyNotes]),
-    [plan, bodyNotes]
+    () =>
+      summarizeNotes(
+        [...(plan?.notes ?? []), ...bodyNotes],
+        oneNote
+          ? {
+              'source-content-omitted':
+                'Some OneNote sections or content were skipped. Check the details before importing.',
+            }
+          : {}
+      ),
+    [plan, bodyNotes, oneNote]
   );
 
-  const open = async (file: File | undefined) => {
+  const open = async (file: File | Uint8Array | undefined) => {
     setOpened(null);
     setColumns(new Map());
     setError(null);
@@ -165,11 +177,15 @@ export const TsuzunowaImportDialog = ({
     setStatus('Checking the file…');
     try {
       const limit = transferLimits.fileBytes + transferLimits.manifestBytes;
-      if (file.size > limit)
+      if (!(file instanceof Uint8Array) && file.size > limit)
         throw new Error(
           `This file is ${formatMegabytes(file.size)}. The limit is ${formatMegabytes(limit)}.`
         );
-      const archive = readTransfer(new Uint8Array(await file.arrayBuffer()));
+      const archive = readTransfer(
+        file instanceof Uint8Array
+          ? file
+          : new Uint8Array(await file.arrayBuffer())
+      );
       const { manifest } = archive;
       const [found, users] = await Promise.all([
         findLocalNodes(userId, outsideReferences(manifest)),
@@ -192,6 +208,23 @@ export const TsuzunowaImportDialog = ({
     }
   };
 
+  const convert = async (folder: boolean) => {
+    if (running.current) return;
+    const controller = new AbortController();
+    running.current = controller;
+    setError(null);
+    try {
+      const bytes = await convertOneNote(folder, controller.signal, setStatus);
+      running.current = null;
+      if (bytes && !controller.signal.aborted) await open(bytes);
+    } catch (cause) {
+      if (!controller.signal.aborted)
+        setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      running.current = null;
+      setStatus(null);
+    }
+  };
   const start = async () => {
     if (!opened || !plan) return;
     const controller = new AbortController();
@@ -237,21 +270,54 @@ export const TsuzunowaImportDialog = ({
         }}
       >
         <DialogHeader>
-          <DialogTitle>Import from Tsuzunowa</DialogTitle>
+          <DialogTitle>
+            {oneNote ? 'Import from OneNote' : 'Import from Tsuzunowa'}
+          </DialogTitle>
           <DialogDescription>
-            Choose a Tsuzunowa file, made with Export page or from the selected
-            rows of a table. Everything in it is created anew; no page or row
-            that exists is changed. You become the author of everything in it,
-            and roles, sharing, comments and history do not come along.
+            {oneNote ? (
+              <>
+                Choose an exported notebook. Conversion runs on this device.{' '}
+                <a
+                  className="underline"
+                  href="https://github.com/hogawish/tsuzunowa/blob/main/docs/onenote-import.md"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  How to export from OneNote
+                </a>
+              </>
+            ) : (
+              <>
+                Choose a Tsuzunowa file, made with Export page or from the
+                selected rows of a table. Everything in it is created anew; no
+                page or row that exists is changed. You become the author of
+                everything in it, and roles, sharing, comments and history do
+                not come along.
+              </>
+            )}
           </DialogDescription>
         </DialogHeader>
-        <input
-          aria-label="Tsuzunowa file"
-          type="file"
-          accept=".zip,application/zip"
-          disabled={busy || started}
-          onChange={(event) => void open(event.target.files?.[0])}
-        />
+        {oneNote ? (
+          !opened &&
+          !busy && (
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => void convert(false)}>
+                Choose ZIP
+              </Button>
+              <Button variant="outline" onClick={() => void convert(true)}>
+                Choose folder
+              </Button>
+            </div>
+          )
+        ) : (
+          <input
+            aria-label="Tsuzunowa file"
+            type="file"
+            accept=".zip,application/zip"
+            disabled={busy || started}
+            onChange={(event) => void open(event.target.files?.[0])}
+          />
+        )}
         {manifest && counts && (
           <div className="space-y-3">
             <p>

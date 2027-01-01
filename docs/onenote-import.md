@@ -1,5 +1,13 @@
 # Import a OneNote notebook into Tsuzunowa
 
+In the Windows desktop app, open a space or page menu and choose **Import from OneNote**. Pick the exported ZIP or folder. Check the list of skipped sections before choosing Import. Conversion is local. Importing into a connected workspace sends the imported content to its server.
+
+Choose an unencrypted notebook with its original index and section files. Limits are 576 MB per ZIP, 5,000 items in total and 512 MB of attachments. No readable sections means no import. A partial import can omit damaged or encrypted sections.
+
+Tsuzunowa is not affiliated with or endorsed by Microsoft.
+
+## Export and command-line conversion
+
 Use the local converter to make a Tsuzunowa transfer ZIP. It reads your files on the computer that runs it. It does not sign into Microsoft or upload anything.
 
 1. For a personal notebook, download the notebook export ZIP from OneNote or download the parent folder containing the notebook from personal OneDrive. For a work or school notebook, open it in OneNote for Windows and choose **File → Save a Copy → This PC**. Keep the entire resulting notebook folder together, including its `.onetoc2` index and its `.one` sections.

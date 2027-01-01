@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
-import { expect, it } from 'vitest';
+import { expect, it, vi, afterEach } from 'vitest';
 
 import { generateId, IdType } from '@colanode/core';
 import { applyTransfer } from '@colanode/ui/lib/transfer/apply';
 import type { TransferManifest } from '@colanode/ui/lib/transfer/format';
 import { summarizeNotes } from '@colanode/ui/lib/transfer/messages';
+import { convertOneNote } from '@colanode/ui/lib/transfer/onenote';
 import { planTransfer, previewBodies } from '@colanode/ui/lib/transfer/plan';
 import { readTransfer } from '@colanode/ui/lib/transfer/read';
 
@@ -19,6 +20,71 @@ const fixture = (name: string) =>
   new Uint8Array(
     readFileSync(resolve('test', 'fixtures', 'onenote', `${name}.zip`))
   );
+
+afterEach(() => vi.unstubAllGlobals());
+
+it.each(['personal', 'company', 'indent'])(
+  'previews and imports the desktop output for %s',
+  async (name) => {
+    const data = fixture(name);
+    const ask = vi.fn(async (request: { op: string }) => {
+      switch (request.op) {
+        case 'oneZip':
+          return 'token';
+        case 'oneStatus':
+          return data.length;
+        case 'oneRead':
+          return data.buffer;
+      }
+    });
+    vi.stubGlobal('tsuzunowaOneNote', ask);
+    const bytes = await convertOneNote(
+      false,
+      new AbortController().signal,
+      vi.fn()
+    );
+    expect(ask).toHaveBeenLastCalledWith({ op: 'oneClose', id: 'token' });
+    const workspace = new TransferWorkspace(
+      generateId(IdType.Workspace),
+      'https://target.example.test'
+    );
+    workspace.connect();
+    const archive = readTransfer(bytes!);
+    const plan = makePlan(archive, workspace.id);
+    if (name === 'indent')
+      expect(summarizeNotes(plan.notes)[0]?.places).toContain(
+        'Nested · Outline indentation'
+      );
+    const result = await applyTransfer(archive, plan, {
+      userId: 'me',
+      accountId: 'account',
+    });
+    expect(result.failures).toEqual([]);
+    expect(workspace.children('space', 'page')).toHaveLength(1);
+  }
+);
+
+it.each(['stop', 'oversize', 'broken'])(
+  'releases the native job after %s',
+  async (reason) => {
+    const controller = new AbortController();
+    const ask = vi.fn(async ({ op }: { op: string }) => {
+      if (op === 'oneFolder') return 'token';
+      if (op === 'oneStatus') {
+        if (reason === 'stop') controller.abort();
+        if (reason === 'broken')
+          throw new Error('No readable OneNote sections.');
+        return reason === 'oversize' ? 577 * 1024 * 1024 : 1;
+      }
+    });
+    vi.stubGlobal('tsuzunowaOneNote', ask);
+    await expect(
+      convertOneNote(true, controller.signal, vi.fn())
+    ).rejects.toThrow();
+    expect(ask).toHaveBeenLastCalledWith({ op: 'oneClose', id: 'token' });
+    expect(ask.mock.calls.some(([req]) => req.op === 'oneRead')).toBe(false);
+  }
+);
 
 const makePlan = (
   archive: ReturnType<typeof readTransfer>,

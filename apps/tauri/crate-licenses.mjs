@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const FILE = /^(licen[cs]e|copying|unlicense|copyright|notice)([-_.].*)?$/i;
-const own = ['tsuzunowa'];
+const own = ['tsuzunowa', 'tsuzunowa-onenote-import'];
 const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const clean = (text) => text.replace(/\r\n?/g, '\n').trim();
 
@@ -26,7 +26,10 @@ const readPackages = (folder) =>
   ).packages;
 
 const packages = new Map(
-  readPackages('src-tauri').map((part) => [part.id, part])
+  [
+    ...readPackages('src-tauri'),
+    ...readPackages('../../scripts/onenote-import'),
+  ].map((part) => [part.id, part])
 );
 const crates = [...packages.values()]
   .filter(({ name }) => !own.includes(name))
@@ -74,7 +77,7 @@ const standardText = (crate) => {
 const groups = new Map();
 for (const crate of crates) {
   const text = crate.text || standardText(crate);
-  const name = `${crate.name} ${crate.version} (${crate.license}) ${crate.repository ?? ''}`;
+  const name = `${crate.name} ${crate.version} (${crate.license}) ${crate.repository ?? ''}\nSource: https://crates.io/crates/${crate.name}/${crate.version}/download`;
   groups.set(text, [...(groups.get(text) ?? []), name.trim()]);
 }
 const line = '='.repeat(78);
