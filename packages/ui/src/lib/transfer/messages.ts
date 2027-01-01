@@ -32,6 +32,12 @@ const messages: Record<ImportNoteCode, string> = {
     'Formatting the editor does not allow together, such as bold inside code, is left out. The text is kept.',
   'body-adjusted':
     'Blocks that break the rules of the editor are completed with an empty line, or kept as plain paragraphs.',
+  'source-layout-flattened':
+    'List markers, note tags, indentation or table layout are left out. The text is kept.',
+  'source-content-omitted':
+    'Some source content, such as handwriting or equations, is left out.',
+  'source-link-unresolved':
+    'Links with an unavailable target or unsupported address are left out. Their text is kept.',
   'person-not-linked':
     'People who are not in this workspace are kept by name in a text column.',
   'record-not-linked':
