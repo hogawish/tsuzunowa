@@ -1,5 +1,5 @@
 // Modified in the Tsuzunowa fork.
-import { Copy, Settings, Trash2 } from 'lucide-react';
+import { Copy, Lock, LockOpen, Settings, Trash2 } from 'lucide-react';
 import { Fragment, useState } from 'react';
 
 import { LocalRecordNode } from '@colanode/client/types';
@@ -20,7 +20,7 @@ import {
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useDuplicateNode } from '@colanode/ui/hooks/use-duplicate-node';
-
+import { usePageLock } from '@colanode/ui/hooks/use-page-lock';
 interface RecordSettingsProps {
   record: LocalRecordNode;
   role: NodeRole;
@@ -30,9 +30,14 @@ export const RecordSettings = ({ record, role }: RecordSettingsProps) => {
   const workspace = useWorkspace();
   const [showDeleteDialog, setShowDeleteModal] = useState(false);
   const deleteNode = useNodeDelete();
-  const canDelete =
+  const setLocked = usePageLock(record);
+  const canEdit =
     !record.publicationId &&
     (record.createdBy === workspace.userId || hasNodeRole(role, 'editor'));
+  const canDelete =
+    canEdit &&
+    !record.locked &&
+    (record.createdBy === workspace.userId || hasNodeRole(role, 'admin'));
   // Adding a record to a database takes the role of an editor.
   const canDuplicate = !record.publicationId && hasNodeRole(role, 'editor');
   const duplicate = useDuplicateNode();
@@ -48,6 +53,19 @@ export const RecordSettings = ({ record, role }: RecordSettingsProps) => {
         <DropdownMenuContent side="bottom" className="mr-2 w-80">
           <DropdownMenuLabel>{record.name}</DropdownMenuLabel>
           <PageExportMenuItem />
+          {canEdit && (
+            <DropdownMenuItem
+              className="flex items-center gap-2 cursor-pointer"
+              onSelect={() => setLocked(!record.locked)}
+            >
+              {record.locked ? (
+                <LockOpen className="size-4" />
+              ) : (
+                <Lock className="size-4" />
+              )}
+              {record.locked ? 'Unlock page' : 'Lock page'}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             className="flex items-center gap-2 cursor-pointer"
@@ -69,7 +87,7 @@ export const RecordSettings = ({ record, role }: RecordSettingsProps) => {
             disabled={!canDelete}
           >
             <Trash2 className="size-4" />
-            Delete
+            {canEdit && record.locked ? 'Delete (unlock first)' : 'Delete'}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuLabel>Created by</DropdownMenuLabel>

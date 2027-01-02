@@ -263,3 +263,25 @@ describe('table selected-row actions', () => {
     expect(state.execute).not.toHaveBeenCalled();
   });
 });
+
+it('skips only locked rows and reports their count', async () => {
+  render(
+    <TableBulkActions
+      records={[records[0]!, { ...records[1]!, locked: true }]}
+      clearSelection={state.clear}
+    />
+  );
+  fireEvent.click(screen.getByText('Edit selected'));
+  fireEvent.change(screen.getByLabelText('Field to edit'), {
+    target: { value: 'status' },
+  });
+  fireEvent.change(screen.getByLabelText('New value'), {
+    target: { value: 'done' },
+  });
+  fireEvent.click(screen.getByText('Apply to 2 rows'));
+  await waitFor(() => expect(state.execute).toHaveBeenCalledOnce());
+  expect(state.execute.mock.calls[0]![0].recordIds).toEqual(['0']);
+  expect(JSON.stringify(state.success.mock.calls)).toContain(
+    'Skipped 1 row (locked).'
+  );
+});

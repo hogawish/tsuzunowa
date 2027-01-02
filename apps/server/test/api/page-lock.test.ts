@@ -25,6 +25,7 @@ const app = buildTestApp();
 afterAll(() => app.close());
 
 const locked = {
+  locked: true,
   message:
     'Nothing was written. This page is locked. Ask someone who can edit it to unlock it in the app before writing to it.',
 };

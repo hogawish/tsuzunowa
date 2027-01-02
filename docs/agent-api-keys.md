@@ -356,16 +356,18 @@ Reading the revision again does not help here. Someone who manages the Space
 has to restore it first. Restoring changes the revisions, so read again before
 writing. Reading an archive works as before.
 
-Every write to a locked page itself gets status 409 too: to its body, adding a
-file to its body, and its name.
+Writing to a locked page or record returns status 409. This includes changes
+to the body, attachments, name and record values. A batch that tries to
+change a locked record fails as a whole.
 
 ```json
 {
+  "locked": true,
   "message": "Nothing was written. This page is locked. Ask someone who can edit it to unlock it in the app before writing to it."
 }
 ```
 
-An agent cannot lock or unlock a page. Reading a locked page, its body or the
+An agent cannot lock or unlock a page or record. Reading a locked page or record, its body or the
 list it is in says `"locked": true`, so an agent can tell before it writes. Pages
 and other things inside a locked page have a lock of their own, or none, and can
 be created and written as usual.

@@ -12,7 +12,7 @@ import {
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import type { DatabaseSchema, SelectNode } from '@colanode/server/data/schema';
-import { treeRole } from '@colanode/server/lib/agent-keys';
+import { refuseLockedPage, treeRole } from '@colanode/server/lib/agent-keys';
 import { isArchived } from '@colanode/server/lib/archive-filter';
 import { mapNode, persistNodeUpdate } from '@colanode/server/lib/nodes';
 import {
@@ -121,6 +121,7 @@ export const changeAgentRecords = async (
       outcomes.push({ id, status: 'unavailable' });
       continue;
     }
+    refuseLockedPage(row);
     if (archived.has(id)) {
       outcomes.push({ id, status: 'archived' });
       continue;
@@ -234,6 +235,7 @@ export const readAgentRecords = async (
     const item = {
       id: row.id,
       name: record.name,
+      ...(record.locked ? { locked: true } : {}),
       revision: row.revision,
       ...(row.archived ? { archived: true } : {}),
       fields: record.fields,

@@ -340,3 +340,35 @@ it('refuses other Spaces, keys that only read, and archived databases', async ()
   ).toBe(409);
   expect((await attributes(rows[0]!.id)).name).toBe('A');
 });
+
+it('rejects locked record writes and rolls back earlier changes in the batch', async () => {
+  const { id, rows } = await seed(['A', 'B']);
+  const target = rows[1]!.id;
+  await updateNode({
+    nodeId: target,
+    userId: agent.userId,
+    workspaceId: agent.workspaceId,
+    updater: (current) =>
+      current.type === 'record' ? { ...current, locked: true } : null,
+  });
+  const { items } = await read(id);
+  expect(items.find((item) => item.id === target)).toMatchObject({
+    locked: true,
+  });
+  const response = await agent.write('PATCH', id + '/records', {
+    records: rows.map((row) => ({
+      id: row.id,
+      expectedRevision: items.find((item) => item.id === row.id)!.revision,
+      values: { Hours: 3 },
+    })),
+  });
+  expect(response.statusCode, response.body).toBe(409);
+  expect(response.json()).toMatchObject({ locked: true });
+  expect((await attributes(rows[0]!.id)).fields).toEqual({});
+  const body = await agent.write('POST', target + '/body/append', {
+    expectedRevision: null,
+    text: 'Change',
+  });
+  expect(body.statusCode, body.body).toBe(409);
+  expect(body.json()).toMatchObject({ locked: true });
+});

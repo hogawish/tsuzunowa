@@ -35,6 +35,7 @@ export const RecordProvider = ({
   const archived = !!useContext(NodeContext)?.archived;
 
   const canEdit =
+    !record.locked &&
     !record.publicationId &&
     !archived &&
     (database.shared

@@ -454,7 +454,10 @@ export class AgentLockedError extends Error {
  * it is, and has a lock of its own.
  */
 export const refuseLockedPage = (leaf: SelectNode) => {
-  if (leaf.attributes.type === 'page' && leaf.attributes.locked)
+  if (
+    (leaf.attributes.type === 'page' || leaf.attributes.type === 'record') &&
+    leaf.attributes.locked
+  )
     throw new AgentLockedError();
 };
 

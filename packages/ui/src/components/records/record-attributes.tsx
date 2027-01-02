@@ -13,7 +13,7 @@ import { useKeptValues } from '@colanode/ui/hooks/use-kept-values';
 import { findKeptCell, findKeptTitle } from '@colanode/ui/lib/kept-values';
 import { isRecordFieldEmpty } from '@colanode/ui/lib/records';
 
-export const RecordAttributes = () => {
+export const RecordAttributes = ({ badge }: { badge?: React.ReactNode }) => {
   const database = useDatabase();
   const record = useRecord();
   const keptValues = useKeptValues(record.id, !database.shared);
@@ -23,7 +23,8 @@ export const RecordAttributes = () => {
     <div className="flex flex-col gap-2">
       <div className="flex flex-row gap-2">
         <RecordAvatar />
-        <RecordName hugsText={!!keptTitle} />
+        <RecordName hugsText={!!keptTitle || !!badge} />
+        {badge}
         {keptTitle && (
           <KeptValueMark
             choice={keptTitle}
