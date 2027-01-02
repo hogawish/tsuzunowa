@@ -175,9 +175,16 @@ same one, or a later one. Then:
    sudo tsuzunowa-backup restore
    ```
 
-   If it is interrupted, run it again. It goes on with the attachments that are
-   missing. It never writes over a server that holds data, and it ends by
-   comparing every table and every attachment with the backup.
+   If it stops for any reason, run the same command again, also when it was
+   almost done. It goes on from where it was. Start the server only after it says
+   `Restored`.
+
+   It compares the row count of every table and the checksum of every attachment
+   with the backup. It never writes over a server that holds data. It goes on
+   only with what an earlier attempt marked as its own, in a comment on the
+   database. Until the end, that database may be called
+   `tsuzunowa_restore_in_progress`. If the command refuses to go on, it has
+   changed nothing that was there, and says what it found.
 
 5. If you [keep a list of suspended accounts](../../docs/account-suspension.md#keep-a-list-outside-the-database)
    in `/var/backups/tsuzunowa/suspended-accounts.txt`, it came back with the
