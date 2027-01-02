@@ -252,6 +252,7 @@ const cases: Record<
       'page:Folder/database:Board|',
       'page:Folder/database:Board/record:Row A|Text A',
       'page:Folder/database:Board/record:Row B|Text B',
+      'page:Folder/page:Board|About',
     ],
   },
   'the table has another name': {
@@ -266,6 +267,7 @@ const cases: Record<
       'page:Folder/database:Board|',
       'page:Folder/database:Board/record:Row A|Text A',
       'page:Folder/database:Board/record:Row B|Text B',
+      'page:Folder/page:Board|About',
     ],
   },
   'the rows are in a folder named after the table': {
@@ -280,6 +282,7 @@ const cases: Record<
       'page:Folder/database:Board|',
       'page:Folder/database:Board/record:Row A|Text A',
       'page:Folder/database:Board/record:Row B|Text B',
+      'page:Folder/page:Board|About',
     ],
   },
   'two databases of one name in a folder': {
@@ -336,6 +339,145 @@ const cases: Record<
     ],
   },
 };
+
+/** What the plan holds of the items of this name, with values by column. */
+const held = async (t: TestContext, exports: Files[], name: string) =>
+  (await planned(t, exports))
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          place: string;
+          values?: [string, string][];
+          text: string;
+        }
+    )
+    .filter(({ place }) => place.includes(name))
+    .map(({ place, values, text }) => ({
+      place: place.slice(place.indexOf('/page:')).replace('/page:Trial', ''),
+      values: values?.map(([column, value]) => `${column}=${value}`).sort(),
+      text,
+    }));
+
+test('tables of one ID in two folders stay two tables', async (t) => {
+  const files = {
+    ...folder,
+    [`Other ${id('8')}.html`]: page('Other', ''),
+    [`Folder/Board ${id('1')}_all.csv`]:
+      'Name,Status,Owner,Note\nRow A,Open,Ann,n1\nRow B,Done,Bob,n2\n',
+    [`Other/Board ${id('1')}_all.csv`]: 'Name,Note\nRow A,n1\nRow B,n2\n',
+    [`Folder/Board ${id('1')}.html`]: page('Board', ''),
+    [`Folder/Board/Row A ${id('2')}.html`]: page('Row A', '<p>Text A</p>'),
+    [`Folder/Board/Row B ${id('3')}.html`]: page('Row B', '<p>Text B</p>'),
+  };
+  for (const renamed of [false, true]) {
+    const input = renamed
+      ? Object.fromEntries(
+          Object.entries(files).map(([path, content]) => [
+            path.replace(/\/Board (.*csv)$/, '/Table name $1'),
+            content,
+          ])
+        )
+      : files;
+    const inFolder = (await held(t, [input], 'page:Folder')).filter(
+      ({ place }) => place.includes('database:')
+    );
+    assert.deepEqual(
+      inFolder.map(({ place, values, text }) => [
+        place.split('/').slice(2).join('/'),
+        values,
+        text,
+      ]),
+      [
+        ['database:Board', undefined, ''],
+        [
+          'database:Board/record:Row A',
+          ['Note=n1', 'Owner=Ann', 'Status=Open'],
+          'Text A',
+        ],
+        [
+          'database:Board/record:Row B',
+          ['Note=n2', 'Owner=Bob', 'Status=Done'],
+          'Text B',
+        ],
+      ],
+      'renamed ' + renamed
+    );
+    const name = renamed ? 'Table name' : 'Board';
+    const elsewhere = (await held(t, [input], 'page:Other')).filter(
+      ({ place }) => place.includes('database:')
+    );
+    assert.deepEqual(
+      elsewhere.map(({ place, values, text }) => [
+        place.split('/').slice(2).join('/'),
+        values,
+        text,
+      ]),
+      [
+        ['database:' + name, undefined, ''],
+        [`database:${name}/record:Row A`, ['Note=n1'], ''],
+        [`database:${name}/record:Row B`, ['Note=n2'], ''],
+      ],
+      'renamed ' + renamed
+    );
+  }
+});
+
+test('the two files of one table are still one table', async (t) => {
+  const plan = await held(
+    t,
+    [
+      {
+        ...folder,
+        [`Folder/Board ${id('1')}.html`]: page('Board', ''),
+        [`Folder/Table name ${id('1')}.csv`]: 'Name,Status\nRow A,Open\n',
+        [`Folder/Table name ${id('1')}_all.csv`]:
+          'Name,Status,Note\nRow A,Open,n1\nRow B,Done,n2\n',
+      },
+    ],
+    'record:'
+  );
+  assert.deepEqual(
+    plan.map(({ values }) => values),
+    [
+      ['Note=n1', 'Status=Open'],
+      ['Note=n2', 'Status=Done'],
+    ]
+  );
+});
+
+test('the text on the page of a database is kept beside it', async (t) => {
+  const reference = (name: string) =>
+    `<a href="${encodeURIComponent(`${name} ${id('1')}_all.csv`)}"><code>${name} ${id('1')}_all.csv</code></a><br/>` +
+    '<div><b>Metadata: Filters &amp; Sorts</b><br/>The following filters and sorts are applied to the database<table><tbody><tr><th>Property name</th><th>Type</th><th>Condition</th></tr><tr><td>Status</td><td>Filter</td><td></td></tr></tbody></table></div>';
+  for (const name of ['Table name', 'Board']) {
+    const files = (text: string) => ({
+      ...folder,
+      [`Folder/Board ${id('1')}.html`]: page(
+        'Board',
+        text + `<div class="page-body">${reference(name)}</div>`
+      ),
+      [`Folder/${name} ${id('1')}_all.csv`]: table,
+      ...rows('Folder/Board'),
+    });
+    const boards = async (text: string) =>
+      (await held(t, [files(text)], ':Board')).map(
+        ({ place, text }) =>
+          place.split('/').slice(2).join('/') + '|' + text.trim()
+      );
+    const database = [
+      'database:Board/record:Row A|Text A',
+      'database:Board/record:Row B|Text B',
+      'database:Board|',
+    ];
+    assert.deepEqual(
+      (await boards('<h2>Guide</h2><p>How to use this</p>')).sort(),
+      [...database, 'page:Board|Guide How to use this'].sort(),
+      name
+    );
+    // The export writes the reference itself. It is not a text of the page.
+    assert.deepEqual((await boards('')).sort(), database.sort(), name);
+  }
+});
 
 /** Whether the pages in Folder/Board became the rows of a table beside it. */
 const joined = async (

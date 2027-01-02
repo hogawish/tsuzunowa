@@ -198,6 +198,64 @@ export function readDatabaseEmbeds(
 }
 
 /**
+ * Whether the page of a database holds anything besides the database. A
+ * database has no document, so that is kept on a page beside it. Where the
+ * export wrote the database into the page, or a reference to its table, the
+ * fragment is changed to show the database there.
+ */
+export function readDatabasePage(
+  fragment: DocumentFragment,
+  database: { path: string; columns?: string[] }
+) {
+  const id = notionId(stem(database.path));
+  const isOwn = (node: Element) => {
+    if (node.tagName === 'TABLE') {
+      const owner = notionId(node.closest('[id]')?.id ?? '');
+      return (
+        (!owner || owner === id) &&
+        Array.from((node as HTMLTableElement).rows[0]?.cells ?? []).every(
+          (cell) => database.columns?.includes(text(cell))
+        )
+      );
+    }
+    const link =
+      node.tagName === 'A' ? node : node.querySelector(':scope > a[href]');
+    const target = linkedDatabase(
+      database.path,
+      link?.getAttribute('href') ?? ''
+    );
+    return (
+      !!id &&
+      target.databaseId === id &&
+      (node.tagName !== 'A' ||
+        (/\.csv$/i.test(target.path ?? '') && holdsOnly(node, ['CODE'])))
+    );
+  };
+  for (const node of Array.from(
+    fragment.querySelectorAll(
+      `table.collection-content,${databaseEmbedSelector},a[href]`
+    )
+  )) {
+    if (!fragment.contains(node) || !isOwn(node)) continue;
+    const parent = node.parentElement;
+    // Notion writes the filters of the database after the reference.
+    for (const sibling of Array.from(parent?.children ?? []))
+      if (sibling.tagName === 'DIV' && readSettings(sibling)) sibling.remove();
+    parent?.querySelector(':scope > h4.collection-title')?.remove();
+    const shown = node.ownerDocument.createElement('div');
+    shown.setAttribute('data-notion-import-database', database.path);
+    shown.setAttribute('data-notion-import-database-view', '');
+    node.replaceWith(shown);
+  }
+  return (
+    !!fragment.textContent?.trim() ||
+    !!fragment.querySelector(
+      'img,video,audio,iframe,embed,object,table,hr,input,a[href]'
+    )
+  );
+}
+
+/**
  * Finds the database behind each embedded one by its ID. The linked path is
  * not used: it often names an HTML file the export does not contain, while
  * the CSV with the same ID is there.

@@ -71,6 +71,7 @@ import {
   placeDatabasesAtHome,
   planDatabaseEmbeds,
   readDatabaseEmbeds,
+  readDatabasePage,
   resolveDatabaseEmbeds,
   savedSorts,
   type DatabaseEmbed,
@@ -122,6 +123,7 @@ import {
   folderIndex,
   linkedDatabaseOwner,
   archiveLinkId,
+  databasePagesById,
   linkedNotionId,
   matchLinkedDatabase,
   notionCsvFolderStem,
@@ -164,6 +166,8 @@ type Item = NotionImportRow & {
   row?: boolean;
   /** The page has text, media or pages of its own. */
   hasContent?: boolean;
+  /** The database whose page held this text. */
+  textOf?: { path: string; columns?: string[] };
   /** Added beside the rows of the table, one of which may be the same row. */
   possibleDuplicate?: boolean;
   /** The address of a title that is one link. */
@@ -1210,6 +1214,21 @@ async function planWithDocument(
       byStem.has(full) && byStem.get(full) !== item ? null : item
     );
   }
+  const pageNamed = (path: string) =>
+    byStem.has(stem(path))
+      ? byStem.get(stem(path))
+      : byStem.get(notionCsvFolderStem(path));
+  // The page of a database and its table can have different names.
+  const pagesById = databasePagesById(
+    [...archive.keys()].filter(
+      (path) =>
+        /\.csv$/i.test(path) &&
+        !excluded(path) &&
+        !explicitAttachments.has(path)
+    ),
+    pageNamed,
+    (id) => bodiesByNotionId.get(id)
+  );
   const csvTables: CsvTable<Item>[] = [];
   for (const [path, entry] of archive) {
     if (
@@ -1226,16 +1245,9 @@ async function planWithDocument(
       !explicitAttachments.has(main)
     )
       continue;
-    const full = stem(path);
-    const localCompanion = byStem.has(full)
-      ? byStem.get(full)
-      : byStem.get(notionCsvFolderStem(path));
-    // The page of a database and its table can have different names.
-    const identified = bodiesByNotionId.get(archiveDatabaseId(path) ?? '');
+    const localCompanion = pageNamed(path);
     const companion =
-      localCompanion === null
-        ? null
-        : (localCompanion ?? (identified?.row ? undefined : identified));
+      localCompanion === undefined ? pagesById.get(path) : localCompanion;
     const database: Item = companion ?? {
       id: '',
       path,
@@ -2297,6 +2309,35 @@ async function planWithDocument(
     unresolvedNotionParents(group, uncertain, confirmedRoots)
   );
   const unresolved = new Set(totals.unresolvedParents);
+  // A database has no document. What its page held besides the table stays on
+  // a page of the same name beside it.
+  for (const item of [...items.values()]) {
+    if (
+      item.kind !== 'database' ||
+      item.html !== item.path ||
+      !item.hasContent ||
+      nestingFailures.has(item.path)
+    )
+      continue;
+    const { fragment } = parseNotionDocument(
+      document,
+      item.path,
+      await documentText(archive.get(item.path)!)
+    );
+    if (!readDatabasePage(fragment, item)) continue;
+    // The end of the path keeps the page from getting the ID of the database.
+    const path = item.path + '#text';
+    items.set(path, {
+      id: generateId(IdType.Page),
+      path,
+      name: item.name,
+      kind: 'page',
+      html: item.path,
+      parent: item.parent,
+      textOf: { path: item.path, columns: item.columns },
+    });
+    if (unresolved.has(item.path)) unresolved.add(path);
+  }
   const unresolvedId = unresolved.size ? generateId(IdType.Page) : rootId;
   if (unresolved.size)
     warnings.add(
@@ -2926,6 +2967,7 @@ async function planWithDocument(
               item.html,
               await documentText(archive.get(item.html)!)
             );
+            if (item.textOf) readDatabasePage(fragment, item.textOf);
             for (const [index, table] of Array.from(
               fragment.querySelectorAll('table.collection-content')
             ).entries()) {

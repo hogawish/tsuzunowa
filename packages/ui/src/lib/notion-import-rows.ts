@@ -510,6 +510,45 @@ export function folderIndex<T extends Item>(
 }
 
 /**
+ * The page of each table, for a page and a table that have one ID and
+ * different names. An export can hold several tables with that ID in different
+ * folders. A page of the same name is the page of its own table, and one table
+ * beside the page comes before the others. Where that leaves more than one,
+ * the page is of none of them.
+ */
+export function databasePagesById<T extends { path: string; row?: boolean }>(
+  tables: Iterable<string>,
+  /** The page of the same name. Null where there are several. */
+  named: (table: string) => T | null | undefined,
+  withId: (id: string) => T | null | undefined
+) {
+  const byId = new Map<string, Map<string, string[]>>();
+  for (const path of tables) {
+    const place = notionCsvFolderStem(path);
+    const id = notionId(place);
+    if (!id) continue;
+    // The filtered file and the _all file of one table are in one place.
+    const places = byId.get(id) ?? new Map<string, string[]>();
+    places.set(place, [...(places.get(place) ?? []), path]);
+    byId.set(id, places);
+  }
+  const pages = new Map<string, T>();
+  for (const [id, places] of byId) {
+    const page = withId(id);
+    if (!page || page.row) continue;
+    const all = [...places.values()];
+    if (all.some((paths) => paths.some((path) => named(path) === page)))
+      continue;
+    const beside = all.filter(([path]) => dir(path!) === dir(page.path));
+    const possible = beside.length ? beside : all;
+    if (possible.length !== 1) continue;
+    for (const path of possible[0]!)
+      if (named(path) === undefined) pages.set(path, page);
+  }
+  return pages;
+}
+
+/**
  * Folders of rows that neither a name nor an ID joins to their table, because
  * the page of the database is not in the export. A table beside the folder is
  * taken when both hold the same titles and nothing else there could be meant.
@@ -541,11 +580,25 @@ export function unnamedRowFolders<T extends Item & { name: string }>(
   };
   const total = (counts: ReadonlyMap<string, number>) =>
     [...counts.values()].reduce((sum, value) => sum + value, 0);
-  const tables = csvTables.map(({ path, database, rows }) => ({
-    database,
-    parents: new Set([dir(path), ...(places.get(database) ?? [])]),
-    titles: count(rows.slice(1).map(({ values }) => normalized(values[0]))),
-  }));
+  // Only the tables beside a folder that have one of its titles are compared.
+  const besideFolders = new Set([...pages.keys()].map(dir));
+  const byTitle = new Map<string, Set<CsvTable<T>>>();
+  const titlesOf = new Map<CsvTable<T>, Map<string, number>>();
+  for (const table of csvTables) {
+    const { path, database, rows } = table;
+    const parents = new Set([dir(path), ...(places.get(database) ?? [])]);
+    const beside = [...parents].filter((parent) => besideFolders.has(parent));
+    if (!beside.length) continue;
+    const titles = count(
+      rows.slice(1).map(({ values }) => normalized(values[0]))
+    );
+    titlesOf.set(table, titles);
+    for (const parent of beside)
+      for (const title of titles.keys()) {
+        const key = parent + '\0' + title;
+        byTitle.set(key, (byTitle.get(key) ?? new Set()).add(table));
+      }
+  }
   // A database that already has a folder of rows is not given a second one.
   const settled = new Set<T>();
   for (const [path, item] of [...items, ...pathAliases]) {
@@ -563,24 +616,32 @@ export function unnamedRowFolders<T extends Item & { name: string }>(
     );
     const size = total(titles);
     const possible = new Map<T, boolean>();
-    for (const table of tables) {
-      if (!table.parents.has(dir(folder))) continue;
+    const seen = new Set<CsvTable<T>>();
+    const compare = (table: CsvTable<T>) => {
+      seen.add(table);
+      const inTable = titlesOf.get(table)!;
       let same = 0;
       for (const [title, times] of titles)
-        same += Math.min(times, table.titles.get(title) ?? 0);
+        same += Math.min(times, inTable.get(title) ?? 0);
       // Half of the titles is enough to doubt another table, not to join one.
-      if (!same || same * 2 < size) continue;
+      if (same * 2 < size) return;
       // Notion writes a page for each row, so both sides have the same titles.
       // One in ten may be written differently in the page and the table.
       const fits =
         titles.size > 1 &&
         same * 10 >= size * 9 &&
-        same * 10 >= total(table.titles) * 9;
+        same * 10 >= total(inTable) * 9;
       possible.set(
         table.database,
         fits || possible.get(table.database) === true
       );
-    }
+    };
+    // Two databases that could be meant are as good as more of them.
+    search: for (const title of titles.keys())
+      for (const table of byTitle.get(dir(folder) + '\0' + title) ?? []) {
+        if (!seen.has(table)) compare(table);
+        if (possible.size > 1) break search;
+      }
     const [only] = possible;
     if (possible.size !== 1 || !only![1] || settled.has(only![0])) continue;
     if (![...inside].every((page) => mayOwn(only![0], page))) continue;

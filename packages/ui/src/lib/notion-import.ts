@@ -21,6 +21,7 @@ import {
   placeDatabasesAtHome,
   planDatabaseEmbeds,
   readDatabaseEmbeds,
+  readDatabasePage,
   resolveDatabaseEmbeds,
   savedSorts,
   type DatabaseEmbed,
@@ -63,6 +64,7 @@ import {
 } from './notion-import-html';
 import { readRollupNames } from './notion-import-rollups';
 import {
+  databasePagesById,
   folderIndex,
   linkedDatabaseOwner,
   archiveLinkId,
@@ -272,6 +274,14 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     const id = notionId(key);
     if (id) byNotionId.set(id, byNotionId.has(id) ? null : item);
   }
+  const pageNamed = (path: string) =>
+    byStem.has(stem(path))
+      ? byStem.get(stem(path))
+      : byStem.get(notionCsvFolderStem(path));
+  // The page of a database and its table can have different names.
+  const pagesById = databasePagesById(csvs.keys(), pageNamed, (id) =>
+    byNotionId.get(id)
+  );
   const aliases = new Map<string, NotionImportItem>();
   const csvTables: CsvTable<NotionImportItem>[] = [];
   for (const [path, rows] of csvs) {
@@ -281,18 +291,8 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       csvs.has(path.replace(/_all\.csv$/i, '.csv'))
     )
       continue;
-    const full = stem(path);
-    const local = byStem.has(full)
-      ? byStem.get(full)
-      : byStem.get(notionCsvFolderStem(path));
-    // The page of a database and its table can have different names.
-    const identified = byNotionId.get(
-      notionId(notionCsvFolderStem(path)) ?? ''
-    );
-    const companion =
-      local === null
-        ? null
-        : (local ?? (identified?.row ? undefined : identified));
+    const local = pageNamed(path);
+    const companion = local === undefined ? pagesById.get(path) : local;
     const database = companion ?? {
       path,
       name: cleanName(notionCsvFolderStem(path) + '.csv'),
@@ -583,6 +583,25 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     if (item.row) uncertain.add(item.path);
   }
   const unresolved = new Set(unresolvedNotionParents(planned, uncertain));
+  // A database has no document. What its page held besides the table stays on
+  // a page of the same name beside it.
+  const databaseTexts = new Map<string, NotionImportItem>();
+  for (const item of [...planned]) {
+    const body = item.kind === 'database' ? bodies.get(item.path) : undefined;
+    if (!body || !readDatabasePage(body, item)) continue;
+    const text: NotionImportItem = {
+      path: item.path + '#text',
+      name: item.name,
+      kind: 'page',
+      body: [],
+      parent: item.parent,
+    };
+    planned.push(text);
+    databaseTexts.set(text.path, item);
+    if (unresolved.has(item.path)) unresolved.add(text.path);
+  }
+  if (planned.length > 2000)
+    throw new Error('Import supports up to 2,000 pages and rows at a time.');
   const embeds = planDatabaseEmbeds(embedded.resolved, fields);
   const embeddedViews: NotionImportPlan['embeddedViews'] = new Map();
   for (const { item, embed, database, native, view } of embeds.placements) {
@@ -605,9 +624,10 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   // self-links and repeated links must not become cyclic/duplicate native nodes.
   let rowValuePages = 0;
   for (const item of planned) {
-    const body = bodies.get(item.path);
+    const source = databaseTexts.get(item.path)?.path ?? item.path;
+    const body = bodies.get(source);
     if (body && item.kind !== 'database') {
-      item.body = blocks(body.childNodes, item.path);
+      item.body = blocks(body.childNodes, source);
       const values =
         item.kind === 'page' && item.row
           ? rowValuesTable(document, propertyTables.get(item.path) ?? null, {
@@ -650,8 +670,9 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   }
   if (rowValuePages) warnings.add(rowValuesWarning(rowValuePages));
   if (unresolved.size) {
-    for (const path of unresolved)
-      byPath.get(path)!.parent = unresolvedNotionParentPage.path;
+    for (const item of planned)
+      if (unresolved.has(item.path))
+        item.parent = unresolvedNotionParentPage.path;
     planned.push({ ...unresolvedNotionParentPage, kind: 'page', body: [] });
     warnings.add(
       `Items with unresolved parents go under "${unresolvedNotionParentPage.name}" (${unresolved.size} total).`

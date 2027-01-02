@@ -75,6 +75,93 @@ it('finds the page of a row by the ID in a path that is not there', () => {
   ]);
 });
 
+it('keeps tables of one ID in two folders apart', () => {
+  const at = (name: string, file: string) => `${name} ${id(file)}`;
+  const { items, fields } = previewNotionZip(
+    zipSync(
+      Object.fromEntries(
+        Object.entries({
+          [`${at('Folder', 'f')}.html`]: page('Folder', ''),
+          [`${at('Other', '8')}.html`]: page('Other', ''),
+          [`${at('Folder', 'f')}/Board ${id('1')}_all.csv`]:
+            'Name,Status,Owner,Note\nRow A,Open,Ann,n1\nRow B,Done,Bob,n2\n',
+          [`${at('Other', '8')}/Board ${id('1')}_all.csv`]:
+            'Name,Note\nRow A,n1\nRow B,n2\n',
+          [`${at('Folder', 'f')}/Board ${id('1')}.html`]: page('Board', ''),
+          [`${at('Folder', 'f')}/Board/Row A ${id('2')}.html`]: page(
+            'Row A',
+            '<p>Text A</p>'
+          ),
+          [`${at('Folder', 'f')}/Board/Row B ${id('3')}.html`]: page(
+            'Row B',
+            '<p>Text B</p>'
+          ),
+        }).map(([path, value]) => [path, strToU8(value)])
+      )
+    )
+  );
+  const databases = items.filter(({ kind }) => kind === 'database');
+  expect(
+    databases.map((database) => ({
+      columns: database.columns,
+      fields: fields.get(database.path)?.length,
+      rows: items
+        .filter(({ parent }) => parent === database.path)
+        .map(({ values, body }) => [
+          ...values!,
+          JSON.stringify(body).match(/Text \w/)?.[0],
+        ]),
+    }))
+  ).toEqual(
+    expect.arrayContaining([
+      {
+        columns: ['Name', 'Status', 'Owner', 'Note'],
+        fields: 3,
+        rows: [
+          ['Row A', 'Open', 'Ann', 'n1', 'Text A'],
+          ['Row B', 'Done', 'Bob', 'n2', 'Text B'],
+        ],
+      },
+      {
+        columns: ['Name', 'Note'],
+        fields: 1,
+        rows: [
+          ['Row A', 'n1', undefined],
+          ['Row B', 'n2', undefined],
+        ],
+      },
+    ])
+  );
+  expect(databases).toHaveLength(2);
+});
+
+it.each(['Table name', 'Board'])(
+  'keeps the text on the page of a database, with a table named %s',
+  (name) => {
+    const files = (text: string) => ({
+      [`Folder ${id('f')}.html`]: page('Folder', ''),
+      [`Folder ${id('f')}/Board ${id('1')}.html`]: page(
+        'Board',
+        `${text}<div class="page-body"><a href="${encodeURIComponent(`${name} ${id('1')}_all.csv`)}"><code>${name}</code></a><br/></div>`
+      ),
+      [`Folder ${id('f')}/${name} ${id('1')}_all.csv`]:
+        'Name,Status\nRow A,Open\nRow B,Done\n',
+    });
+    const rows = ['Board/record:Row A|', 'Board/record:Row B|'];
+    expect(preview(files('<p>Text C</p>'))).toEqual(
+      [
+        '/page:Folder|',
+        ...rows,
+        'Folder/database:Board|',
+        'Folder/page:Board|Text C',
+      ].sort()
+    );
+    expect(preview(files(''))).toEqual(
+      ['/page:Folder|', ...rows, 'Folder/database:Board|'].sort()
+    );
+  }
+);
+
 it('joins rows to the table beside their folder by their titles', () => {
   const files = {
     [`Folder ${id('f')}.html`]: page('Folder', ''),
