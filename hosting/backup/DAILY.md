@@ -188,7 +188,14 @@ same one, or a later one. Then:
 
 5. If you [keep a list of suspended accounts](../../docs/account-suspension.md#keep-a-list-outside-the-database)
    in `/var/backups/tsuzunowa/suspended-accounts.txt`, it came back with the
-   backup. Apply it before anyone can sign in:
+   backup. If a different list was there already, that one was kept, and the one
+   from the backup is next to it as `suspended-accounts.from-backup.txt`. Compare
+   the two. They are not merged, because that would suspend people again who were
+   resumed.
+
+   Bring `suspended-accounts.txt` up to date. Add anyone who left since it was
+   saved, and take out anyone who has been resumed. Then apply it before anyone
+   can sign in:
 
    ```sh
    sudo cat /var/backups/tsuzunowa/suspended-accounts.txt | docker compose -p tsuzunowa -f hosting/docker/release.yaml run --rm -T --no-deps server node apps/server/dist/account-suspensions.js apply -

@@ -30,6 +30,7 @@ daily = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(daily)
 
 UNFINISHED, SUSPENDED = 'tsuzunowa_restore_in_progress', 'suspended-accounts.txt'
+FROM_BACKUP = 'suspended-accounts.from-backup.txt'
 base = 'daily-test-' + uuid.uuid4().hex[:12]
 scratch = Path(tempfile.mkdtemp(prefix=base, dir=os.environ.get('BACKUP_TEST_DIR')))
 store = scratch / 'remote'
@@ -166,7 +167,8 @@ class Stack:
         self.maintain('DROP DATABASE IF EXISTS synthetic WITH (FORCE)',
                       f'DROP DATABASE IF EXISTS {UNFINISHED} WITH (FORCE)', 'CREATE DATABASE synthetic')
         self.inside('sh', '-c', 'rm -r /data/* 2>/dev/null; true')
-        (self.backups / SUSPENDED).unlink(missing_ok=True)
+        for name in (SUSPENDED, FROM_BACKUP):
+            (self.backups / name).unlink(missing_ok=True)
 
     def databases(self):
         return set(docker('exec', self.pg, 'psql', '-XAtq', '-U', 'synthetic', '-d', 'postgres', '-c',
@@ -379,6 +381,35 @@ def restarts():
     # Another day does not replace it.
     assert 'almost done' in one.tool('restore', one.latest(), ok=False)
     complete(one.tool('restore', first))
+
+    print('== The same, as a version without marks left it')
+    one.empty()
+    assert one.killed('DROP DATABASE "synthetic"', 'restore', first)
+    one.maintain(f'COMMENT ON DATABASE {UNFINISHED} IS NULL')
+    assert one.databases() == {'postgres', UNFINISHED}
+    complete(one.tool('restore', first))
+
+    print('== A list of suspended accounts that is here already stays')
+    for stop in (None, 'RENAME TO', 'COMMENT ON DATABASE "synthetic" IS NULL'):
+        one.empty()
+        here, other = one.backups / SUSPENDED, one.backups / FROM_BACKUP
+        here.write_text('newer list\n')
+        here.chmod(0o640)
+        if stop:
+            assert one.killed(stop, 'restore', first)
+        if stop != 'COMMENT ON DATABASE "synthetic" IS NULL':
+            # Also when an earlier attempt had put it there before it stopped.
+            if stop:
+                other.write_text('synthetic list\n')
+            output = one.tool('restore', first)
+            assert 'two lists of suspended accounts' in output and f'Restored {first}' in output, output
+        assert here.read_text() == 'newer list\n' and other.read_text() == 'synthetic list\n'
+        assert [p.stat().st_mode & 0o777 for p in (here, other)] == [0o640, 0o640]
+        assert one.contents() == first_state
+    one.empty()
+    here.write_text('synthetic list\n')
+    assert 'two lists' not in one.tool('restore', first) and not other.exists()
+    assert here.read_text() == 'synthetic list\n'
 
     print('== Killed after every other change to the databases')
     for number in range(1, 30):

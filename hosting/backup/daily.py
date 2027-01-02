@@ -816,16 +816,34 @@ class Backup:
             self.fill_database(generation, name)
         if stage != 'renamed':
             self.switch_database(name)
-        suspended = newest / 'suspended-accounts.txt'
-        target = self.s.top / suspended.name
-        if suspended.is_file():
-            part = target.with_name(target.name + '.part')
-            shutil.copyfile(suspended, part)
-            os.replace(part, target)
+        self.place_suspended(newest / 'suspended-accounts.txt')
         self.mark(self.database, None)
         say(f'Restored {name}: the database and every attachment match the backup.')
-        if suspended.is_file():
-            say(f'Before the server starts, apply {target}. See DAILY.md.')
+
+    def place_suspended(self, saved):
+        """A list that is here already stays: it can be newer than the one in the backup.
+
+        They are not merged. That would suspend people again who were resumed.
+        """
+        if not saved.is_file():
+            return
+        target = self.s.top / saved.name
+        other = target.with_name('suspended-accounts.from-backup.txt')
+        here = target.stat() if target.exists() else None
+        differs = here and target.read_bytes() != saved.read_bytes()
+        if differs or not here:
+            # Private until it has the owner and the mode of the list that is here.
+            part = target.with_name(target.name + '.part')
+            part.unlink(missing_ok=True)
+            shutil.copyfile(saved, part)
+            if here:
+                os.chown(part, here.st_uid, here.st_gid)
+                os.chmod(part, here.st_mode & 0o777)
+            os.replace(part, other if differs else target)
+        if differs:
+            say(f'ATTENTION: There are two lists of suspended accounts. {target} was here already and was kept. '
+                f'The one from the backup is {other}. Compare them, and bring the first one up to date.')
+        say(f'Before the server starts, apply {target}. See DAILY.md.')
 
     def wait_for_postgres(self):
         for _ in range(90):
