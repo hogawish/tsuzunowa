@@ -1229,9 +1229,8 @@ async function planWithDocument(
     const localCompanion = byStem.has(full)
       ? byStem.get(full)
       : byStem.get(notionCsvFolderStem(path));
-    const identified = sourceUnion
-      ? bodiesByNotionId.get(archiveDatabaseId(path) ?? '')
-      : undefined;
+    // The page of a database and its table can have different names.
+    const identified = bodiesByNotionId.get(archiveDatabaseId(path) ?? '');
     const companion =
       localCompanion === null
         ? null
@@ -1239,9 +1238,7 @@ async function planWithDocument(
     const database: Item = companion ?? {
       id: '',
       path,
-      name:
-        sourceUnion?.tables.get(path)?.name ??
-        cleanName(sourceUnion ? main : path),
+      name: sourceUnion?.tables.get(path)?.name ?? cleanName(main),
       kind: 'database',
     };
     database.kind = 'database';
@@ -1458,11 +1455,7 @@ async function planWithDocument(
     return notionRows && resolveApiRow(body, difference);
   }
   // Gather and resolve every body claim before changing any item to a record.
-  const folders = folderIndex(
-    items,
-    csvTables,
-    sourceUnion ? aliases : undefined
-  );
+  const folders = folderIndex(items, csvTables, aliases);
   const { bodies, references, differences, titled, notionBound } =
     selectRowBodies(
       items,
@@ -1472,7 +1465,7 @@ async function planWithDocument(
       folders,
       {
         pairByTitle: pairRowsByTitle,
-        pathAliases: sourceUnion ? aliases : undefined,
+        pathAliases: aliases,
         resolveApiRow: resolveHeldRow,
       }
     );
