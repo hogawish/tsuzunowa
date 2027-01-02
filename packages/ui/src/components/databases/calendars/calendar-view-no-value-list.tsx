@@ -3,6 +3,7 @@ import { InView } from 'react-intersection-observer';
 import { DatabaseViewFilterAttributes, FieldAttributes } from '@colanode/core';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { DatabaseRecordLink } from '@colanode/ui/components/databases/database-record-link';
+import { RecordLockMark } from '@colanode/ui/components/records/record-lock-mark';
 import { useViewRecordsQuery } from '@colanode/ui/hooks/use-view-records-query';
 
 interface CalendarViewNoValueListProps {
@@ -41,7 +42,10 @@ export const CalendarViewNoValueList = ({
               avatar={record.avatar}
               size="small"
             />
-            <p>{name}</p>
+            <p>
+              {record.locked && <RecordLockMark />}
+              {name}
+            </p>
           </DatabaseRecordLink>
         );
       })}

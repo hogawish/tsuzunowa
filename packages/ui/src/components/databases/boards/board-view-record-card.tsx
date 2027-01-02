@@ -1,9 +1,9 @@
-import { Lock } from 'lucide-react';
 import { useCallback, useRef, useState } from 'react';
 import { useDrag, useDrop } from 'react-dnd';
 
 import { DatabaseRecordLink } from '@colanode/ui/components/databases/database-record-link';
 import { RecordCardField } from '@colanode/ui/components/records/record-card-field';
+import { RecordLockMark } from '@colanode/ui/components/records/record-lock-mark';
 import { useBoardView } from '@colanode/ui/contexts/board-view';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useRecord } from '@colanode/ui/contexts/record';
@@ -152,14 +152,7 @@ export const BoardViewRecordCard = ({
         <p
           className={hasName ? 'database-card-title' : 'text-muted-foreground'}
         >
-          {record.locked && (
-            <span title="Locked" className="mr-1 inline-block align-middle">
-              <Lock
-                aria-label="Locked"
-                className="size-3.5 text-muted-foreground"
-              />
-            </span>
-          )}
+          {record.locked && <RecordLockMark />}
           {hasName ? name : 'Unnamed'}
         </p>
         {view.fields.length > 0 && (

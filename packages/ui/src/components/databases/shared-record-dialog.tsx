@@ -252,8 +252,10 @@ const RecordDialog = ({
       throw cause;
     }
   };
+  const canWrite =
+    !!rootId && !!database.partialShare?.canEdit && !database.isLocked;
   const save: SaveSharedRecord | undefined =
-    rootId && database.partialShare?.canEdit && !retrying ? send : undefined;
+    canWrite && !retrying ? send : undefined;
   const inDatabase =
     record?.type === 'record' &&
     record.parentId === database.id &&
@@ -508,7 +510,7 @@ const RecordDialog = ({
             >
               <RecordAttributes />
             </RecordProvider>
-            {rootId && database.partialShare?.canEdit && !database.isLocked && (
+            {canWrite && !record.locked && (
               <Button
                 size="sm"
                 disabled={childrenAdd.busy}

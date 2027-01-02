@@ -13,6 +13,7 @@ import { ViewFullscreenButton } from '@colanode/ui/components/databases/view-ful
 import { ViewNewRecordButton } from '@colanode/ui/components/databases/view-new-record-button';
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 import { RecordCardField } from '@colanode/ui/components/records/record-card-field';
+import { RecordLockMark } from '@colanode/ui/components/records/record-lock-mark';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
@@ -66,6 +67,7 @@ export const GalleryView = ({
           const details = (
             <div className="p-3">
               <p className="database-card-title font-medium break-words">
+                {record.locked && <RecordLockMark />}
                 {record.name || 'Unnamed'}
               </p>
               {view.fields.length > 0 && (
