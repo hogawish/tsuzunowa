@@ -16,7 +16,7 @@ import {
   withCheckpoint,
   type PlannedNode,
 } from './checkpoint';
-import { buildPlan } from './plan';
+import { buildPlan, type NotionParent } from './plan';
 import { buildSourceUnion } from './source-union';
 
 const id = (digit: string) => digit.repeat(32);
@@ -32,7 +32,11 @@ const page = (title: string, body: string, status?: string) =>
 const csv = (...rows: string[]) => 'Name,Status\n' + rows.join('\n') + '\n';
 
 /** What a person would see of a plan: places, names, values and text. */
-async function planned(t: TestContext, exports: Files[]) {
+async function planned(
+  t: TestContext,
+  exports: Files[],
+  parents?: ReadonlyMap<string, NotionParent>
+) {
   const root = await mkdtemp(join(tmpdir(), 'single-export-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const sources: Awaited<ReturnType<typeof fingerprintZip>>[] = [];
@@ -56,10 +60,10 @@ async function planned(t: TestContext, exports: Files[]) {
         archive,
         'Trial',
         undefined,
-        undefined,
+        parents,
         false,
         undefined,
-        joined ? undefined : await buildSourceUnion(archive)
+        joined ? undefined : await buildSourceUnion(archive, parents)
       );
       const nodes = new Map(
         (db.prepare('SELECT * FROM nodes').all() as PlannedNode[]).map(
@@ -120,7 +124,88 @@ const rows = (path: string, first = '2', second = '3') => ({
 const table = csv('Row A,Open', 'Row B,Done');
 const other = { [`Unrelated ${id('e')}.html`]: page('Unrelated', '') };
 
-const cases: Record<string, { files: Files; expected: string[] }> = {
+const cases: Record<
+  string,
+  {
+    files: Files;
+    expected: string[];
+    parents?: ReadonlyMap<string, NotionParent>;
+  }
+> = {
+  'a row links to its page by a path that is not in the export': {
+    files: {
+      ...folder,
+      [`Folder/Board ${id('1')}.html`]: page(
+        'Board',
+        '<table class="collection-content"><thead><tr><th>Name</th><th>Status</th></tr></thead><tbody>' +
+          ['2', '3']
+            .map(
+              (row, n) =>
+                `<tr><td class="cell-title"><a href="Elsewhere/Row ${id(row)}.html">Row</a></td><td>${['Open', 'Done'][n]}</td></tr>`
+            )
+            .join('') +
+          '</tbody></table>'
+      ),
+      [`Folder/Table name ${id('1')}_all.csv`]: csv('Row,Open', 'Row,Done'),
+      [`Folder/Board/Row ${id('2')}.html`]: page('Row', '<p>Text A</p>'),
+      [`Folder/Board/Row ${id('3')}.html`]: page('Row', '<p>Text B</p>'),
+    },
+    expected: [
+      'page:Folder|Top',
+      'page:Folder/database:Board|',
+      'page:Folder/database:Board/record:Row|Text A',
+      'page:Folder/database:Board/record:Row|Text B',
+    ],
+  },
+  'Notion has a linked page elsewhere': {
+    files: {
+      [`Linking ${id('1')}.html`]: page(
+        'Linking',
+        `<figure class="link-to-page" id="${id('2')}"><a href="Linked ${id('2')}.html">Linked</a></figure>`
+      ),
+      [`Linked ${id('2')}.html`]: page('Linked', '<p>Text</p>'),
+      [`Owner ${id('3')}.html`]: page('Owner', ''),
+    },
+    parents: new Map<string, NotionParent>([
+      [id('1'), { kind: 'page', parent: null }],
+      [id('2'), { kind: 'page', parent: id('3') }],
+      [id('3'), { kind: 'page', parent: null }],
+    ]),
+    expected: [
+      'page:Linking|Linked',
+      'page:Owner|',
+      'page:Owner/page:Linked|Text',
+    ],
+  },
+  'Notion does not say enough about a linked page': {
+    files: {
+      [`Linking ${id('1')}.html`]: page(
+        'Linking',
+        `<figure class="link-to-page" id="${id('2')}"><a href="Linked ${id('2')}.html">Linked</a></figure>`
+      ),
+      [`Linked ${id('2')}.html`]: page('Linked', '<p>Text</p>'),
+    },
+    parents: new Map<string, NotionParent>([
+      [id('1'), { kind: 'page', parent: null }],
+      [id('2'), { kind: 'page', parent: id('7') }],
+    ]),
+    expected: ['page:Linking|', 'page:Linking/page:Linked|Text'],
+  },
+  'the filtered table is there too': {
+    files: {
+      ...folder,
+      [`Folder/Board ${id('1')}.html`]: page('Board', ''),
+      [`Folder/Table name ${id('1')}.csv`]: csv('Row A,Open'),
+      [`Folder/Table name ${id('1')}_all.csv`]: table,
+      ...rows('Folder/Board'),
+    },
+    expected: [
+      'page:Folder|Top',
+      'page:Folder/database:Board|',
+      'page:Folder/database:Board/record:Row A|Text A',
+      'page:Folder/database:Board/record:Row B|Text B',
+    ],
+  },
   'the table has the name of the page': {
     files: {
       ...folder,
@@ -218,9 +303,14 @@ const cases: Record<string, { files: Files; expected: string[] }> = {
   },
 };
 
-for (const [name, { files, expected }] of Object.entries(cases))
+test('a table without an ID keeps its name', async (t) => {
+  const plan = await planned(t, [{ 'Table_all.csv': table }]);
+  assert(plan.some((line) => line.includes('/database:Table_all"')));
+});
+
+for (const [name, { files, expected, parents }] of Object.entries(cases))
   test(`one export gives the same as two: ${name}`, async (t) => {
-    const single = await planned(t, [files]);
+    const single = await planned(t, [files], parents);
     assert.deepEqual(
       single
         .map((line) => {
@@ -231,5 +321,5 @@ for (const [name, { files, expected }] of Object.entries(cases))
         .sort(),
       [...expected].sort()
     );
-    assert.deepEqual(single, await planned(t, [files, other]));
+    assert.deepEqual(single, await planned(t, [files, other], parents));
   });

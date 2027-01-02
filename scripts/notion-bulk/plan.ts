@@ -1238,7 +1238,10 @@ async function planWithDocument(
     const database: Item = companion ?? {
       id: '',
       path,
-      name: sourceUnion?.tables.get(path)?.name ?? cleanName(main),
+      name:
+        sourceUnion?.tables.get(path)?.name ??
+        // Without an ID, _all may be a part of the name.
+        cleanName(sourceUnion || archiveDatabaseId(path) ? main : path),
       kind: 'database',
     };
     database.kind = 'database';
@@ -1260,7 +1263,7 @@ async function planWithDocument(
   addSourceAliases();
 
   const referenceId = (base: string, href: string) => {
-    const path = sourceUnion ? localPath(base, href) : null;
+    const path = localPath(base, href);
     return (path ? archiveSourceId(path) : undefined) ?? linkedNotionId(href);
   };
   function resolveBodyReference(source: string, href: string) {
@@ -1979,8 +1982,8 @@ async function planWithDocument(
   for (const [notionId, item] of notionParents?.size ? parentNodes : []) {
     // A flat export's link-to-page inference is weaker than harvested ownership.
     // Multi-source folder contradictions were already held by source-union.
+    const linked = item.parent;
     if (
-      sourceUnion &&
       notionParents?.has(notionId) &&
       item.kind !== 'record' &&
       !archiveParents.has(item.path)
@@ -2032,8 +2035,11 @@ async function planWithDocument(
       seen.add(placed!.parent!);
       placed = notionParents!.get(placed!.parent!);
     }
-    if (owner?.path === item.path || (!owner && placed?.parent !== null))
+    if (owner?.path === item.path || (!owner && placed?.parent !== null)) {
+      // Notion did not say enough, so the link is still the best there is.
+      item.parent = linked;
       continue;
+    }
     if (known && (owner?.kind !== 'record' || inside(owner, item))) continue;
     let under: string | undefined = owner?.path;
     for (let step = absent.length - 1; step >= 0; step--) {
