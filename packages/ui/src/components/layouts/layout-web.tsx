@@ -5,6 +5,7 @@ import {
 } from '@tanstack/react-router';
 import { useMemo } from 'react';
 
+import { AppShell } from '@colanode/ui/components/app/app-shell';
 import { AppRouteTheme } from '@colanode/ui/components/app/app-theme-provider';
 import { routeTree } from '@colanode/ui/routes';
 import { routeMasks } from '@colanode/ui/routes/masks';
@@ -27,6 +28,7 @@ export const LayoutWeb = () => {
     <>
       <AppRouteTheme activeRouter={router} />
       <RouterProvider router={router} />
+      <AppShell router={router} />
     </>
   );
 };
