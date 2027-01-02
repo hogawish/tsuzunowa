@@ -181,6 +181,7 @@ const buildSource = () => {
   source.nodes.set(one, {
     ...(source.nodes.get(one) as RecordAttributes),
     avatar: emoji,
+    locked: true,
     coverFileId: cover,
     fields: {
       [fields.boolean.id]: { type: 'boolean', value: true },
@@ -520,6 +521,9 @@ describe('a file brought into another workspace', () => {
     const second = await target.export(result.rootId!);
     const [before, after] = [manifestOf(first.bytes), manifestOf(second.bytes)];
     expect(canonical(after)).toEqual(canonical(before));
+    for (const name of ['Tasks', 'One', 'Page in a row'])
+      expect(nodeNamed(target, name)[1], name).toMatchObject({ locked: true });
+    expect(nodeNamed(target, 'Two')[1]).not.toHaveProperty('locked');
     expect(after.nodes.map((node) => node.originId)).toEqual(
       before.nodes.map((node) => node.id)
     );

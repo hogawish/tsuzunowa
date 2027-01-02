@@ -381,7 +381,8 @@ writing. Reading an archive works as before.
 
 Writing to a single locked page or record returns status 409. This includes changes
 to the body, attachments, name and record values. The batch endpoint instead
-returns `locked` for each locked row and processes the other rows.
+returns `locked` for each locked row and processes the other rows. The message
+says whether it is a page or a record.
 
 ```json
 {

@@ -376,11 +376,15 @@ it('skips a locked row in a batch and rejects individual writes', async () => {
     values: { Hours: 5 },
   });
   expect(single.statusCode, single.body).toBe(409);
-  expect(single.json()).toMatchObject({ locked: true });
+  const refused = {
+    locked: true,
+    message: expect.stringContaining('This record is locked.'),
+  };
+  expect(single.json()).toEqual(refused);
   const body = await agent.write('POST', target + '/body/append', {
     expectedRevision: null,
     text: 'Change',
   });
   expect(body.statusCode, body.body).toBe(409);
-  expect(body.json()).toMatchObject({ locked: true });
+  expect(body.json()).toEqual(refused);
 });

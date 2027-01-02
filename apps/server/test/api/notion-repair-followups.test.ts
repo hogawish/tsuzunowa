@@ -283,6 +283,24 @@ describe('Notion ZIP follow-up repairs', () => {
     expect(stale.statusCode, stale.body).toBe(409);
     expect(await f.document(row)).toEqual(current);
 
+    const setLocked = (locked: boolean) =>
+      updateNode({
+        ...f,
+        nodeId: row,
+        updater: (attrs) =>
+          attrs.type === 'record' ? { ...attrs, locked } : attrs,
+      });
+    const next = await f.preview(candidate);
+    expect(next.status).toBe('ready');
+    expect(await setLocked(true)).toBe(true);
+    const locked = await f.send('apply', {
+      candidate,
+      approval: next.approval,
+    });
+    expect(locked.statusCode, locked.body).toBe(403);
+    expect(await f.document(row)).toEqual(current);
+    expect(await setLocked(false)).toBe(true);
+
     await database
       .insertInto('page_shares')
       .values({ page_id: page, viewer_id: f.userId, role: 'viewer' })

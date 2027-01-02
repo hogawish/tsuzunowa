@@ -136,6 +136,29 @@ describe('what an export says for another Tsuzunowa workspace', () => {
     expect((await read(locked)).transfer).toMatchObject({ locked: true });
   });
 
+  it('says that a row is locked', async () => {
+    const databaseId = await add(IdType.Database, {
+      type: 'database',
+      parentId: fixture.rootId,
+      name: 'Shots',
+      fields: {},
+    });
+    const row = {
+      type: 'record',
+      parentId: databaseId,
+      databaseId,
+      name: 'Row',
+      fields: {},
+    };
+    const open = await add(IdType.Record, row as NodeAttributes);
+    const locked = await add(IdType.Record, {
+      ...row,
+      locked: true,
+    } as NodeAttributes);
+    expect((await read(open)).transfer).not.toHaveProperty('locked');
+    expect((await read(locked)).transfer).toMatchObject({ locked: true });
+  });
+
   it('lists the files of a folder, of a body and the cover, and no other', async () => {
     const folder = await add(IdType.Folder, {
       type: 'folder',

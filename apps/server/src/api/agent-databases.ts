@@ -333,7 +333,7 @@ export const agentDatabaseRoutes: FastifyPluginCallbackZod = (
               ]
             );
             const { status, revision } = outcomes[0]!;
-            if (status === 'locked') throw new AgentLockedError();
+            if (status === 'locked') throw new AgentLockedError('record');
             if (status === 'unavailable') return null;
             if (!revision) return 'conflict' as const;
             if (updates.length > 0)
