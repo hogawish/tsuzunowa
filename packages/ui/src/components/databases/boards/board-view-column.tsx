@@ -25,6 +25,10 @@ export const BoardViewColumn = () => {
   const moveRecord = async (item: BoardRecordDrag) => {
     const record = workspace.collections.nodes.get(item.recordId);
     if (record?.type !== 'record' || record.databaseId !== database.id) return;
+    if (record.locked) {
+      toast.error('This page is locked.');
+      return;
+    }
     const value = getBoardMoveValue(
       field.type,
       record.fields[field.id],

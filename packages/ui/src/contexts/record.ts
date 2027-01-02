@@ -27,6 +27,7 @@ interface RecordContext {
   updatedBy?: string | null;
   updatedAt?: string | null;
   databaseId: string;
+  locked?: boolean | null;
   canEdit: boolean;
   localRevision: string;
   saveSharedRecord?: SaveSharedRecord;

@@ -21,6 +21,7 @@ import {
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useDuplicateNode } from '@colanode/ui/hooks/use-duplicate-node';
 import { usePageLock } from '@colanode/ui/hooks/use-page-lock';
+
 interface RecordSettingsProps {
   record: LocalRecordNode;
   role: NodeRole;

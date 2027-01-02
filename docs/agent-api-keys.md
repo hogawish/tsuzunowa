@@ -156,11 +156,11 @@ Spaces or children and reconcile before submitting another creation request.
 Page or Record. Every method takes `blocks` and the observed
 `expectedRevision`, and applies the same checks as the other body writes.
 
-| Method | Effect | Further fields |
-| --- | --- | --- |
-| POST | Inserts blocks | `after`: `"end"` (default), `"start"` or a block ID. `expectedRevision` is null for a new body |
-| PATCH | Replaces a range, or deletes it if `blocks` is empty | `firstBlockId`, and `lastBlockId` for more than one block |
-| PUT | Replaces the whole body | |
+| Method | Effect                                               | Further fields                                                                                 |
+| ------ | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| POST   | Inserts blocks                                       | `after`: `"end"` (default), `"start"` or a block ID. `expectedRevision` is null for a new body |
+| PATCH  | Replaces a range, or deletes it if `blocks` is empty | `firstBlockId`, and `lastBlockId` for more than one block                                      |
+| PUT    | Replaces the whole body                              |                                                                                                |
 
 The response has the new `revision`, the `blockIds` of the new blocks at the
 edited level and the number of `removedBlocks`. A range covers siblings and
@@ -176,34 +176,51 @@ person with the same role can.
     { "type": "heading1", "text": "Plan" },
     {
       "type": "paragraph",
-      "text": ["See ", { "text": "this", "bold": true, "link": "https://example.com" }]
+      "text": [
+        "See ",
+        { "text": "this", "bold": true, "link": "https://example.com" }
+      ]
     },
     { "type": "taskList", "items": [{ "text": "Check", "checked": true }] },
-    { "type": "table", "headerRow": true, "rows": [["Name", "Hours"], ["A", "2"]] },
+    {
+      "type": "table",
+      "headerRow": true,
+      "rows": [
+        ["Name", "Hours"],
+        ["A", "2"]
+      ]
+    },
     {
       "type": "columnList",
       "columns": [
         [{ "type": "paragraph", "text": "Left" }],
-        [{ "type": "container", "icon": "💡", "background": "blue", "text": "Right" }]
+        [
+          {
+            "type": "container",
+            "icon": "💡",
+            "background": "blue",
+            "text": "Right"
+          }
+        ]
       ]
     }
   ]
 }
 ```
 
-| Type | Fields |
-| --- | --- |
-| `paragraph`, `heading1`, `heading2`, `heading3` | `text`, `background` |
-| `bulletList`, `orderedList` | `items` of text or `{text, background, children}`; `orderedList` also takes `start` |
-| `taskList` | `items` of `{text, checked, background, children}` |
-| `blockquote` | `text`, `children`, `background` |
-| `container` | `text`, `children`, `icon` (one emoji, or the ID of an uploaded icon that another container already shows), `background` |
-| `toggle` | `text`, `children`, `headingLevel` (1 to 3), `background` |
-| `horizontalRule` | |
-| `codeBlock` | `code`, `language` |
-| `table` | `rows` of cells, each text or `{text, background}`; `headerRow`, `headerColumn` |
-| `columnList` | `columns`, each a list of blocks; `widths`, one number for each column, such as `[1, 2]` for a second column twice as wide (equal without it) |
-| `database` | `databaseId` of a database that the key can read, `viewId` |
+| Type                                            | Fields                                                                                                                                        |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paragraph`, `heading1`, `heading2`, `heading3` | `text`, `background`                                                                                                                          |
+| `bulletList`, `orderedList`                     | `items` of text or `{text, background, children}`; `orderedList` also takes `start`                                                           |
+| `taskList`                                      | `items` of `{text, checked, background, children}`                                                                                            |
+| `blockquote`                                    | `text`, `children`, `background`                                                                                                              |
+| `container`                                     | `text`, `children`, `icon` (one emoji, or the ID of an uploaded icon that another container already shows), `background`                      |
+| `toggle`                                        | `text`, `children`, `headingLevel` (1 to 3), `background`                                                                                     |
+| `horizontalRule`                                |                                                                                                                                               |
+| `codeBlock`                                     | `code`, `language`                                                                                                                            |
+| `table`                                         | `rows` of cells, each text or `{text, background}`; `headerRow`, `headerColumn`                                                               |
+| `columnList`                                    | `columns`, each a list of blocks; `widths`, one number for each column, such as `[1, 2]` for a second column twice as wide (equal without it) |
+| `database`                                      | `databaseId` of a database that the key can read, `viewId`                                                                                    |
 
 Text is a string, or a list of strings and objects with `text` and any of
 `bold`, `italic`, `underline`, `strike`, `code`, `link`, `color` and
@@ -229,7 +246,10 @@ it each count), 200,000 characters and 10 levels, and a body can grow to 4 MiB.
 ```json
 {
   "records": [
-    { "name": "First", "values": { "Status": "Open", "Hours": 2.5, "Due": "2026-01-31" } }
+    {
+      "name": "First",
+      "values": { "Status": "Open", "Hours": 2.5, "Due": "2026-01-31" }
+    }
   ]
 }
 ```
@@ -242,7 +262,9 @@ it each count), 200,000 characters and 10 levels, and a body can grow to 4 MiB.
     "groupBy": "Status",
     "filters": {
       "match": "all",
-      "conditions": [{ "field": "Hours", "operator": "is_greater_than", "value": 1 }]
+      "conditions": [
+        { "field": "Hours", "operator": "is_greater_than", "value": 1 }
+      ]
     },
     "sorts": [{ "field": "Due", "direction": "asc" }],
     "visibleFields": ["Status", "Due"]
@@ -295,13 +317,14 @@ The answer has one entry for each change, in the same order:
 }
 ```
 
-| `status` | Meaning | Written |
-| --- | --- | --- |
-| `updated` | `revision` is the new one | Yes |
-| `unchanged` | The row already has these values | No |
-| `conflict` | Somebody changed the row after it was read. Read it again | No |
-| `archived` | Someone has to restore it in the app first | No |
-| `unavailable` | It is not a row of this database, or the key cannot change it | No |
+| `status`      | Meaning                                                       | Written |
+| ------------- | ------------------------------------------------------------- | ------- |
+| `updated`     | `revision` is the new one                                     | Yes     |
+| `unchanged`   | The row already has these values                              | No      |
+| `conflict`    | Somebody changed the row after it was read. Read it again     | No      |
+| `locked`      | An editor must unlock this row in the app first               | No      |
+| `archived`    | Someone has to restore it in the app first                    | No      |
+| `unavailable` | It is not a row of this database, or the key cannot change it | No      |
 
 **A row that cannot be written does not stop the others.** Rows do not depend on
 each other, and each is only written over the revision that was read, so an
@@ -356,9 +379,9 @@ Reading the revision again does not help here. Someone who manages the Space
 has to restore it first. Restoring changes the revisions, so read again before
 writing. Reading an archive works as before.
 
-Writing to a locked page or record returns status 409. This includes changes
-to the body, attachments, name and record values. A batch that tries to
-change a locked record fails as a whole.
+Writing to a single locked page or record returns status 409. This includes changes
+to the body, attachments, name and record values. The batch endpoint instead
+returns `locked` for each locked row and processes the other rows.
 
 ```json
 {
@@ -432,12 +455,12 @@ everything below it, as the
 [static web pages](static-site-export.md) that the app offers. The paths are
 below `/agent/v1/workspaces/{workspaceId}`.
 
-| Request | Purpose |
-| --- | --- |
-| `POST /nodes/{nodeId}/static-site` | Ask for an export |
-| `GET /static-sites/{exportId}?wait=30` | How far it is, or what is in it |
-| `GET /static-sites/{exportId}/file` | Fetch the ZIP. `Range` continues a broken download |
-| `DELETE /static-sites/{exportId}` | Stop it, or delete it |
+| Request                                | Purpose                                            |
+| -------------------------------------- | -------------------------------------------------- |
+| `POST /nodes/{nodeId}/static-site`     | Ask for an export                                  |
+| `GET /static-sites/{exportId}?wait=30` | How far it is, or what is in it                    |
+| `GET /static-sites/{exportId}/file`    | Fetch the ZIP. `Range` continues a broken download |
+| `DELETE /static-sites/{exportId}`      | Stop it, or delete it                              |
 
 The body of the POST is optional, and so is everything in it:
 

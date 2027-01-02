@@ -21,12 +21,10 @@ export const errorHandlerCallback: FastifyPluginCallback = (
       error instanceof AgentArchivedError ||
       error instanceof AgentLockedError
     )
-      return reply
-        .code(409)
-        .send({
-          message: error.message,
-          ...(error instanceof AgentLockedError ? { locked: true } : {}),
-        });
+      return reply.code(409).send({
+        message: error.message,
+        ...(error instanceof AgentLockedError ? { locked: true } : {}),
+      });
 
     logger.error(error, `Error processing request`);
 

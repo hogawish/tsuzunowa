@@ -12,7 +12,7 @@ import {
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import type { DatabaseSchema, SelectNode } from '@colanode/server/data/schema';
-import { refuseLockedPage, treeRole } from '@colanode/server/lib/agent-keys';
+import { treeRole } from '@colanode/server/lib/agent-keys';
 import { isArchived } from '@colanode/server/lib/archive-filter';
 import { mapNode, persistNodeUpdate } from '@colanode/server/lib/nodes';
 import {
@@ -49,7 +49,13 @@ export type AgentRecordChange = {
 
 export type AgentRecordOutcome = {
   id: string;
-  status: 'updated' | 'unchanged' | 'conflict' | 'archived' | 'unavailable';
+  status:
+    | 'updated'
+    | 'unchanged'
+    | 'conflict'
+    | 'archived'
+    | 'locked'
+    | 'unavailable';
   /** Only for a row that is still as it was read, or was just written. */
   revision?: string;
 };
@@ -121,7 +127,10 @@ export const changeAgentRecords = async (
       outcomes.push({ id, status: 'unavailable' });
       continue;
     }
-    refuseLockedPage(row);
+    if (record.locked) {
+      outcomes.push({ id, status: 'locked' });
+      continue;
+    }
     if (archived.has(id)) {
       outcomes.push({ id, status: 'archived' });
       continue;

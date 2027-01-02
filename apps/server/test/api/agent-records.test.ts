@@ -341,8 +341,8 @@ it('refuses other Spaces, keys that only read, and archived databases', async ()
   expect((await attributes(rows[0]!.id)).name).toBe('A');
 });
 
-it('rejects locked record writes and rolls back earlier changes in the batch', async () => {
-  const { id, rows } = await seed(['A', 'B']);
+it('skips a locked row in a batch and rejects individual writes', async () => {
+  const { id, rows, field } = await seed(['A', 'B', 'C']);
   const target = rows[1]!.id;
   await updateNode({
     nodeId: target,
@@ -362,9 +362,21 @@ it('rejects locked record writes and rolls back earlier changes in the batch', a
       values: { Hours: 3 },
     })),
   });
-  expect(response.statusCode, response.body).toBe(409);
-  expect(response.json()).toMatchObject({ locked: true });
-  expect((await attributes(rows[0]!.id)).fields).toEqual({});
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.json().records).toMatchObject(
+    rows.map(({ id }) => ({ id, status: id === target ? 'locked' : 'updated' }))
+  );
+  expect(response.json().records[1]).toEqual({ id: target, status: 'locked' });
+  for (const row of rows)
+    expect((await attributes(row.id)).fields[field('Hours')]).toEqual(
+      row.id === target ? undefined : { type: 'number', value: 3 }
+    );
+  const single = await agent.write('PATCH', target + '/values', {
+    expectedRevision: items.find((item) => item.id === target)!.revision,
+    values: { Hours: 5 },
+  });
+  expect(single.statusCode, single.body).toBe(409);
+  expect(single.json()).toMatchObject({ locked: true });
   const body = await agent.write('POST', target + '/body/append', {
     expectedRevision: null,
     text: 'Change',

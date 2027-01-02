@@ -9,6 +9,7 @@ import { RecordProvider } from '@colanode/ui/components/records/record-provider'
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { usePageLock } from '@colanode/ui/hooks/use-page-lock';
+
 interface RecordContainerProps {
   record: LocalRecordNode;
   role: NodeRole;

@@ -57,6 +57,7 @@ export const RecordProvider = ({
         updatedAt: record.updatedAt,
         databaseId: record.databaseId,
         localRevision: record.localRevision,
+        locked: !!record.locked,
         canEdit,
         saveSharedRecord,
         sharedDraft,
