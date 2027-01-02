@@ -351,8 +351,12 @@ export async function fetchMatchingRecords(
   if (isExact) {
     const { rows } = await sql<MatchingRecord>`SELECT n.id,
       coalesce(json_extract(n.attributes, '$.name'), '') AS name,
-      n.created_by AS createdBy ${from} ORDER BY n.id ASC`.execute(database);
-    return rows;
+      json_extract(n.attributes, '$.locked') AS locked, n.created_by AS createdBy ${from} ORDER BY n.id ASC`.execute(
+      database
+    );
+    return rows.map(({ locked, ...row }) =>
+      locked ? { ...row, locked: true } : row
+    );
   }
 
   const { columns, read } = createRollupReader(
@@ -374,6 +378,7 @@ export async function fetchMatchingRecords(
             id: node.id,
             name: node.name,
             createdBy: node.createdBy,
+            ...(node.locked ? { locked: true } : {}),
           });
       }
       if (rows.length < SCAN_BATCH) return found;

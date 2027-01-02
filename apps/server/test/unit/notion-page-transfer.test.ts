@@ -1177,6 +1177,17 @@ it('copies nothing into a locked page, and says why before anything is applied',
   await expect(apply(result)).rejects.toThrow();
   expect(await localText()).toBe('Local original');
 });
+it('copies nothing into a locked row', async () => {
+  await pg.query(
+    "UPDATE nodes SET type='record',attributes=attributes||$1::jsonb WHERE id=$2",
+    [JSON.stringify({ type: 'record', databaseId: rootId, fields: {} }), pageId]
+  );
+  const open = await preview('pull');
+  expect(open).toMatchObject({ canApply: true });
+  await setLocked(true);
+  expect(await apply(open)).not.toMatchObject({ status: 'completed' });
+  expect(await localText()).toBe('Local original');
+});
 it('copies nothing into a page that was locked after the preview', async () => {
   const p = await preview('pull');
   await setLocked(true);

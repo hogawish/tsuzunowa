@@ -14,14 +14,16 @@ import { type ReactNode } from 'react';
 import { DndProvider } from 'react-dnd';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import type { LocalRecordNode } from '@colanode/client/types';
 import { BoardViewColumn } from '@colanode/ui/components/databases/boards/board-view-column';
 import { BoardViewRecordCard } from '@colanode/ui/components/databases/boards/board-view-record-card';
+import { CalendarViewRecordCard } from '@colanode/ui/components/databases/calendars/calendar-view-record-card';
+import { RecordProvider } from '@colanode/ui/components/records/record-provider';
 import { BoardViewContext } from '@colanode/ui/contexts/board-view';
 import {
   DatabaseViewContext,
   useDatabaseView,
 } from '@colanode/ui/contexts/database-view';
-import { RecordContext } from '@colanode/ui/contexts/record';
 import { DatabaseNode } from '@colanode/ui/editor/extensions/database';
 import { getBoardMoveValue } from '@colanode/ui/lib/board-drag';
 import { databaseRecordDragMime } from '@colanode/ui/lib/database-drag';
@@ -31,6 +33,7 @@ const state = vi.hoisted(() => ({
   execute: vi.fn(),
   reorder: vi.fn(),
   record: {
+    locked: false,
     id: 'record',
     type: 'record',
     databaseId: 'database',
@@ -46,13 +49,19 @@ vi.mock('@colanode/ui/hooks/use-metadata', () => ({
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({
     userId: 'member',
-    collections: { nodes: new Map([['record', state.record]]) },
+    collections: {
+      nodes: new Map([
+        ['record', state.record],
+        ['fixed', { ...state.record, id: 'fixed', locked: true }],
+      ]),
+    },
   }),
 }));
 vi.mock('@colanode/ui/contexts/database', () => ({
   useDatabase: () => ({ id: 'database' }),
 }));
-vi.mock('@colanode/ui/contexts/node', () => ({
+vi.mock('@colanode/ui/contexts/node', async () => ({
+  NodeContext: (await import('react')).createContext(null),
   useNode: () => ({
     node: { id: 'database', type: 'database', name: 'Tasks' },
     role: 'editor',
@@ -122,21 +131,16 @@ const TestBoard = () => (
       >
         {[
           state.record,
+          { ...state.record, id: 'fixed', locked: true, name: 'Fixed task' },
           { ...state.record, id: 'anchor', name: 'Second task' },
         ].map((record) => (
-          <RecordContext.Provider
+          <RecordProvider
             key={record.id}
-            value={{
-              ...record,
-              fields: { status: { type: 'string', value: 'todo' } },
-              canEdit: true,
-              createdBy: 'member',
-              createdAt: '',
-              localRevision: '0',
-            }}
+            role="editor"
+            record={{ ...record, createdBy: 'member' } as LocalRecordNode}
           >
             <BoardViewRecordCard onReorder={state.reorder} />
-          </RecordContext.Provider>
+          </RecordProvider>
         ))}
       </BoardViewContext.Provider>
       <BoardViewContext.Provider
@@ -220,6 +224,14 @@ it('moves a card inside an embedded database and ignores cancelled and cross-vie
   const done = screen.getByText('Done');
   const other = screen.getByText('Other board');
 
+  const fixed = screen.getByTitle('Locked').closest('a')!.parentElement!;
+  const lockedTransfer = transfer();
+  fireEvent.dragStart(fixed, { dataTransfer: lockedTransfer });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  fireEvent.dragOver(done, { dataTransfer: lockedTransfer });
+  fireEvent.drop(done, { dataTransfer: lockedTransfer });
+  fireEvent.dragEnd(fixed, { dataTransfer: lockedTransfer });
+  expect(state.execute).not.toHaveBeenCalled();
   const drag = async () => {
     const dataTransfer = transfer();
     expect(fireEvent.dragStart(card, { dataTransfer })).toBe(true);
@@ -233,6 +245,13 @@ it('moves a card inside an embedded database and ignores cancelled and cross-vie
   const foreign = await drag();
   fireEvent.dragOver(other, { dataTransfer: foreign });
   fireEvent.drop(other, { dataTransfer: foreign });
+  expect(state.execute).not.toHaveBeenCalled();
+
+  const justLocked = await drag();
+  state.record.locked = true;
+  fireEvent.dragOver(done, { dataTransfer: justLocked });
+  fireEvent.drop(done, { dataTransfer: justLocked });
+  state.record.locked = false;
   expect(state.execute).not.toHaveBeenCalled();
 
   const dataTransfer = await drag();
@@ -285,4 +304,21 @@ it('moves the source tag while retaining other tags and ignores a stale source',
   expect(
     getBoardMoveValue('select', { type: 'string', value: 'done' }, 'todo', null)
   ).toBeUndefined();
+});
+
+it('shows a locked calendar card as a non-draggable link', () => {
+  render(
+    <DatabaseViewContext.Provider value={viewValue('calendar')}>
+      <RecordProvider
+        role="editor"
+        record={{ ...state.record, locked: true } as LocalRecordNode}
+      >
+        <CalendarViewRecordCard />
+      </RecordProvider>
+    </DatabaseViewContext.Provider>
+  );
+  expect(screen.getByTitle('Locked').closest('a')).toHaveAttribute(
+    'draggable',
+    'false'
+  );
 });

@@ -119,6 +119,7 @@ const keyField = generateId(IdType.Field),
 const sourceDb = 'a'.repeat(32),
   sourceId = 'b'.repeat(32),
   sourceRow = 'c'.repeat(32),
+  otherSourceRow = 'f'.repeat(32),
   sourceView = 'd'.repeat(32);
 let role: WorkspaceRole = 'owner';
 let memberEmail = 'member@example.test';
@@ -250,7 +251,7 @@ const api = vi.fn(async (url: string | URL | Request) => {
         .where('id', '=', connectionId)
         .execute();
     result = {
-      results: duplicate ? [row(), row('f'.repeat(32))] : [row()],
+      results: duplicate ? [row(), row(otherSourceRow)] : [row()],
       has_more: false,
       ...(queryIncomplete && { request_status: { type: 'incomplete' } }),
     };
@@ -271,7 +272,9 @@ const api = vi.fn(async (url: string | URL | Request) => {
             : null,
       });
     result = row();
-  } else return new Response('{}', { status: 404 });
+  } else if (path === '/v1/pages/' + otherSourceRow)
+    result = row(otherSourceRow);
+  else return new Response('{}', { status: 404 });
   return new Response(JSON.stringify({ ...result, request_id: randomUUID() }), {
     headers: { 'content-type': 'application/json' },
   });
@@ -482,6 +485,7 @@ beforeEach(async () => {
         ? {
             ...current,
             publicationId: undefined,
+            locked: undefined,
             fields: {
               [keyField]: { type: 'text', value: 'KEY-1' },
               [statusField]: { type: 'text', value: 'Open' },
@@ -1400,6 +1404,165 @@ it('preserves a local edit, reports a conflict and retains the source window for
   expect((await syncTargets.loadSyncTarget(databaseId)).cursor).not.toBe(
     cursor
   );
+});
+
+const setLocked = (nodeId: string, locked: boolean) =>
+  nodes.updateNode({
+    workspaceId,
+    userId: actorId,
+    nodeId,
+    updater: (current) =>
+      current.type === 'record' || current.type === 'database'
+        ? { ...current, locked }
+        : null,
+  });
+const entriesOf = async (runId: string, kind: string) =>
+  migration
+    .migrationEntries(runId)
+    .selectAll()
+    .where('kind', '=', kind)
+    .execute();
+const editInNotion = (value: string) => {
+  keyValue = value;
+  edited = new Date().toISOString();
+};
+const key = (value: string) => ({ type: 'text', value });
+
+it('skips a locked row, writes the others, and catches up once it is unlocked', async () => {
+  await syncedFixture();
+  const cursor = (await syncTargets.loadSyncTarget(databaseId)).cursor;
+  const otherId = generateId(IdType.Record);
+  const first = await syncRecord();
+  await nodes.createNode({
+    nodeId: otherId,
+    rootId,
+    workspaceId,
+    userId: actorId,
+    attributes: { ...first, name: first.name },
+  });
+  try {
+    const binding = await db
+      .selectFrom('notion_sync_rows')
+      .selectAll()
+      .where('source_id', '=', sourceRow)
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto('notion_sync_rows')
+      .values({
+        ...binding,
+        data: JSON.stringify(binding.data),
+        source_id: otherSourceRow,
+        destination_id: otherId,
+      })
+      .execute();
+    const other = async () => {
+      const { attributes } = (await nodes.fetchNode(otherId))!;
+      return attributes.type === 'record' && attributes.fields[keyField];
+    };
+    duplicate = true;
+    await setLocked(recordId, true);
+    editInNotion('KEY-2');
+
+    const preview = await nextSync(true);
+    expect(
+      (await entriesOf(preview.id, 'operation')).map((x) => x.destination_id)
+    ).toEqual([otherId]);
+    expect(
+      (await entriesOf(preview.id, 'difference')).map((x) => x.data)
+    ).toMatchObject([{ code: 'sync-destination-locked' }]);
+
+    const run = await nextSync();
+    expect(run.status).toBe('completed');
+    expect(await other()).toEqual(key('KEY-2'));
+    expect((await syncRecord()).fields[keyField]).toEqual(key('KEY-1'));
+    expect(
+      (await entriesOf(run.id, 'difference')).map((x) => x.data)
+    ).toMatchObject([
+      {
+        code: 'sync-destination-locked',
+        source: { id: sourceRow },
+        destination: { id: recordId },
+      },
+    ]);
+    expect((await syncTargets.loadSyncTarget(databaseId)).cursor).toEqual(
+      cursor
+    );
+
+    editInNotion('KEY-3');
+    expect((await nextSync()).status).toBe('completed');
+    expect(await other()).toEqual(key('KEY-3'));
+    expect((await syncRecord()).fields[keyField]).toEqual(key('KEY-1'));
+
+    // Nothing is edited in Notion again.
+    await setLocked(recordId, false);
+    const caughtUp = await nextSync();
+    expect((await syncRecord()).fields[keyField]).toEqual(key('KEY-3'));
+    expect(await entriesOf(caughtUp.id, 'difference')).toHaveLength(0);
+    expect((await syncTargets.loadSyncTarget(databaseId)).cursor).not.toEqual(
+      cursor
+    );
+  } finally {
+    await db.deleteFrom('nodes').where('id', '=', otherId).execute();
+  }
+});
+
+it('writes nothing into a row that is locked while it is synced', async () => {
+  await syncedFixture();
+  editInNotion('KEY-2');
+  // The row was read as unlocked, and its write is about to begin.
+  beforeRowReturn = async () => {
+    beforeRowReturn = null;
+    await setLocked(recordId, true);
+  };
+  const run = await nextSync();
+  expect(run.status).toBe('completed');
+  expect((await syncRecord()).fields[keyField]).toEqual(key('KEY-1'));
+  expect(
+    (await entriesOf(run.id, 'difference')).map((x) => x.data.code)
+  ).toEqual(['sync-destination-locked']);
+  expect(await entriesOf(run.id, 'operation')).toHaveLength(0);
+
+  // What was about to be written does not hold back a later value.
+  editInNotion('KEY-3');
+  await nextSync();
+  expect((await syncRecord()).fields[keyField]).toEqual(key('KEY-1'));
+  await setLocked(recordId, false);
+  const caughtUp = await nextSync();
+  expect((await syncRecord()).fields[keyField]).toEqual(key('KEY-3'));
+  expect(await entriesOf(caughtUp.id, 'difference')).toHaveLength(0);
+});
+
+it('does not report a locked row that Notion has no change for', async () => {
+  await syncedFixture();
+  const cursor = (await syncTargets.loadSyncTarget(databaseId)).cursor;
+  await setLocked(recordId, true);
+  edited = new Date().toISOString();
+  const run = await nextSync();
+  expect(run.status).toBe('completed');
+  expect(await entriesOf(run.id, 'difference')).toHaveLength(0);
+  expect((await syncTargets.loadSyncTarget(databaseId)).cursor).not.toEqual(
+    cursor
+  );
+});
+
+it('still pauses the whole sync when the database is locked', async () => {
+  await syncedFixture();
+  editInNotion('KEY-2');
+  await setLocked(databaseId, true);
+  try {
+    const started = await app.inject({
+      method: 'POST',
+      url: base + '/sync/' + databaseId + '/run',
+      payload: { dryRun: false },
+    });
+    expect(started.statusCode).not.toBe(200);
+    const id = await syncTargets.requestSync(databaseId, actorId);
+    await sync.executeNotionSync(id!);
+    expect((await migration.loadRun(id!)).status).toBe('paused');
+    expect((await syncRecord()).fields[keyField]).toEqual(key('KEY-1'));
+  } finally {
+    await setLocked(databaseId, false);
+  }
 });
 
 it('coalesces manual and automatic requests, respects workspace stop and validates interval bounds', async () => {

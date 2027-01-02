@@ -117,6 +117,10 @@ export class RecordBulkService {
         failures.push({ id, reason: REASONS.not_found });
         continue;
       }
+      if (node.locked) {
+        failures.push({ id, reason: 'This page is locked.' });
+        continue;
+      }
       const state = stateById.get(id);
       const own = updatesById.get(id) ?? [];
       const isUnconfirmed =

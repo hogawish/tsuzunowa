@@ -294,6 +294,7 @@ it('stops a rename that is open when the page is locked', () => {
 it.each([
   [page, 'Delete', false],
   [locked, 'Delete (unlock the page first)', true],
+  [{ ...locked, type: 'record' }, 'Delete (unlock the page first)', true],
 ])('keeps the files of a locked page', async (parent, name, disabled) => {
   render(
     <App>

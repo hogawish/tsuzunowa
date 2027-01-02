@@ -145,7 +145,7 @@ const HistoryList = ({
   const { entries, nextCursor, state, load } = useHistory(node);
   const { collections, userId } = useWorkspace();
   const [busy, setBusy] = useState(false);
-  const locked = node.type === 'page' && !!node.locked;
+  const locked = !!node.locked;
 
   const restore = (change: (draft: HistoryNode) => void) => {
     if (!collections.nodes.has(node.id)) return;
@@ -244,17 +244,19 @@ const HistoryList = ({
         entry={entry}
         label={field.name}
         action={
-          <RestoreButton
-            disabled={isEqual(readCellAsNow(node.fields, field), cell)}
-            onClick={() =>
-              restore((draft) => {
-                if (draft.type !== 'record') return;
-                const values = { ...draft.fields };
-                writeCell(values, field, cell);
-                draft.fields = values;
-              })
-            }
-          />
+          !locked && (
+            <RestoreButton
+              disabled={isEqual(readCellAsNow(node.fields, field), cell)}
+              onClick={() =>
+                restore((draft) => {
+                  if (draft.type !== 'record') return;
+                  const values = { ...draft.fields };
+                  writeCell(values, field, cell);
+                  draft.fields = values;
+                })
+              }
+            />
+          )
         }
       >
         <BeforeAfter

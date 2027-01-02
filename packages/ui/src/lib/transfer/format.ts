@@ -107,6 +107,7 @@ const databaseSchema = z.object({
 const recordSchema = z.object({
   ...nodeBase,
   kind: z.literal('record'),
+  locked: z.boolean().optional(),
   coverFileId: id.optional(),
   values: z.record(z.string(), fieldValueSchema),
   body,

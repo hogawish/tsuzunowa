@@ -825,13 +825,16 @@ it('restores beside two boxes that were moved into each other', async () => {
   expect(await t.body()).toEqual(['first', 'second', '', '', 'in c', 'in d']);
 });
 
-it('does not write into a locked page', async () => {
+it.each(['page', 'record'])('does not write into a locked %s', async (type) => {
   const t = await setUp();
-  const pageId = await t.add(IdType.Page, {
-    type: 'page',
-    name: 'Rules',
-    parentId: t.spaceId,
-  });
+  const pageId =
+    type === 'record'
+      ? t.recordId
+      : await t.add(IdType.Page, {
+          type: 'page',
+          name: 'Rules',
+          parentId: t.spaceId,
+        });
   await t.createBody(pageId);
   await t.write(
     t.editor,
@@ -844,7 +847,7 @@ it('does not write into a locked page', async () => {
     t.editor,
     0,
     (page) => {
-      if (page.type === 'page') page.locked = true;
+      if (page.type === 'page' || page.type === 'record') page.locked = true;
     },
     pageId
   );
