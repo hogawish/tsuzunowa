@@ -281,12 +281,20 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     )
       continue;
     const full = stem(path);
-    const companion = byStem.has(full)
+    const local = byStem.has(full)
       ? byStem.get(full)
       : byStem.get(notionCsvFolderStem(path));
+    // The page of a database and its table can have different names.
+    const identified = byNotionId.get(
+      notionId(notionCsvFolderStem(path)) ?? ''
+    );
+    const companion =
+      local === null
+        ? null
+        : (local ?? (identified?.row ? undefined : identified));
     const database = companion ?? {
       path,
-      name: cleanName(path),
+      name: cleanName(notionCsvFolderStem(path) + '.csv'),
       kind: 'database' as const,
       body: [],
     };
@@ -311,7 +319,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       readNotionChildPaths(body, path),
     ])
   );
-  const folders = folderIndex(byPath, csvTables);
+  const folders = folderIndex(byPath, csvTables, aliases);
   const archiveDatabases = new Map<string, NotionImportItem | null>();
   for (const { path, database } of csvTables) {
     const id = notionId(notionCsvFolderStem(path));
@@ -335,12 +343,13 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
             href
           )
             ? notionId(href)
-            : linkedNotionId(href)) ?? ''
+            : ((path ? notionId(notionCsvFolderStem(path)) : undefined) ??
+              linkedNotionId(href))) ?? ''
         )
       );
     },
     folders,
-    { allowUnmarkedInlineChildren: true }
+    { allowUnmarkedInlineChildren: true, pathAliases: aliases }
   );
   const heldBodies = new Set(differences.map(({ path }) => path));
   const attachRows = (database: NotionImportItem, rows: Collection['rows']) => {
