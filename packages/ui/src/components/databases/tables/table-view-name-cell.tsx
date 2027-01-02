@@ -143,7 +143,7 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
 
   return (
     <div className="group relative flex h-full w-full items-center">
-      {isEditing ? (
+      {isEditing && canEdit ? (
         <NameEditor
           inputRef={input}
           name={record.name ?? ''}

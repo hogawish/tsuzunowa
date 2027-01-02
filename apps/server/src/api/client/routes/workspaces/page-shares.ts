@@ -1625,7 +1625,9 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       );
       const path = (await fetchNodeTree(pageId)).map(mapNode);
       const table = path.at(-2);
+
       const canEditBody =
+        !row.attributes.locked &&
         table?.type === 'database' &&
         !table.locked &&
         table.id === databaseId &&

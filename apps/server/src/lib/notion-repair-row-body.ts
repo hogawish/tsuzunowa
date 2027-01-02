@@ -40,6 +40,7 @@ export async function previewRowBodyRepair(
   if (
     source.node.type !== 'page' ||
     target.node.type !== 'record' ||
+    target.node.locked ||
     target.nodes.some((node) => node.type === 'database' && node.locked) ||
     !getNodeModel('record').canUpdateDocument({
       user: ctx.user,

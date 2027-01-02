@@ -733,6 +733,7 @@ export const planTransfer = (
             ...base,
             databaseId: parent,
             fields: recordValues.get(item.id)!,
+            ...(item.locked && { locked: true }),
           },
         };
       case 'database': {

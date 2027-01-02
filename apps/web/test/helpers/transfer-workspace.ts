@@ -152,8 +152,8 @@ export class TransferWorkspace {
         ...('avatar' in node && node.avatar && { avatar: node.avatar }),
         createdAt: '2026-01-01T00:00:00.000Z',
         updatedAt: null,
+        ...('locked' in node && node.locked && { locked: true }),
         ...(node.type === 'database' && {
-          ...(node.locked && { locked: true }),
           views: this.children(id, 'database_view').map((view) => ({
             ...(view.attributes as DatabaseViewAttributes),
             id: view.id,

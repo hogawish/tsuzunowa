@@ -138,6 +138,7 @@ export const findSharedRecordChoices = async (
   const current = row.attributes.fields[fieldId];
   const selected = current?.type === 'string_array' ? current.value : [];
   const canEdit =
+    !row.attributes.locked &&
     !table.attributes.locked &&
     hasNodeRole(
       extractNodeRole(path.map(mapNode), workspace.user.id, scope.roles) ??

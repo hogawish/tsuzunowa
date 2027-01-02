@@ -279,6 +279,17 @@ it('restores nothing in a locked page', async () => {
   expect(screen.queryByRole('button', { name: 'Restore' })).toBeNull();
 });
 
+it('restores no title, value or body in a locked row', async () => {
+  const { arrive } = await open(() => page());
+  expect(await rows()).toHaveLength(5);
+  expect(screen.getAllByRole('button', { name: 'Restore' })).toHaveLength(5);
+  arrive('r1', { locked: true });
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Restore' })).toBeNull()
+  );
+  expect(screen.getAllByRole('listitem')).toHaveLength(5);
+});
+
 it('says when the history cannot be read, or has nothing in it', async () => {
   await open(() => null);
   expect(await screen.findByRole('alert')).toHaveTextContent(

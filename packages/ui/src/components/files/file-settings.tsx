@@ -28,7 +28,8 @@ export const FileSettings = ({ file, role }: FileSettingsProps) => {
   const { breadcrumb } = useNode();
   const parent = breadcrumb.find(({ id }) => id === file.parentId);
   // The page would look different, and the file cannot be brought back.
-  const inLockedPage = parent?.type === 'page' && !!parent.locked;
+  const inLockedPage =
+    (parent?.type === 'page' || parent?.type === 'record') && !!parent.locked;
   const canDelete =
     !inLockedPage &&
     (file.createdBy === workspace.userId || hasNodeRole(role, 'editor'));
