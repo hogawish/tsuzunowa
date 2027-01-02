@@ -28,7 +28,9 @@ export const managementKeySchema = agentKeySchema
   })
   .extend({
     workspace_id: z.string().nullable(),
-    purpose: z.enum(['access', 'membership']).default('access'),
+    purpose: z
+      .enum(['access', 'membership', 'backup-status'])
+      .default('access'),
   });
 export type ManagementKey = z.infer<typeof managementKeySchema>;
 export type AgentKey = z.infer<typeof agentKeySchema>;
@@ -116,6 +118,8 @@ export type AgentKeysQueryOutput =
       workspace: boolean;
       server: boolean;
       membership: boolean;
+      /** Whether this server has a backup status to show. */
+      backups: boolean;
     };
 
 declare module '@colanode/client/queries' {

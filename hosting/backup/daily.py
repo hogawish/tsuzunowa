@@ -38,17 +38,29 @@ DEFAULTS = {
     'BACKUP_MIN_FREE_GB': '10',
     'BACKUP_PACK_MB': '1024',
     'BACKUP_MAX_AGE_HOURS': '36',
+    'BACKUP_STATUS_DIR': '/var/lib/tsuzunowa-backup-status',
     'BACKUP_RCLONE': 'rclone',
     'BACKUP_HELPER_IMAGE': 'python:3.13-alpine',
 }
 GENERATION = re.compile(r'\d{4}-\d{2}-\d{2}_\d{6}')
 # The server is never held longer than this, whatever else goes wrong.
 PAUSE_LIMIT = 60
+# What the server may read, see write_status.
+STATUS_RUNS, STATUS_WARNINGS, STATUS_TEXT = 100, 10, 300
 MB = 1024 * 1024
 
 
 class Failure(Exception):
-    """Something the operator should read without a traceback."""
+    """Something the operator should read without a traceback.
+
+    `shared` is what people who look at the server's screen may read: no path, no
+    name of a file, and nothing that another program printed. True if the whole
+    text is like that. Without it they only learn that there was an error.
+    """
+
+    def __init__(self, text, shared=None):
+        super().__init__(text)
+        self.shared = text if shared is True else shared
 
 
 def say(message):
@@ -60,7 +72,8 @@ def run(*args, ok=(0,), **kwargs):
     result = subprocess.run([str(a) for a in args], stderr=subprocess.PIPE, **kwargs)
     if ok is not None and result.returncode not in ok:
         detail = result.stderr.decode(errors='replace').strip()[-2000:]
-        raise Failure(f'{args[0]} {args[1]} failed ({result.returncode}): {detail}')
+        raise Failure(f'{args[0]} {args[1]} failed ({result.returncode}): {detail}',
+                      f'{Path(args[0]).name} {Path(args[1]).name} failed ({result.returncode})')
     return result
 
 
@@ -145,6 +158,9 @@ class Settings:
         self.min_free = numbers['MIN_FREE_GB'] * 1024 ** 3
         self.pack_size = numbers['PACK_MB'] * MB
         self.max_age = numbers['MAX_AGE_HOURS'] * 3600
+        self.status_dir = Path(values['BACKUP_STATUS_DIR']).absolute() if values['BACKUP_STATUS_DIR'] else None
+        if self.status_dir and self.status_dir.is_relative_to(self.top):
+            raise Failure('BACKUP_STATUS_DIR must not be in BACKUP_DIR, which only the backup may read')
 
 
 File = collections.namedtuple('File', 'size mtime_ns uid gid mode')
@@ -173,10 +189,10 @@ class Helper:
             pass
         line = self.process.stdout.readline()
         if not line:
-            raise Failure('The helper container stopped')
+            raise Failure('The helper container stopped', True)
         answer = json.loads(line)
         if 'error' in answer:
-            raise Failure(f'Attachments: {answer["error"]}')
+            raise Failure(f'Attachments: {answer["error"]}', 'An attachment could not be read')
         return answer
 
     def read(self, name):
@@ -343,10 +359,10 @@ class Backup:
         session.stdin.write(sql.encode() + b'\n')
         session.stdin.flush()
         if not select.select([session.stdout], [], [], seconds)[0]:
-            raise Failure('The database did not answer in time')
+            raise Failure('The database did not answer in time', True)
         answer = session.stdout.readline().decode().strip()
         if not answer:
-            raise Failure('The database closed the connection')
+            raise Failure('The database closed the connection', True)
         return answer
 
     def freeze(self, session, packed):
@@ -387,7 +403,8 @@ class Backup:
                     guard.wait()
         self.pause_seconds = round(time.monotonic() - started, 2) if running else 0
         if self.pause_seconds >= PAUSE_LIMIT:
-            raise Failure(f'The server was resumed after {PAUSE_LIMIT} seconds, before both halves were taken')
+            raise Failure(f'The server was resumed after {PAUSE_LIMIT} seconds, before both halves were taken',
+                          True)
         frozen = self.helper.read('frozen.json')
         return snapshot, self.table(frozen['rows']), frozen['copies']
 
@@ -453,7 +470,7 @@ class Backup:
         found = self.listing(f'packs/{name}.tar', '--hash', '--hash-type', 'md5')
         if len(found) != 1 or found[0]['Size'] != size or \
                 (found[0].get('Hashes') or {}).get('md5') != index['md5']:
-            raise Failure(f'Pack {name} arrived with a different size or MD5')
+            raise Failure(f'Pack {name} arrived with a different size or MD5', True)
         archive.unlink()
         # The index makes the pack count. Without it the pack is a leftover.
         write_atomic(self.indexes / (name + '.json'), json.dumps(index))
@@ -478,14 +495,15 @@ class Backup:
         free = shutil.disk_usage(self.root).free
         if free < needed:
             raise Failure(f'Not enough disk space: {size_text(free)} free in {self.root}, '
-                          f'{size_text(needed)} needed. Nothing was started.')
+                          f'{size_text(needed)} needed. Nothing was started.',
+                          f'Not enough disk space: {size_text(free)} free, {size_text(needed)} needed')
         return sum(new), len(new)
 
     def run(self):
         started = time.monotonic()
         postgres = self.check_containers()
         if not postgres['State']['Running']:
-            raise Failure(f'{self.s.postgres} is not running')
+            raise Failure(f'{self.s.postgres} is not running', 'The database is not running')
         self.helper = Helper(self.s, self.work)
         self.progress('Comparing with the remote')
         if self.rclone('lsf', '--max-depth', '1', self.remote(), ok=(0, 3)).returncode == 3:
@@ -519,8 +537,8 @@ class Backup:
         rows = self.describe(generation, files, packed, referenced)
         run(sys.executable, HERE / 'files.py', 'seal', generation)
         self.publish(generation, name, rows)
-        self.prune()
-        return {'generation': name, 'attachments': len(rows), 'sent_files': self.sent_files,
+        days = self.prune()
+        return {'generation': name, 'days': days, 'attachments': len(rows), 'sent_files': self.sent_files,
                 'sent_bytes': self.sent_bytes, 'paused_seconds': self.pause_seconds,
                 'seconds': round(time.monotonic() - started)}
 
@@ -549,7 +567,7 @@ class Backup:
         (generation / 'external-files.tsv').write_text(query('external.sql'))
         referenced = query('attachments.sql')
         if not (generation / 'counts').stat().st_size:
-            raise Failure('The database has no application tables')
+            raise Failure('The database has no application tables', True)
         # Which versions to install before a restore.
         lines = []
         for container in docker('ps', '-a', '--filter', f'label=com.docker.compose.project={self.s.project}',
@@ -569,7 +587,8 @@ class Backup:
         for key, info in sorted(files.items()):
             entry = self.known(key, info, packed)
             if not entry:
-                raise Failure(f'{key[1]} changed while it was being sent. Run the backup again.')
+                raise Failure(f'{key[1]} changed while it was being sent. Run the backup again.',
+                              'An attachment changed while it was being sent')
             rows.append((key[0], quote(key[1]), str(entry['size']), str(entry['mtime_ns']),
                          str(info.uid), str(info.gid), str(info.mode),
                          entry['sha256'], entry['pack']))
@@ -606,11 +625,11 @@ class Backup:
             index, item = self.packs[pack], listed.get(pack + '.tar')
             if not item or item['Size'] != index['size'] or item['Hashes'].get('md5') != index['md5'] \
                     or pack + '.json' not in listed:
-                raise Failure(f'Pack {pack} is missing or damaged on the remote')
+                raise Failure(f'Pack {pack} is missing or damaged on the remote', True)
         for row in rows:
             counted += row[8] in needed
         if counted != len(rows):
-            raise Failure('Not every attachment is in a pack')
+            raise Failure('Not every attachment is in a pack', True)
         self.rclone('copyto', generation / 'COMPLETE', self.remote(f'days/{name}/COMPLETE'))
         os.replace(generation, self.generations / name)
         latest = self.work / 'LATEST.txt'
@@ -645,7 +664,7 @@ class Backup:
         for name in keep:
             expected = json.loads((references / name / 'COMPLETE').read_text())['packs.txt']
             if sha256_of(references / name / 'packs.txt') != expected:
-                raise Failure(f'packs.txt of {name} is damaged. No pack was removed.')
+                raise Failure(f'packs.txt of {name} is damaged. No pack was removed.', True)
             used.update((references / name / 'packs.txt').read_text().split())
         for pack in sorted(self.bad_packs & used):
             days = [n for n in sorted(keep) if pack in (references / n / 'packs.txt').read_text().split()]
@@ -663,6 +682,7 @@ class Backup:
             for old in sorted(p for p in self.generations.iterdir()
                               if GENERATION.fullmatch(p.name))[:-self.s.keep_local]:
                 shutil.rmtree(old)
+        return sorted(keep)
 
     def record(self, outcome):
         line = {'finished': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'epoch': int(time.time()),
@@ -670,11 +690,56 @@ class Backup:
         with open(self.root / 'history.jsonl', 'a') as history:
             history.write(json.dumps(line) + '\n')
         (self.root / 'progress').unlink(missing_ok=True)
+        if self.s.status_dir:
+            try:
+                self.write_status()
+            except (OSError, ValueError, KeyError) as error:
+                # The backup itself is fine. The screen calls its record too old in time.
+                say(f'ATTENTION: The record for the server could not be written: {error}')
+
+    def history(self):
+        history = self.root / 'history.jsonl'
+        return [json.loads(line) for line in history.read_text().splitlines()] if history.is_file() else []
+
+    def write_status(self):
+        """The part of the history that the server shows, in a folder of its own.
+
+        Everyone on this host may read it. BACKUP_DIR stays closed: it holds
+        databases. Each value is chosen here, so nothing else gets out.
+        """
+        def brief(text):
+            # Plain and short, so that the file stays far below what the server accepts.
+            return text.encode('ascii', 'replace').decode()[:STATUS_TEXT]
+
+        history = self.history()
+        runs = []
+        for run in history[-STATUS_RUNS:]:
+            shown = {'finished': run['epoch'], 'result': run['result'],
+                     'warnings': [brief(warning) for warning in run['warnings'][:STATUS_WARNINGS]]}
+            if run['result'] == 'success':
+                for name in ('generation', 'attachments', 'sent_files', 'sent_bytes', 'paused_seconds', 'seconds'):
+                    shown[name] = run[name]
+            else:
+                shown['error'] = brief(run.get('shared') or 'Stopped by an error')
+            runs.append(shown)
+        good = [run for run in history if run['result'] == 'success']
+        folder = self.s.status_dir
+        folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+        folder.chmod(0o755)
+        part = folder / 'status.json.part'
+        part.write_text(json.dumps({
+            'version': 1,
+            'max_age_seconds': self.s.max_age,
+            'last_success': good[-1]['epoch'] if good else None,
+            'days': good[-1].get('days') if good else [],
+            'runs': runs,
+        }))
+        part.chmod(0o644)
+        os.replace(part, folder / 'status.json')
 
     def status(self):
         """Exit code 0 only if the last run succeeded and is recent."""
-        history = self.root / 'history.jsonl'
-        runs = [json.loads(line) for line in history.read_text().splitlines()] if history.is_file() else []
+        runs = self.history()
         good = [r for r in runs if r['result'] == 'success']
         problem = False
         if good:
@@ -840,7 +905,8 @@ def main():
         try:
             outcome = backup.run()
         except BaseException as error:
-            backup.record({'result': 'failure', 'error': str(error) or type(error).__name__})
+            shared = 'Stopped before it was done' if isinstance(error, SystemExit) else getattr(error, 'shared', None)
+            backup.record({'result': 'failure', 'error': str(error) or type(error).__name__, 'shared': shared})
             raise
         backup.record({'result': 'success', **outcome})
         say(f'Completed {outcome["generation"]} in {outcome["seconds"]} seconds')

@@ -88,23 +88,24 @@ command again. Your settings stay.
 
 In `/etc/tsuzunowa-backup.conf`:
 
-| Setting                | Default                  | Meaning                                                      |
-| ---------------------- | ------------------------ | ------------------------------------------------------------ |
-| `BACKUP_REMOTE`        | required                 | rclone remote and folder                                     |
-| `BACKUP_KEEP_DAILY`    | `7`                      | Days to keep                                                 |
-| `BACKUP_KEEP_WEEKLY`   | `4`                      | Weeks of which the last day is kept                          |
-| `BACKUP_KEEP_MONTHLY`  | `6`                      | Months of which the last day is kept                         |
-| `BACKUP_MAX_AGE_HOURS` | `36`                     | `status` calls an older backup too old                       |
-| `BACKUP_MIN_FREE_GB`   | `10`                     | Space that must stay free on the disk                        |
-| `BACKUP_KEEP_LOCAL`    | `2`                      | Databases, without attachments, that also stay on the server |
-| `BACKUP_PACK_MB`       | `1024`                   | Size of a pack. One larger attachment gets a pack of its own |
-| `BACKUP_DIR`           | `/var/backups/tsuzunowa` | Work folder and local databases, in `daily/`                 |
-| `BACKUP_PROJECT`       | `tsuzunowa`              | Compose project                                              |
-| `BACKUP_POSTGRES`      | `tsuzunowa-postgres-1`   | Database container                                           |
-| `BACKUP_WRITERS`       | `tsuzunowa-server-1`     | Containers that write, separated by spaces. These are paused |
-| `BACKUP_VOLUMES`       | `tsuzunowa_uploads`      | Attachment volumes, separated by spaces                      |
-| `BACKUP_RCLONE`        | `rclone`                 | The rclone program                                           |
-| `BACKUP_HELPER_IMAGE`  | `python:3.13-alpine`     | Image that reads and writes the volumes                      |
+| Setting                | Default                            | Meaning                                                                      |
+| ---------------------- | ---------------------------------- | ---------------------------------------------------------------------------- |
+| `BACKUP_REMOTE`        | required                           | rclone remote and folder                                                     |
+| `BACKUP_KEEP_DAILY`    | `7`                                | Days to keep                                                                 |
+| `BACKUP_KEEP_WEEKLY`   | `4`                                | Weeks of which the last day is kept                                          |
+| `BACKUP_KEEP_MONTHLY`  | `6`                                | Months of which the last day is kept                                         |
+| `BACKUP_MAX_AGE_HOURS` | `36`                               | `status` calls an older backup too old                                       |
+| `BACKUP_MIN_FREE_GB`   | `10`                               | Space that must stay free on the disk                                        |
+| `BACKUP_KEEP_LOCAL`    | `2`                                | Databases, without attachments, that also stay on the server                 |
+| `BACKUP_PACK_MB`       | `1024`                             | Size of a pack. One larger attachment gets a pack of its own                 |
+| `BACKUP_DIR`           | `/var/backups/tsuzunowa`           | Work folder and local databases, in `daily/`                                 |
+| `BACKUP_PROJECT`       | `tsuzunowa`                        | Compose project                                                              |
+| `BACKUP_POSTGRES`      | `tsuzunowa-postgres-1`             | Database container                                                           |
+| `BACKUP_WRITERS`       | `tsuzunowa-server-1`               | Containers that write, separated by spaces. These are paused                 |
+| `BACKUP_VOLUMES`       | `tsuzunowa_uploads`                | Attachment volumes, separated by spaces                                      |
+| `BACKUP_RCLONE`        | `rclone`                           | The rclone program                                                           |
+| `BACKUP_HELPER_IMAGE`  | `python:3.13-alpine`               | Image that reads and writes the volumes                                      |
+| `BACKUP_STATUS_DIR`    | `/var/lib/tsuzunowa-backup-status` | Folder of the [record for the server](#show-it-in-tsuzunowa). Empty for none |
 
 What someone deletes in Tsuzunowa stays in the kept days, so with the defaults
 for about half a year. A pack that holds other attachments that are still needed
@@ -124,7 +125,8 @@ and its output is in `journalctl -u tsuzunowa-backup`.
 
 A server that is down reports nothing. So look from another computer too: the
 second line of `LATEST.txt` on the remote is the time of the last complete
-backup.
+backup. A script on another computer can also
+[ask the server](../../docs/backup-status.md), and treat no answer as a problem.
 
 A run that succeeds can still have something to tell, which `status` shows as
 `ATTENTION`:
@@ -134,6 +136,46 @@ A run that succeeds can still have something to tell, which `status` shows as
 - **A pack is missing or damaged on the remote.** What is still on the server
   was sent again. The days that are named need the old pack: look in the trash of
   the remote.
+
+## Show it in Tsuzunowa
+
+Server operators can see the last complete backup, the history and the kept days
+under **Server administration → Backups**. Without the steps below the menu is
+not there.
+
+1. After an update from a version without this, install the backup again. Your
+   settings stay:
+
+   ```sh
+   sudo sh hosting/backup/install-daily.sh
+   ```
+
+2. Add `hosting/docker/backup-status.yaml` to the files with which you start
+   Tsuzunowa. For example:
+
+   ```sh
+   docker compose -p tsuzunowa -f hosting/docker/release.yaml -f hosting/docker/backup-status.yaml up -d
+   ```
+
+   Add it to every later `docker compose` command for this deployment too.
+
+The page fills after the next backup, also with the runs before it. To see it
+right away, start one with `sudo systemctl start --no-block tsuzunowa-backup`.
+
+After every run the backup writes `status.json` into
+`/var/lib/tsuzunowa-backup-status`, and the server reads only that, through a
+read-only mount. Everyone on the host can read the file. It holds the times,
+results, numbers and days of the last 100 runs. Reasons for a failure are short
+and leave out names of files, folders and the remote; `sudo tsuzunowa-backup
+status` has the full text. For another folder, set `BACKUP_STATUS_DIR` in
+`/etc/tsuzunowa-backup.conf` and `TSUZUNOWA_BACKUP_STATUS_DIR` in `.env` to the
+same path.
+
+A run that was killed, or that could not start because of a wrong setting, is not
+in the history. The page then says that the last complete backup is too old.
+
+An Agent or a script can read the same and tell people: see
+[watch the backup](../../docs/backup-status.md).
 
 ## Keep the certificate authority
 

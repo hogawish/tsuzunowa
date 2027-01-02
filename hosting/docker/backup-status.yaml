@@ -1,0 +1,10 @@
+# Add this file to release.yaml when this host runs the daily backup, so that
+# server operators see its history under Server administration → Backups. See
+# hosting/backup/DAILY.md.
+services:
+  server:
+    environment:
+      TSUZUNOWA_BACKUP_STATUS_FILE: /app/backup-status/status.json
+    volumes:
+      # The folder, because the file is replaced after every backup.
+      - ${TSUZUNOWA_BACKUP_STATUS_DIR:-/var/lib/tsuzunowa-backup-status}:/app/backup-status:ro

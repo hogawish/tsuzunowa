@@ -1,5 +1,6 @@
 import {
   Bot,
+  DatabaseBackup,
   Server,
   Settings,
   ShieldCheck,
@@ -14,7 +15,8 @@ export type ServerAdministrationSection =
   | 'accounts'
   | 'security'
   | 'agent-access'
-  | 'storage-usage';
+  | 'storage-usage'
+  | 'backups';
 
 interface ServerAdministrationMenu {
   section: ServerAdministrationSection;
@@ -54,6 +56,12 @@ export const serverAdministrationMenus: ServerAdministrationMenu[] = [
     title: 'Storage & usage',
     icon: Server,
     avatar: defaultIcons.server,
+  },
+  {
+    section: 'backups',
+    title: 'Backups',
+    icon: DatabaseBackup,
+    avatar: defaultIcons.storage,
   },
 ];
 

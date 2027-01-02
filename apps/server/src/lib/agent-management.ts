@@ -77,7 +77,7 @@ export type ManagementActor = {
   id: string;
   account_id: string;
   workspace_id: string | null;
-  purpose: 'access' | 'membership';
+  purpose: 'access' | 'membership' | 'backup-status';
   managedSpaceIds: string[];
   membershipUserId: string | null;
 };
@@ -157,13 +157,22 @@ export async function canReactivateMembership(
   );
 }
 
+// What each kind of request accepts. A key for the backup status opens only that.
+const acceptedPurposes = {
+  access: ['access'],
+  membership: ['membership'],
+  either: ['access', 'membership'],
+  'backup-status': ['access', 'backup-status'],
+} satisfies Record<string, ManagementActor['purpose'][]>;
+
 export async function withManagementKey<T>(
   authorization: string | undefined,
   workspaceId: string | null,
   work: (tx: Tx, key: ManagementActor) => Promise<T>,
-  purpose: 'access' | 'membership' | 'either' = 'access'
+  purpose: keyof typeof acceptedPurposes = 'access'
 ): Promise<T | null> {
   const credential = readAgentCredential(authorization, true);
+  const accepted: ManagementActor['purpose'][] = acceptedPurposes[purpose];
   if (!credential) return null;
   return database.transaction().execute(async (tx) => {
     const key = await tx
@@ -176,7 +185,7 @@ export async function withManagementKey<T>(
       !key ||
       key.revoked_at ||
       key.expires_at <= new Date() ||
-      (purpose !== 'either' && key.purpose !== purpose) ||
+      !accepted.includes(key.purpose) ||
       (key.workspace_id !== null && key.workspace_id !== workspaceId) ||
       !timingSafeEqual(
         Buffer.from(key.secret_hash, 'hex'),

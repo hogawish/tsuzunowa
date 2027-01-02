@@ -39,6 +39,9 @@ export const SidebarSettings = () => {
   const isServerOperator =
     serverCapability.data?.operation === 'management-capability' &&
     serverCapability.data.server;
+  const hasBackups =
+    serverCapability.data?.operation === 'management-capability' &&
+    serverCapability.data.backups;
 
   const pendingApproval = useQuery(
     {
@@ -153,32 +156,34 @@ export const SidebarSettings = () => {
       {isServerOperator && (
         <div className="flex w-full min-w-0 flex-col gap-1">
           <SidebarHeader title="Server administration" />
-          {serverAdministrationMenus.map(({ section, title, icon }) => (
-            <Link
-              key={section}
-              from="/workspace/$userId"
-              to="server-administration/$section"
-              params={{ section }}
-            >
-              {({ isActive }) => (
-                <SidebarSettingsItem
-                  title={title}
-                  unreadBadge={
-                    section === 'accounts'
-                      ? {
-                          count: approvalCount,
-                          unread: approvalCount > 0,
-                          maxCount: 99,
-                          className: 'bg-red-500',
-                        }
-                      : undefined
-                  }
-                  icon={icon}
-                  isActive={isActive}
-                />
-              )}
-            </Link>
-          ))}
+          {serverAdministrationMenus
+            .filter(({ section }) => section !== 'backups' || hasBackups)
+            .map(({ section, title, icon }) => (
+              <Link
+                key={section}
+                from="/workspace/$userId"
+                to="server-administration/$section"
+                params={{ section }}
+              >
+                {({ isActive }) => (
+                  <SidebarSettingsItem
+                    title={title}
+                    unreadBadge={
+                      section === 'accounts'
+                        ? {
+                            count: approvalCount,
+                            unread: approvalCount > 0,
+                            maxCount: 99,
+                            className: 'bg-red-500',
+                          }
+                        : undefined
+                    }
+                    icon={icon}
+                    isActive={isActive}
+                  />
+                )}
+              </Link>
+            ))}
         </div>
       )}
       <div className="flex w-full min-w-0 flex-col gap-1">

@@ -20,6 +20,7 @@ import {
   IpRestrictionPreviewQueryHandler,
   IpRestrictionQueryHandler,
 } from './accounts/ip-restriction';
+import { ServerBackupsQueryHandler } from './accounts/server-backups';
 import { ServerOperatorsQueryHandler } from './accounts/server-operators';
 import {
   ServerStoragePreviewQueryHandler,
@@ -139,6 +140,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'server.measurements': new ServerMeasurementsQueryHandler(app),
     'server.measurements.points': new ServerMeasurementPointsQueryHandler(app),
     'server.readings.request': new ServerReadingsRequestQueryHandler(app),
+    'server.backups': new ServerBackupsQueryHandler(app),
     'server.usage': new ServerUsageQueryHandler(app),
     'server.usage.series': new ServerUsageSeriesQueryHandler(app),
     'workspace.creation-grants': new WorkspaceCreationGrantsQueryHandler(app),

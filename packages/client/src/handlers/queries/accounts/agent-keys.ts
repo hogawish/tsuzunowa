@@ -83,6 +83,7 @@ export class AgentKeysQueryHandler implements QueryHandler<AgentKeysQueryInput> 
           workspace: z.boolean(),
           server: z.boolean(),
           membership: z.boolean().default(false),
+          backups: z.boolean().default(false),
         })
         .parse(raw);
       return { operation: 'management-capability', ...capabilities };
