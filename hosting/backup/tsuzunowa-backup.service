@@ -1,0 +1,14 @@
+[Unit]
+Description=Daily backup of Tsuzunowa
+Documentation=https://github.com/hogawish/tsuzunowa/blob/main/hosting/backup/DAILY.md
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart=/usr/local/bin/tsuzunowa-backup run
+# Whatever ended the run, the server does not stay paused.
+ExecStopPost=/usr/local/bin/tsuzunowa-backup resume
+Nice=10

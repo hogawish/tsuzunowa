@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily backup of Tsuzunowa
+
+[Timer]
+OnCalendar=*-*-* 04:30
+# Makes up for a night on which the host was off.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
