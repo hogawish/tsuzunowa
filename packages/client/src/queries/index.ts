@@ -13,6 +13,7 @@ export * from './accounts/sign-in-provider';
 export * from './accounts/agent-keys';
 export * from './accounts/creation-capabilities';
 export * from './accounts/server-storage';
+export * from './accounts/server-backups';
 export * from './accounts/server-usage';
 export * from './accounts/workspace-creation-grants';
 export * from './apps/browser-storage-usage';

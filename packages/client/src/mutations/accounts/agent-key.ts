@@ -25,7 +25,7 @@ export type AgentKeyMutationInput = { type: 'agent.key'; accountId: string } & (
       workspaceId: string | null;
       name: string;
       expiresAt: string;
-      purpose?: 'access' | 'membership';
+      purpose?: 'access' | 'membership' | 'backup-status';
     }
   | ({ action: 'management-revoke'; keyId: string } & AgentKeyAudience)
 );

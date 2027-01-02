@@ -58,6 +58,7 @@ export * from './types/page-share-scope';
 export * from './types/access-monitor';
 export * from './types/ip-restriction';
 export * from './types/server-operators';
+export * from './types/backup-status';
 export * from './types/sign-in-provider';
 export * from './types/space-admins';
 export * from './types/notion-migration';

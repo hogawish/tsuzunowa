@@ -13,6 +13,7 @@ import {
   membershipGrant,
   managementMetadata,
 } from '@colanode/server/lib/agent-management';
+import { isBackupStatusConfigured } from '@colanode/server/lib/backup-status';
 
 const denied = { message: 'Management delegation unavailable.' };
 export const ownManagementRoutes: FastifyPluginCallbackZod = (
@@ -28,19 +29,28 @@ export const ownManagementRoutes: FastifyPluginCallbackZod = (
     '/capabilities/:workspaceId',
     { schema: { params: z.object({ workspaceId: agentId }) } },
     async (request) =>
-      database.transaction().execute(async (tx) => ({
-        workspace: await canDelegateManagement(
+      database.transaction().execute(async (tx) => {
+        const server = await canDelegateManagement(
           tx,
           request.account.id,
-          request.params.workspaceId
-        ),
-        server: await canDelegateManagement(tx, request.account.id, null),
-        membership: !!(await membershipGrant(
-          tx,
-          request.account.id,
-          request.params.workspaceId
-        )),
-      }))
+          null
+        );
+        return {
+          workspace: await canDelegateManagement(
+            tx,
+            request.account.id,
+            request.params.workspaceId
+          ),
+          server,
+          membership: !!(await membershipGrant(
+            tx,
+            request.account.id,
+            request.params.workspaceId
+          )),
+          // Whether there is a backup status to show, and keys for it to issue.
+          backups: server && isBackupStatusConfigured(),
+        };
+      })
   );
   instance.get('/', async (request) =>
     database
@@ -56,7 +66,9 @@ export const ownManagementRoutes: FastifyPluginCallbackZod = (
       schema: {
         body: z.object({
           workspaceId: agentId.nullable(),
-          purpose: z.enum(['access', 'membership']).default('access'),
+          purpose: z
+            .enum(['access', 'membership', 'backup-status'])
+            .default('access'),
           name: z.string().trim().min(1).max(120),
           expiresAt: z.iso
             .datetime({ offset: true })
@@ -68,6 +80,8 @@ export const ownManagementRoutes: FastifyPluginCallbackZod = (
     async (request, reply) => {
       const actor = request.account.id;
       const { workspaceId, name, expiresAt, purpose } = request.body;
+      if (purpose === 'backup-status' && workspaceId !== null)
+        return reply.code(403).send(denied);
       const result = await database.transaction().execute(async (tx) => {
         const grant =
           purpose === 'membership'

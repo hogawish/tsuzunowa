@@ -34,6 +34,7 @@ import {
   canReactivateMembership,
 } from '@colanode/server/lib/agent-management';
 import { guardAgentRequests } from '@colanode/server/lib/agent-requests';
+import { readBackupStatus } from '@colanode/server/lib/backup-status';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import {
@@ -90,6 +91,21 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
 ) => {
   guardAgentRequests(instance);
 
+  instance.get('/backup-status', async (request, reply) => {
+    const allowed = await withManagementKey(
+      request.headers.authorization,
+      null,
+      async () => true,
+      'backup-status'
+    );
+    if (!allowed) return reply.code(403).send(denied);
+    return (
+      (await readBackupStatus()) ??
+      reply
+        .code(404)
+        .send({ message: 'This server was not told about a backup.' })
+    );
+  });
   instance.get('/management-keys', async (request, reply) => {
     return (
       (await withManagementKey(request.headers.authorization, null, (tx) =>

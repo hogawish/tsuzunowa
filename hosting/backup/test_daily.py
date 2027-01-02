@@ -113,10 +113,12 @@ class Stack:
                HELPER, 'sleep', '3600')
         containers.append(self.writer)
         self.backups = scratch / name
+        self.status = scratch / (name + '-status')
         self.env = dict(os.environ, BACKUP_CONFIG='/nonexistent', BACKUP_REMOTE=f':local:{store}',
                         BACKUP_DIR=str(self.backups), BACKUP_PROJECT=self.project, BACKUP_POSTGRES=self.pg,
                         BACKUP_WRITERS=self.writer, BACKUP_VOLUMES=self.volume, BACKUP_MIN_FREE_GB='0',
-                        BACKUP_PACK_MB='1', BACKUP_RCLONE=str(scratch / 'rclone'), BACKUP_HELPER_IMAGE=HELPER)
+                        BACKUP_PACK_MB='1', BACKUP_RCLONE=str(scratch / 'rclone'), BACKUP_HELPER_IMAGE=HELPER,
+                        BACKUP_STATUS_DIR=str(self.status))
         for _ in range(90):
             if run('docker', 'exec', self.pg, 'sh', '-c', 'test "$(head -n 1 "$PGDATA/postmaster.pid")" = 1 '
                    '&& pg_isready -U synthetic -d synthetic', ok=False).returncode == 0:
@@ -185,6 +187,13 @@ class Stack:
     def history(self):
         return [json.loads(line) for line in (self.backups / 'daily' / 'history.jsonl').read_text().splitlines()]
 
+    def shown(self):
+        """What the server gets to see."""
+        file = self.status / 'status.json'
+        assert [p.name for p in self.status.iterdir()] == [file.name]
+        assert (self.status.stat().st_mode & 0o777, file.stat().st_mode & 0o777) == (0o755, 0o644)
+        return json.loads(file.read_text())
+
 
 def tars():
     return {p.name: p.stat().st_mtime_ns for p in (store / 'packs').glob('*.tar')}
@@ -248,6 +257,9 @@ def begin():
 def faults():
     one, first, _, _ = begin()
     one.backup()
+    shown = one.shown()
+    assert shown['days'] == days() and shown['last_success'] == one.history()[-1]['epoch']
+    assert shown['runs'][-1]['sent_bytes'] == one.history()[-1]['sent_bytes']
 
     print('== Two at once')
     with open(one.backups / 'daily' / 'run.lock', 'w') as handle:
@@ -260,6 +272,20 @@ def faults():
     assert 'Not enough disk space' in one.tool('run', ok=False, BACKUP_MIN_FREE_GB='999999')
     assert 'The last run failed' in one.tool('status', ok=False)
     assert one.contents() == before and days()[-1] == last
+    assert one.shown()['runs'][-1]['error'].startswith('Not enough disk space')
+    assert one.shown()['last_success'] == shown['last_success'] and one.shown()['days'] == days()
+
+    print('== What the server sees tells nothing about files, paths or the remote')
+    broken = scratch / 'broken-rclone'
+    broken.write_text('#!/bin/sh\necho "secret-file.bin token=abc" >&2\nexit 1\n')
+    broken.chmod(0o755)
+    assert 'secret-file' in one.tool('run', ok=False, BACKUP_RCLONE=str(broken))
+    assert one.shown()['runs'][-1]['error'] == 'broken-rclone lsf failed (1)'
+    text = json.dumps(one.shown())
+    assert not [word for word in ('secret', 'token', str(scratch), 'files/', ':local:') if word in text], text
+    assert 'could not be written' in one.tool('run', ok=False, BACKUP_RCLONE=str(broken),
+                                              BACKUP_STATUS_DIR='/proc/nowhere')
+    assert len(one.shown()['runs']) + 1 == len(one.history())
 
     print('== Killed while sending, and while the server is paused')
     one.put(*[(f'files/ws/file{n}.bin', 600_000, None, True) for n in range(20, 26)])

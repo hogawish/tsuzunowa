@@ -1,6 +1,10 @@
 import { useState } from 'react';
 
-import type { AgentKey, AgentKeyAudience } from '@colanode/client/queries';
+import type {
+  AgentKey,
+  AgentKeyAudience,
+  ManagementKey,
+} from '@colanode/client/queries';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Input } from '@colanode/ui/components/ui/input';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -13,6 +17,12 @@ const localDateTime = (value: string) => {
     .toISOString()
     .slice(0, 16);
 };
+const purposeNames: Record<ManagementKey['purpose'], string> = {
+  access: 'Access management',
+  membership: 'Membership',
+  'backup-status': 'Backup status only',
+};
+
 const inactive = (key: AgentKey) =>
   !!key.revoked_at || new Date(key.expires_at) <= new Date();
 
@@ -641,6 +651,8 @@ const AgentKeyHistory = ({
     </div>
   );
 };
+type ManagementScope = 'workspace' | 'server' | 'membership' | 'backup-status';
+
 export const OwnManagementKeys = () => {
   const { accountId, workspaceId } = useWorkspace();
   const capability = useQuery(
@@ -657,9 +669,7 @@ export const OwnManagementKeys = () => {
     { retry: false, gcTime: 0 }
   );
   const { mutate, isPending } = useMutation();
-  const [scope, setScope] = useState<'workspace' | 'server' | 'membership'>(
-    'workspace'
-  );
+  const [scope, setScope] = useState<ManagementScope>('workspace');
   const [name, setName] = useState('');
   const [expiry, setExpiry] = useState(
     localDateTime(new Date(Date.now() + 7 * 86_400_000).toISOString())
@@ -677,7 +687,8 @@ export const OwnManagementKeys = () => {
   const selectedScope =
     (scope === 'membership' && caps?.membership) ||
     (scope === 'workspace' && caps?.workspace) ||
-    (scope === 'server' && caps?.server)
+    (scope === 'server' && caps?.server) ||
+    (scope === 'backup-status' && caps?.backups)
       ? scope
       : caps?.membership
         ? 'membership'
@@ -705,9 +716,16 @@ export const OwnManagementKeys = () => {
                 type: 'agent.key',
                 action: 'management-create',
                 accountId,
-                workspaceId: selectedScope === 'server' ? null : workspaceId,
+                workspaceId:
+                  selectedScope === 'server' ||
+                  selectedScope === 'backup-status'
+                    ? null
+                    : workspaceId,
                 purpose:
-                  selectedScope === 'membership' ? 'membership' : 'access',
+                  selectedScope === 'membership' ||
+                  selectedScope === 'backup-status'
+                    ? selectedScope
+                    : 'access',
                 name,
                 expiresAt: new Date(expiry).toISOString(),
               },
@@ -743,13 +761,7 @@ export const OwnManagementKeys = () => {
               className="block rounded border bg-background p-2 text-sm"
               value={selectedScope}
               onChange={(event) =>
-                setScope(
-                  event.target.value === 'server'
-                    ? 'server'
-                    : event.target.value === 'membership'
-                      ? 'membership'
-                      : 'workspace'
-                )
+                setScope(event.target.value as ManagementScope)
               }
             >
               {caps.workspace && (
@@ -762,6 +774,9 @@ export const OwnManagementKeys = () => {
               )}
               {caps.server && (
                 <option value="server">Server administration</option>
+              )}
+              {caps.backups && (
+                <option value="backup-status">Backup status only</option>
               )}
             </select>
           </label>
@@ -791,7 +806,7 @@ export const OwnManagementKeys = () => {
         <article key={key.id} className="space-y-2 rounded-md border p-3">
           <p className="font-medium">
             {key.name} · {key.workspace_id ?? 'Server administration'} ·{' '}
-            {key.purpose === 'membership' ? 'Membership' : 'Access management'}
+            {purposeNames[key.purpose]}
           </p>
           <p className="text-xs">
             {key.revoked_at
@@ -870,8 +885,7 @@ export const AdminManagementKeys = ({
       {keys.map((key) => (
         <article key={key.id} className="space-y-2 rounded-md border p-3">
           <p className="font-medium">
-            {key.name} ·{' '}
-            {key.purpose === 'membership' ? 'Membership' : 'Access management'}
+            {key.name} · {purposeNames[key.purpose]}
           </p>
           <p className="text-xs">
             Account {key.account_id} ·{' '}

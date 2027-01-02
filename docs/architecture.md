@@ -71,10 +71,17 @@ that point to missing files. See the [backup guide](../hosting/backup/README.md)
 which also covers files kept in an external storage. Never copy `identity` to
 another server.
 
+With the optional [daily backup](../hosting/backup/DAILY.md), a timer on the host
+runs outside these containers. What it did is kept only in its own record. It
+leaves a part of that in a folder that `server` reads through a read-only mount
+([`backup-status.ts`](../apps/server/src/lib/backup-status.ts)). The database has
+no copy, because a restore would bring back an old history.
+
 | Compose file                                                   | Use it to                                                                                                                  |
 | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | [`release.yaml`](../hosting/docker/release.yaml)               | Run a server. Start here                                                                                                   |
 | [`external-proxy.yaml`](../hosting/docker/external-proxy.yaml) | Add to `release.yaml` when your own proxy sends requests to both services. See [the gateway guide](gateway.md)             |
+| [`backup-status.yaml`](../hosting/docker/backup-status.yaml)   | Add to `release.yaml` to show the daily backup to server operators                                                         |
 | [`fork-preview.yaml`](../hosting/docker/fork-preview.yaml)     | Build the images from source and try them                                                                                  |
 | [`docker-compose.yaml`](../hosting/docker/docker-compose.yaml) | Get PostgreSQL and Valkey for development. Its `server` and `web` services are the upstream Colanode images, not Tsuzunowa |
 

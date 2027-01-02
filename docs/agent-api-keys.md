@@ -60,6 +60,12 @@ the manager's own access. Server management keys do not intrinsically grant
 Space access. Management keys have no content or normal device endpoint
 authority and cannot mint further management keys.
 
+A server operator can also issue a management key with the scope **Backup status
+only**, on a server that [shows its backups](backup-status.md). It opens
+`/agent/v1/administration/backup-status` and nothing else: no account, Workspace,
+page or other key. A server management key can read the same. Like every key for
+the server, it stops when its owner is no longer an operator.
+
 Server administration → Agent access also includes Agent membership
 administration. An operator looks up an active account by email and selects one of its active
 Workspace memberships. A granted member, including a collaborator, can create

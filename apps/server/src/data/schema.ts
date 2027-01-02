@@ -999,7 +999,7 @@ export interface DatabaseSchema {
     changed_at: Date;
   };
   agent_management_keys: {
-    purpose: Generated<'access' | 'membership'>;
+    purpose: Generated<'access' | 'membership' | 'backup-status'>;
     membership_grant_id: string | null;
     membership_version: Generated<number>;
     id: string;

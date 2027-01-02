@@ -12,6 +12,7 @@ import {
 import { AgentMembershipDelegations } from '@colanode/ui/components/accounts/agent-membership-delegations';
 import { IpRestrictionSettings } from '@colanode/ui/components/accounts/ip-restriction-settings';
 import { ServerAppearanceSettings } from '@colanode/ui/components/accounts/server-appearance-settings';
+import { ServerBackups } from '@colanode/ui/components/accounts/server-backups';
 import { ServerBrowserStorageSettings } from '@colanode/ui/components/accounts/server-browser-storage-settings';
 import { ServerNoticeSettings } from '@colanode/ui/components/accounts/server-notice-settings';
 import { ServerOperators } from '@colanode/ui/components/accounts/server-operators';
@@ -102,6 +103,8 @@ const SectionPanels = ({
           <ServerUsage accountId={accountId} />
         </>
       );
+    case 'backups':
+      return <ServerBackups accountId={accountId} />;
   }
 };
 
@@ -121,6 +124,10 @@ const ServerAdministration = () => {
   const allowed =
     capability.data?.operation === 'management-capability' &&
     capability.data.server;
+  const isConfigured =
+    menu.section !== 'backups' ||
+    (capability.data?.operation === 'management-capability' &&
+      capability.data.backups);
   // The list of operators shows when each of them was last here. Nothing on
   // this page depends on whether the server heard it.
   useEffect(() => {
@@ -144,7 +151,9 @@ const ServerAdministration = () => {
           between each two here, whichever panels a menu holds. */}
       <div className="max-w-4xl space-y-8 [&>section]:border-t-0 [&>section]:border-b [&>section]:pt-0 [&>section]:pb-6 [&>section:last-child]:border-b-0 [&>section>h3]:text-xl">
         <h2 className="text-2xl font-semibold">{menu.title}</h2>
-        {allowed ? (
+        {allowed && !isConfigured ? (
+          <p>This server was not told about a backup.</p>
+        ) : allowed ? (
           <SectionPanels section={menu.section} accountId={accountId} />
         ) : (
           <p role="status">

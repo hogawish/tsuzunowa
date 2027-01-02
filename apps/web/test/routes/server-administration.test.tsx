@@ -18,6 +18,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   operator: true,
+  backups: false,
   asked: [] as string[],
   sent: [] as object[],
 }));
@@ -133,6 +134,7 @@ const heading = (name: string) =>
 
 beforeEach(() => {
   state.operator = true;
+  state.backups = false;
   state.asked = [];
   state.sent = [];
   window.colanode = {
@@ -142,6 +144,7 @@ beforeEach(() => {
           operation: 'management-capability',
           workspace: true,
           server: state.operator,
+          backups: state.backups,
         };
       if (input.type === 'account.approvals' && input.operation === 'pending') {
         state.asked.push('approval count');
@@ -258,6 +261,19 @@ it('names tabs after the menu, also before an old address has moved on', () => {
   };
   expect(tab(`${page}/storage-usage`)).toBe('Server: Storage & usage');
   expect(tab(page)).toBe('Server: General');
+});
+
+it('shows Backups only on a server that was told about one', async () => {
+  await open(`${page}/backups`);
+  await screen.findByText('This server was not told about a backup.');
+  expect(screen.queryByRole('link', { name: 'Backups' })).toBeNull();
+  expect(state.asked).not.toContain('server.backups');
+  cleanup();
+  state.backups = true;
+  await open(`${page}/general`);
+  fireEvent.click(await screen.findByRole('link', { name: 'Backups' }));
+  await heading('Backups');
+  await waitFor(() => expect(state.asked).toContain('server.backups'));
 });
 
 it('shows people who do not manage the server neither menus nor panels', async () => {
