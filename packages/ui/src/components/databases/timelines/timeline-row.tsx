@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { DatabaseRecordLink } from '@colanode/ui/components/databases/database-record-link';
 import { useTimeline } from '@colanode/ui/components/databases/timelines/timeline-context';
 import { RecordCardField } from '@colanode/ui/components/records/record-card-field';
+import { RecordLockMark } from '@colanode/ui/components/records/record-lock-mark';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -165,6 +166,7 @@ export const TimelineRow = ({ barClass }: { barClass?: string }) => {
           recordId={record.id}
           className="min-w-0 truncate text-left hover:underline"
         >
+          {record.locked && <RecordLockMark />}
           <span title={name}>{name}</span>
         </DatabaseRecordLink>
       </div>

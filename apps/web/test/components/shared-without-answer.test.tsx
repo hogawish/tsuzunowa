@@ -178,3 +178,19 @@ it('keeps what the shared list has', async () => {
   expect(screen.queryByText('Child')).toBeNull();
   expect(screen.getByText('Retry loading children')).toBeInTheDocument();
 });
+
+it('offers a page below a shared page only while it is not locked', async () => {
+  const answer = (access: object) => {
+    const read = page('First');
+    Object.assign(read.output.page, { editRootId: 'space', ...access });
+    return read;
+  };
+  execute.mockResolvedValue(answer({ canEdit: true }));
+  render(<SharedPageView pageId="page" />);
+  await pass(0);
+  expect(screen.getByRole('button', { name: 'Add page' })).toBeEnabled();
+  execute.mockResolvedValue(answer({ canEdit: false, locked: true }));
+  await pass();
+  expect(screen.getByText('Shared page · Locked')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Add page' })).toBeNull();
+});

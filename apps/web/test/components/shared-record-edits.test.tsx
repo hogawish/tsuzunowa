@@ -18,12 +18,13 @@ import {
 const state = vi.hoisted(() => ({
   rows: null as unknown as SharedRows,
   reload: () => {},
+  databaseLocked: false,
 }));
 vi.mock('@colanode/ui/contexts/database', () => ({
   useDatabase: () => ({
     id: 'database',
     shared: true,
-    isLocked: false,
+    isLocked: state.databaseLocked,
     fields: [],
     partialShare: {
       rootId: 'space',
@@ -57,6 +58,7 @@ const saves: { patch: Patch; answer: (output: object | Error) => void }[] = [];
 
 beforeEach(() => {
   saves.length = 0;
+  state.databaseLocked = false;
   state.rows = createSharedRows([
     {
       id: 'row',
@@ -150,4 +152,38 @@ it('keeps it as well when the server cannot be reached', async () => {
 
   fireEvent.click(screen.getByRole('button', { name: 'Use saved values' }));
   await waitFor(() => expect(box).toHaveValue('Row'));
+});
+
+it('offers a page below a row only while the row is not locked', async () => {
+  const box = await open();
+  expect(screen.getByRole('button', { name: 'Add page' })).toBeEnabled();
+  const row = state.rows.stored('row')!;
+  act(() =>
+    state.rows.receive([
+      { ...row, locked: true, serverRevision: '6' } as LocalNode,
+    ])
+  );
+  expect(screen.queryByRole('button', { name: 'Add page' })).toBeNull();
+  expect(box).toHaveAttribute('readonly');
+  act(() =>
+    state.rows.receive([
+      { ...row, locked: false, serverRevision: '7' } as LocalNode,
+    ])
+  );
+  expect(screen.getByRole('button', { name: 'Add page' })).toBeEnabled();
+});
+
+it('does not offer to save into a database that was locked meanwhile', async () => {
+  const box = await open();
+  type(box, 'Row mine');
+  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 3000 });
+  state.databaseLocked = true;
+  await answer(0, new Error('This row is view only.'));
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(
+    screen.getByRole('button', { name: 'Use saved values' })
+  ).toBeEnabled();
+  expect(screen.queryByRole('button', { name: 'Save my changes' })).toBeNull();
+  // What was typed can still be copied.
+  expect(box).toHaveValue('Row mine');
 });

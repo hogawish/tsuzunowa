@@ -11,6 +11,7 @@ import { ViewNewRecordButton } from '@colanode/ui/components/databases/view-new-
 import { ViewSettings } from '@colanode/ui/components/databases/view-settings';
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 import { RecordCardField } from '@colanode/ui/components/records/record-card-field';
+import { RecordLockMark } from '@colanode/ui/components/records/record-lock-mark';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useDatabase } from '@colanode/ui/contexts/database';
@@ -65,6 +66,7 @@ export const ListView = () => {
                   className="min-w-0 rounded px-1 py-1 text-left hover:bg-accent"
                 >
                   <span className="min-w-0 break-words font-medium">
+                    {record.locked && <RecordLockMark />}
                     {record.name || 'Unnamed'}
                   </span>
                 </DatabaseRecordLink>

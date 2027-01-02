@@ -85,11 +85,14 @@ const setup = ({
   timeline = { startFieldId: 'start', endFieldId: 'end', scale: 'day' },
   view: attributes = {},
   database: access = {},
+  locked,
 }: {
   rows: Record<string, Record<string, FieldValue>>;
   timeline?: LocalDatabaseViewNode['timeline'];
   view?: Partial<LocalDatabaseViewNode>;
   database?: Partial<ComponentProps<typeof DatabaseContext.Provider>['value']>;
+  /** The row that is locked. */
+  locked?: string;
 }) => {
   const nodes = createCollection(
     localOnlyCollectionOptions<LocalNode>({
@@ -106,6 +109,7 @@ const setup = ({
               name: 'Task ' + id,
               createdBy: 'someone',
               fields: values,
+              ...(id === locked && { locked: true }),
             }) as LocalRecordNode
         ),
         {
@@ -362,4 +366,43 @@ it('asks for a start date before it draws anything', async () => {
     layout: 'table',
     timeline: { startFieldId: 'start' },
   });
+});
+
+it.each(['timeline', 'list', 'gallery'] as const)(
+  'marks only the locked row in the %s, in front of its name',
+  async (layout) => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    setup({
+      rows: { a: dates(0, 2), b: dates(5, 5) },
+      view: { layout },
+      locked: 'a',
+    });
+    const mark = await screen.findByTitle('Locked');
+    expect(mark.closest('a')).toHaveTextContent('Task a');
+    expect(mark.nextSibling).toHaveTextContent('Task a');
+    expect(screen.getAllByText('Task b').length).toBeGreaterThan(0);
+  }
+);
+
+it('marks a locked row among the ones without a date', async () => {
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  );
+  setup({ rows: { a: {}, b: {} }, locked: 'a' });
+  fireEvent.click(await screen.findByText('No Start'));
+  const mark = await screen.findByTitle('Locked');
+  expect(mark.parentElement).toHaveTextContent('Task a');
+  expect(screen.getByText('Task b')).toBeInTheDocument();
 });
