@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
     userId: string;
     id: string;
     name: string;
+    accountId: string;
     localAvailable: boolean;
   }[],
 }));
@@ -29,7 +30,6 @@ vi.mock('@colanode/ui/contexts/radar', () => ({
 }));
 vi.mock('@colanode/ui/collections', () => ({ collections: {} }));
 vi.mock('@tanstack/react-db', () => ({
-  eq: () => true,
   useLiveQuery: () => ({ data: state.workspaces }),
 }));
 
@@ -52,7 +52,7 @@ beforeEach(() => {
   state.workspaces = [
     { userId: 'u1', id: 'w1', name: 'Plans', localAvailable: true },
     { userId: 'u2', id: 'w2', name: 'Gone', localAvailable: false },
-  ];
+  ].map((workspace) => ({ ...workspace, accountId: 'a' }));
   window.tsuzunowaShell = {
     openList: () => {},
     hasButton: () => () => {},

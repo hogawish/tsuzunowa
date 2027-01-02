@@ -1,4 +1,4 @@
-import { eq, useLiveQuery } from '@tanstack/react-db';
+import { useLiveQuery } from '@tanstack/react-db';
 import type { AnyRouter } from '@tanstack/react-router';
 import { useEffect } from 'react';
 
@@ -23,9 +23,9 @@ export const AppShell = ({ router }: { router: AnyRouter }) => {
 };
 
 const Workspaces = ({ shell }: { shell: ServerShell }) => {
-  const [account] = useSignedInAccounts();
-  if (!account) return <NoWorkspaces shell={shell} />;
-  return <OwnWorkspaces shell={shell} accountId={account.id} />;
+  const accountIds = useSignedInAccounts().map(({ id }) => id);
+  if (accountIds.length === 0) return <NoWorkspaces shell={shell} />;
+  return <OwnWorkspaces shell={shell} accountIds={accountIds} />;
 };
 
 /** Nobody is signed in, and the list offers that. */
@@ -36,11 +36,12 @@ const NoWorkspaces = ({ shell }: { shell: ServerShell }) => {
 
 const OwnWorkspaces = ({
   shell,
-  accountId,
+  accountIds,
 }: {
   shell: ServerShell;
-  accountId: string;
+  accountIds: string[];
 }) => {
+  const accountId = accountIds[0]!;
   const radar = useRadar();
   const [open] = useMetadata<string>('app', 'workspace');
   const { data } = useQuery(
@@ -53,21 +54,19 @@ const OwnWorkspaces = ({
     (typeof data === 'object' && data.createWorkspace) ||
     (!!personal && personal.used < personal.limit);
   const { data: workspaces } = useLiveQuery((q) =>
-    q
-      .from({ workspaces: collections.workspaces })
-      .innerJoin({ accounts: collections.accounts }, (own) =>
-        eq(own.workspaces.accountId, own.accounts.id)
-      )
-      .select(({ workspaces }) => ({
-        userId: workspaces.userId,
-        id: workspaces.workspaceId,
-        name: workspaces.name,
-        localAvailable: workspaces.localAvailable,
-      }))
+    q.from({ workspaces: collections.workspaces }).select(({ workspaces }) => ({
+      userId: workspaces.userId,
+      id: workspaces.workspaceId,
+      name: workspaces.name,
+      accountId: workspaces.accountId,
+      localAvailable: workspaces.localAvailable,
+    }))
   );
   const said = JSON.stringify(
-    workspaces.flatMap(({ userId, id, name, localAvailable }) => {
-      if (localAvailable === false) return [];
+    workspaces.flatMap(({ userId, id, name, accountId, localAvailable }) => {
+      // Those of an account whose session is over stay on the device.
+      if (localAvailable === false || !accountIds.includes(accountId))
+        return [];
       const { hasUnread, unreadCount } = radar.getWorkspaceState(userId).state;
       return { userId, id, name, hasUnread, unread: unreadCount };
     })
