@@ -75,6 +75,38 @@ it('finds the page of a row by the ID in a path that is not there', () => {
   ]);
 });
 
+it('joins rows to the table beside their folder by their titles', () => {
+  const files = {
+    [`Folder ${id('f')}.html`]: page('Folder', ''),
+    [`Folder ${id('f')}/Table name ${id('1')}_all.csv`]:
+      'Name,Status\nRow A,Open\nRow B,Done\n',
+    [`Folder ${id('f')}/Board/Row A ${id('2')}.html`]: page(
+      'Row A',
+      '<p>Text A</p>'
+    ),
+    [`Folder ${id('f')}/Board/Row B ${id('3')}.html`]: page(
+      'Row B',
+      '<p>Text B</p>'
+    ),
+  };
+  expect(preview(files)).toEqual([
+    '/page:Folder|',
+    'Folder/database:Table name|',
+    'Table name/record:Row A|Text A',
+    'Table name/record:Row B|Text B',
+  ]);
+  // Two tables could be meant, so neither is taken.
+  expect(
+    preview({
+      ...files,
+      [`Folder ${id('f')}/Second ${id('4')}_all.csv`]:
+        'Name,Status\nRow A,Open\nRow B,Done\n',
+    })
+  ).toEqual(
+    expect.arrayContaining(['Table name/record:Row A|', 'Second/record:Row A|'])
+  );
+});
+
 it('does not show the ID of a table without a page', () => {
   expect(
     preview({ [`Table name ${id('1')}_all.csv`]: 'Name\nRow A\n' })

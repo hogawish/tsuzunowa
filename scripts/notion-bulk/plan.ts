@@ -128,6 +128,7 @@ import {
   readCollections,
   selectRowBodies,
   shortStem,
+  unnamedRowFolders,
   wholeNotionTable,
   type Collection,
   type CollectionRow,
@@ -1325,6 +1326,18 @@ async function planWithDocument(
     if (table !== undefined)
       harvestedDatabaseOwners.set(id, table?.database ?? null);
   }
+  const unnamedFolders = unnamedRowFolders(
+    items,
+    csvTables,
+    aliases,
+    (database, page) => {
+      const id = notionId(stem(page.path)) ?? '';
+      const owner = harvestedDatabaseOwners.get(id);
+      const parent = notionParents?.get(id);
+      return owner === undefined ? !parent : owner === database;
+    }
+  );
+  for (const [path, database] of unnamedFolders) aliases.set(path, database);
   const rowOwners = rowFolderOwners(csvTables, aliases);
   // The page of a row shows its values. The export leaves them out where the
   // row has none, so only the folder tells that this is the page of a row.

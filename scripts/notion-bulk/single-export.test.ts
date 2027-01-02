@@ -191,6 +191,40 @@ const cases: Record<
     ]),
     expected: ['page:Linking|', 'page:Linking/page:Linked|Text'],
   },
+  'the page is not there and the folder has another name': {
+    files: {
+      ...folder,
+      [`Folder/Table name ${id('1')}_all.csv`]: table,
+      ...rows('Folder/Board'),
+    },
+    expected: [
+      'page:Folder|Top',
+      'page:Folder/database:Table name|',
+      'page:Folder/database:Table name/record:Row A|Text A',
+      'page:Folder/database:Table name/record:Row B|Text B',
+    ],
+  },
+  'a database elsewhere has the name of the folder': {
+    files: {
+      ...folder,
+      [`Folder/Table name ${id('1')}_all.csv`]: table,
+      ...rows('Folder/Board'),
+      [`Other ${id('8')}.html`]: page('Other', ''),
+      [`Other/Board ${id('9')}.html`]: page('Board', ''),
+      [`Other/Board ${id('9')}_all.csv`]: table,
+      ...rows('Other/Board', '4', '5'),
+    },
+    expected: [
+      'page:Folder|Top',
+      'page:Folder/database:Table name|',
+      'page:Folder/database:Table name/record:Row A|Text A',
+      'page:Folder/database:Table name/record:Row B|Text B',
+      'page:Other|',
+      'page:Other/database:Board|',
+      'page:Other/database:Board/record:Row A|Text A',
+      'page:Other/database:Board/record:Row B|Text B',
+    ],
+  },
   'the filtered table is there too': {
     files: {
       ...folder,
@@ -302,6 +336,84 @@ const cases: Record<
     ],
   },
 };
+
+/** Whether the pages in Folder/Board became the rows of a table beside it. */
+const joined = async (
+  t: TestContext,
+  files: Files,
+  parents?: ReadonlyMap<string, NotionParent>
+) =>
+  (
+    await planned(
+      t,
+      [{ ...folder, ...rows('Folder/Board'), ...files }],
+      parents
+    )
+  ).some((line) => line.includes('/record:') && line.includes('Text A'));
+const beside = (name: string, digit: string, content = table) => ({
+  [`Folder/${name} ${id(digit)}_all.csv`]: content,
+});
+
+test('a folder is joined only to the one table it can be of', async (t) => {
+  assert.equal(await joined(t, beside('One', '1')), true);
+  assert.equal(
+    await joined(t, {
+      ...beside('One', '1'),
+      ...beside('Two', '6', csv('Else,Open', 'Other,Done')),
+    }),
+    true,
+    'a table of other titles is no doubt'
+  );
+  assert.equal(
+    await joined(t, { ...beside('One', '1'), ...beside('Two', '6') }),
+    false,
+    'two tables of the same titles'
+  );
+  assert.equal(
+    await joined(t, {
+      ...beside('One', '1'),
+      ...beside('Two', '6', csv('Row A,Open', 'Other,Done')),
+    }),
+    false,
+    'half of the titles are in another table'
+  );
+  assert.equal(
+    await joined(t, {
+      ...beside('One', '1'),
+      ...rows('Folder/Copy', '4', '5'),
+    }),
+    false,
+    'two folders of the same titles'
+  );
+});
+
+test('a folder is not joined to a table of other titles', async (t) => {
+  for (const content of [
+    csv('Else,Open', 'Other,Done'),
+    csv('Row A,Open', 'Other,Done'),
+    csv('Row A,Open', 'Row B,Done', 'Row C,Done'),
+  ])
+    assert.equal(await joined(t, beside('One', '1', content)), false);
+  assert.equal(
+    await joined(t, {
+      [`Elsewhere/One ${id('1')}_all.csv`]: table,
+    }),
+    false,
+    'the table is in another folder'
+  );
+});
+
+test('a folder is not joined where Notion names another owner', async (t) => {
+  const parents = (owner: string) =>
+    new Map<string, NotionParent>(
+      ['2', '3'].map((row) => [
+        id(row),
+        { kind: 'database', parent: id(owner) },
+      ])
+    );
+  assert.equal(await joined(t, beside('One', '1'), parents('1')), true);
+  assert.equal(await joined(t, beside('One', '1'), parents('7')), false);
+});
 
 test('a table without an ID keeps its name', async (t) => {
   const plan = await planned(t, [{ 'Table_all.csv': table }]);

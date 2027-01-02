@@ -508,6 +508,91 @@ export function folderIndex<T extends Item>(
   }
   return { exact, shortened, folded };
 }
+
+/**
+ * Folders of rows that neither a name nor an ID joins to their table, because
+ * the page of the database is not in the export. A table beside the folder is
+ * taken when both hold the same titles and nothing else there could be meant.
+ * The result is where the page of each of these databases would have been.
+ */
+export function unnamedRowFolders<T extends Item & { name: string }>(
+  items: ReadonlyMap<string, T>,
+  csvTables: readonly CsvTable<T>[],
+  pathAliases: ReadonlyMap<string, T>,
+  mayOwn: (database: T, page: T) => boolean = () => true
+) {
+  const { exact, shortened } = folderIndex(items, csvTables, pathAliases);
+  const pages = new Map<string, Set<T>>();
+  const places = new Map<T, Set<string>>();
+  for (const [path, item] of [...items, ...pathAliases]) {
+    const parent = dir(path);
+    if (item.kind === 'database')
+      places.set(item, (places.get(item) ?? new Set()).add(parent));
+    const folder = parent.slice(0, -1);
+    if (item.kind === 'page' && folder)
+      if (!exact.has(folder) && !shortened.has(folder))
+        pages.set(folder, (pages.get(folder) ?? new Set()).add(item));
+  }
+  const count = (titles: string[]) => {
+    const counts = new Map<string, number>();
+    for (const title of titles)
+      if (title) counts.set(title, (counts.get(title) ?? 0) + 1);
+    return counts;
+  };
+  const total = (counts: ReadonlyMap<string, number>) =>
+    [...counts.values()].reduce((sum, value) => sum + value, 0);
+  const tables = csvTables.map(({ path, database, rows }) => ({
+    database,
+    parents: new Set([dir(path), ...(places.get(database) ?? [])]),
+    titles: count(rows.slice(1).map(({ values }) => normalized(values[0]))),
+  }));
+  // A database that already has a folder of rows is not given a second one.
+  const settled = new Set<T>();
+  for (const [path, item] of [...items, ...pathAliases]) {
+    if (item.kind !== 'page') continue;
+    const folder = dir(path).slice(0, -1);
+    const owner = exact.get(folder) ?? shortened.get(folder);
+    if (owner?.kind === 'database') settled.add(owner);
+  }
+  const found = new Map<T, string[]>();
+  for (const [folder, inside] of pages) {
+    const titles = count(
+      [...inside].map(({ name }) =>
+        name === 'Untitled' ? '' : normalized(name)
+      )
+    );
+    const size = total(titles);
+    const possible = new Map<T, boolean>();
+    for (const table of tables) {
+      if (!table.parents.has(dir(folder))) continue;
+      let same = 0;
+      for (const [title, times] of titles)
+        same += Math.min(times, table.titles.get(title) ?? 0);
+      // Half of the titles is enough to doubt another table, not to join one.
+      if (!same || same * 2 < size) continue;
+      // Notion writes a page for each row, so both sides have the same titles.
+      // One in ten may be written differently in the page and the table.
+      const fits =
+        titles.size > 1 &&
+        same * 10 >= size * 9 &&
+        same * 10 >= total(table.titles) * 9;
+      possible.set(
+        table.database,
+        fits || possible.get(table.database) === true
+      );
+    }
+    const [only] = possible;
+    if (possible.size !== 1 || !only![1] || settled.has(only![0])) continue;
+    if (![...inside].every((page) => mayOwn(only![0], page))) continue;
+    group(found, only![0], folder);
+  }
+  return new Map(
+    [...found].flatMap(([database, folders]) =>
+      folders.length === 1 ? [[folders[0]! + '.html', database] as const] : []
+    )
+  );
+}
+
 export function shortStem(path: string) {
   const base = stem(path);
   return /\.csv$/i.test(path)

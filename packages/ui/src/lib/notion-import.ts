@@ -71,6 +71,7 @@ import {
   notionCsvFolderStem,
   readCollections,
   selectRowBodies,
+  unnamedRowFolders,
   wholeNotionTable,
   type Collection,
   type CsvTable,
@@ -319,6 +320,8 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       readNotionChildPaths(body, path),
     ])
   );
+  for (const [path, database] of unnamedRowFolders(byPath, csvTables, aliases))
+    aliases.set(path, database);
   const folders = folderIndex(byPath, csvTables, aliases);
   const archiveDatabases = new Map<string, NotionImportItem | null>();
   for (const { path, database } of csvTables) {
