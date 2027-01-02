@@ -149,7 +149,8 @@ const setup = async (role = 'editor') => {
     states,
     row: async (
       fields: Record<string, FieldValue> = {},
-      createdBy?: string
+      createdBy?: string,
+      locked?: boolean
     ) => {
       const id = generateId(IdType.Record);
       await insert(
@@ -159,6 +160,7 @@ const setup = async (role = 'editor') => {
           parentId: DATABASE,
           databaseId: DATABASE,
           name: 'Row',
+          ...(locked ? { locked: true } : {}),
           fields,
         },
         createdBy
@@ -334,4 +336,17 @@ it('refuses a column or an option that is gone, and too many rows', async () => 
     )
   ).rejects.toThrow('Up to 100 rows');
   expect(await env.queue()).toEqual([]);
+});
+
+it('checks locks again when a selected row was locked before saving', async () => {
+  const locked = await env.row({}, undefined, true);
+  const open = await env.row();
+  const { failures } = await env.change(
+    [locked, open],
+    { action: 'set', value: text('Done') },
+    'note'
+  );
+  expect(failures).toEqual([{ id: locked, reason: 'This page is locked.' }]);
+  expect((await env.fields(locked)).note).toBeUndefined();
+  expect((await env.fields(open)).note).toEqual(text('Done'));
 });

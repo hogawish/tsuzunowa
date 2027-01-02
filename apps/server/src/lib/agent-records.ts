@@ -49,7 +49,13 @@ export type AgentRecordChange = {
 
 export type AgentRecordOutcome = {
   id: string;
-  status: 'updated' | 'unchanged' | 'conflict' | 'archived' | 'unavailable';
+  status:
+    | 'updated'
+    | 'unchanged'
+    | 'conflict'
+    | 'archived'
+    | 'locked'
+    | 'unavailable';
   /** Only for a row that is still as it was read, or was just written. */
   revision?: string;
 };
@@ -119,6 +125,10 @@ export const changeAgentRecords = async (
       })
     ) {
       outcomes.push({ id, status: 'unavailable' });
+      continue;
+    }
+    if (record.locked) {
+      outcomes.push({ id, status: 'locked' });
       continue;
     }
     if (archived.has(id)) {
@@ -234,6 +244,7 @@ export const readAgentRecords = async (
     const item = {
       id: row.id,
       name: record.name,
+      ...(record.locked ? { locked: true } : {}),
       revision: row.revision,
       ...(row.archived ? { archived: true } : {}),
       fields: record.fields,

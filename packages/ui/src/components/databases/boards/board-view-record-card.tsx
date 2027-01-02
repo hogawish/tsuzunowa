@@ -1,3 +1,4 @@
+import { Lock } from 'lucide-react';
 import { useCallback, useRef, useState } from 'react';
 import { useDrag, useDrop } from 'react-dnd';
 
@@ -151,6 +152,14 @@ export const BoardViewRecordCard = ({
         <p
           className={hasName ? 'database-card-title' : 'text-muted-foreground'}
         >
+          {record.locked && (
+            <span title="Locked" className="mr-1 inline-block align-middle">
+              <Lock
+                aria-label="Locked"
+                className="size-3.5 text-muted-foreground"
+              />
+            </span>
+          )}
           {hasName ? name : 'Unnamed'}
         </p>
         {view.fields.length > 0 && (

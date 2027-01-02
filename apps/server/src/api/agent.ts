@@ -70,7 +70,10 @@ const visibleTypes = [
 ] as const;
 
 const isLocked = (node: Node) =>
-  (node.type === 'page' || node.type === 'database') && !!node.locked;
+  (node.type === 'page' ||
+    node.type === 'database' ||
+    node.type === 'record') &&
+  !!node.locked;
 
 export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
   guardAgentRequests(instance);
@@ -509,6 +512,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             })
           )
             return null;
+          refuseLockedPage(leaf);
           if (leaf.revision !== request.body.expectedRevision)
             return 'conflict' as const;
           const fields = { ...record.fields };

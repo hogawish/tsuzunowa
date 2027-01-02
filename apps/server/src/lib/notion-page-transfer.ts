@@ -115,7 +115,7 @@ const failure = (code: string, status: 403 | 409 = 409) =>
   new NotionRepairError(status, code);
 /** Text is not copied into a locked page. Reading and sending it stay. */
 const lockedPage = (node: Node) =>
-  node.type === 'page' && node.locked
+  (node.type === 'page' || node.type === 'record') && node.locked
     ? 'This page is locked. Unlock it to copy text into it.'
     : null;
 const active = [

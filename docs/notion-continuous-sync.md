@@ -72,6 +72,13 @@ code. Clearing a field is distinct from missing/incomplete source evidence.
 Previously unobserved fields do not acquire a writable baseline automatically.
 A human can resolve a conflict to the source value; a later scan then confirms it.
 
+A locked row is left alone, and the other rows go on. When Notion has a change
+for it, the report lists the row as `sync-destination-locked`. Like a conflict,
+this keeps the last complete source window, so the first sync after the row is
+unlocked writes what Notion has by then. Until then each sync reads that window
+again. The lock is checked in the transaction that writes the row. A locked
+database pauses the whole sync as before.
+
 Before a write, the server saves its intent, re-reads the source, checks the
 destination with a compare-and-swap, and independently reads back the result.
 A lost acknowledgement is reconciled against that intent, preserving node IDs

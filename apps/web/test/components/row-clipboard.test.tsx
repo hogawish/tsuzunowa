@@ -132,8 +132,9 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-it('copies every selected row into the same table without offering an unconditional delete', async () => {
-  const view = render(element('shots', { selected: rows }));
+it('duplicates both locked and open rows without overwriting either source', async () => {
+  const selected = [{ ...rows[0]!, locked: true }, rows[1]!];
+  const view = render(element('shots', { selected }));
   const checkbox = view.getByLabelText('Select in shots');
   fireEvent.pointerDown(checkbox);
   const clipboard = new TestClipboard();

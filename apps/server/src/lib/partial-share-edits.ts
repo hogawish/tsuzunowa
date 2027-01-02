@@ -236,7 +236,9 @@ export const savePartialPageBody = async (
       return 'denied' as const;
     // Written before the lock was known of, so it is kept. The screen learns
     // from the answer that it has to stop.
-    const locked = subject.type === 'page' && !!subject.locked;
+    const locked =
+      (subject.type === 'page' || subject.type === 'record') &&
+      !!subject.locked;
     const current = await trx
       .selectFrom('documents')
       .select('revision')

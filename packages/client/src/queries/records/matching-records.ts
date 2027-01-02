@@ -11,7 +11,10 @@ export type MatchingRecordsQueryInput = {
 >;
 
 /** Enough to name a row and to tell whether somebody may change it. */
-export type MatchingRecord = Pick<LocalRecordNode, 'id' | 'name' | 'createdBy'>;
+export type MatchingRecord = Pick<
+  LocalRecordNode,
+  'id' | 'name' | 'createdBy' | 'locked'
+>;
 
 declare module '@colanode/client/queries' {
   interface QueryMap {
