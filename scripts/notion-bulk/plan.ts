@@ -35,7 +35,12 @@ import {
   type NotionTable,
   type NotionValues,
 } from './notion-values';
-import { pairRowsByValues, type LooseRowReason } from './pair-by-values';
+import {
+  mayBeRow,
+  pairRowsByValues,
+  rowFromPage,
+  type LooseRowReason,
+} from './pair-by-values';
 import { rowFolderOwners } from './row-folders';
 import {
   rowsWithoutBody,
@@ -66,6 +71,7 @@ import {
   placeDatabasesAtHome,
   planDatabaseEmbeds,
   readDatabaseEmbeds,
+  readDatabasePage,
   resolveDatabaseEmbeds,
   savedSorts,
   type DatabaseEmbed,
@@ -80,6 +86,7 @@ import {
   type NotionImportRow,
   type RelationLookup,
   type TypedFromApi,
+  addPossibleDuplicateColumn,
 } from '../../packages/ui/src/lib/notion-import-fields';
 import {
   cleanName,
@@ -116,12 +123,14 @@ import {
   folderIndex,
   linkedDatabaseOwner,
   archiveLinkId,
+  databasePagesById,
   linkedNotionId,
   matchLinkedDatabase,
   notionCsvFolderStem,
   readCollections,
   selectRowBodies,
   shortStem,
+  unnamedRowFolders,
   wholeNotionTable,
   type Collection,
   type CollectionRow,
@@ -155,6 +164,12 @@ type Item = NotionImportRow & {
   linkedBody?: string;
   /** The archive marks this page as a row of some database. */
   row?: boolean;
+  /** The page has text, media or pages of its own. */
+  hasContent?: boolean;
+  /** The database whose page held this text. */
+  textOf?: { path: string; columns?: string[] };
+  /** Added beside the rows of the table, one of which may be the same row. */
+  possibleDuplicate?: boolean;
   /** The address of a title that is one link. */
   titleLink?: string;
   /**
@@ -177,12 +192,46 @@ export type ImportedTemplate = {
   notionDatabaseId: string;
 };
 
+/** Whether a page has more than its title and its values. */
+const hasContent = (body: DocumentFragment) =>
+  !!body.textContent?.trim() ||
+  !!body.querySelector(
+    'img,video,audio,iframe,embed,object,table,hr,input,a[href]'
+  );
+
 export type LooseRowPage = {
   path: string;
   /** The database it is kept beside, where only one can be meant. */
   databasePath?: string;
   reason: LooseRowReason;
+  /** Why a page of an unknown row was not added as a row. */
+  notAdded?: NotAddedReason;
 };
+
+export type NotAddedReason =
+  /** It has nothing that the rows of the table do not have already. */
+  | 'empty'
+  /** Every row it could be has its page, so it is most likely a template. */
+  | 'fits-no-row';
+
+/** A row page without a row that became a row of its own. */
+export type AddedRowPage = {
+  path: string;
+  databasePath: string;
+  reason: LooseRowReason;
+  /** The column of the database that tells these rows from the others. */
+  markedBy?: string;
+};
+
+/**
+ * Pages that hold the text of a row, of which only the row is not known. The
+ * other reasons are those of templates, or name no database.
+ */
+const ROW_TEXT_REASONS: ReadonlySet<LooseRowReason> = new Set([
+  'several-rows',
+  'several-pages',
+  'no-row',
+]);
 
 const looseRowMessages: Record<LooseRowReason, string> = {
   'no-values':
@@ -542,6 +591,8 @@ export type PlanSummary = {
   unclaimedRowPages: number;
   /** Row pages that became pages of their own, and why. */
   looseRowPages?: LooseRowPage[];
+  /** Row pages added as rows, because the row they are of is not known. */
+  addedRowPages?: AddedRowPage[];
   templates?: ImportedTemplate[];
   /** Rows, in all databases, that no page of the export was joined to. */
   rowsWithoutPage?: number;
@@ -771,7 +822,7 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
         setting: name,
         rows,
         message:
-          `Pages in the export that may be the text of these rows: ${pages}. The export does not say which is which, so none was joined and the pages were kept apart.` +
+          `Pages in the export that may be the text of these rows: ${pages}. The export does not say which is which, so none was joined. Each was added as a row of its own or kept apart as a page.` +
           (rows.length > pages
             ? ` At least ${rows.length - pages} of the rows have no page.`
             : ''),
@@ -784,6 +835,18 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
       reason,
       message: looseRowMessages[reason],
     })),
+    ...(plan.addedRowPages ?? []).map(
+      ({ path, databasePath, reason, markedBy }) => ({
+        code: 'row-page-added-as-row',
+        source: { path },
+        setting: databasePath,
+        reason,
+        message:
+          looseRowMessages[reason] +
+          ' It was added as a row of its own, so the database may hold that row twice.' +
+          (markedBy ? ` The column "${markedBy}" is ticked on it.` : ''),
+      })
+    ),
     ...plan.fieldFallbacks.map(({ path, name }) => ({
       code: 'zip-field-kept-as-text',
       source: { path },
@@ -1108,6 +1171,7 @@ async function planWithDocument(
         kind: 'page',
         html: path,
         row,
+        hasContent: hasContent(fragment),
         ...(titleLink && { titleLink }),
         ...(icon && { icon }),
         ...(properties.size && { properties }),
@@ -1150,6 +1214,21 @@ async function planWithDocument(
       byStem.has(full) && byStem.get(full) !== item ? null : item
     );
   }
+  const pageNamed = (path: string) =>
+    byStem.has(stem(path))
+      ? byStem.get(stem(path))
+      : byStem.get(notionCsvFolderStem(path));
+  // The page of a database and its table can have different names.
+  const pagesById = databasePagesById(
+    [...archive.keys()].filter(
+      (path) =>
+        /\.csv$/i.test(path) &&
+        !excluded(path) &&
+        !explicitAttachments.has(path)
+    ),
+    pageNamed,
+    (id) => bodiesByNotionId.get(id)
+  );
   const csvTables: CsvTable<Item>[] = [];
   for (const [path, entry] of archive) {
     if (
@@ -1166,23 +1245,16 @@ async function planWithDocument(
       !explicitAttachments.has(main)
     )
       continue;
-    const full = stem(path);
-    const localCompanion = byStem.has(full)
-      ? byStem.get(full)
-      : byStem.get(notionCsvFolderStem(path));
-    const identified = sourceUnion
-      ? bodiesByNotionId.get(archiveDatabaseId(path) ?? '')
-      : undefined;
+    const localCompanion = pageNamed(path);
     const companion =
-      localCompanion === null
-        ? null
-        : (localCompanion ?? (identified?.row ? undefined : identified));
+      localCompanion === undefined ? pagesById.get(path) : localCompanion;
     const database: Item = companion ?? {
       id: '',
       path,
       name:
         sourceUnion?.tables.get(path)?.name ??
-        cleanName(sourceUnion ? main : path),
+        // Without an ID, _all may be a part of the name.
+        cleanName(sourceUnion || archiveDatabaseId(path) ? main : path),
       kind: 'database',
     };
     database.kind = 'database';
@@ -1204,7 +1276,7 @@ async function planWithDocument(
   addSourceAliases();
 
   const referenceId = (base: string, href: string) => {
-    const path = sourceUnion ? localPath(base, href) : null;
+    const path = localPath(base, href);
     return (path ? archiveSourceId(path) : undefined) ?? linkedNotionId(href);
   };
   function resolveBodyReference(source: string, href: string) {
@@ -1266,6 +1338,18 @@ async function planWithDocument(
     if (table !== undefined)
       harvestedDatabaseOwners.set(id, table?.database ?? null);
   }
+  const unnamedFolders = unnamedRowFolders(
+    items,
+    csvTables,
+    aliases,
+    (database, page) => {
+      const id = notionId(stem(page.path)) ?? '';
+      const owner = harvestedDatabaseOwners.get(id);
+      const parent = notionParents?.get(id);
+      return owner === undefined ? !parent : owner === database;
+    }
+  );
+  for (const [path, database] of unnamedFolders) aliases.set(path, database);
   const rowOwners = rowFolderOwners(csvTables, aliases);
   // The page of a row shows its values. The export leaves them out where the
   // row has none, so only the folder tells that this is the page of a row.
@@ -1399,11 +1483,7 @@ async function planWithDocument(
     return notionRows && resolveApiRow(body, difference);
   }
   // Gather and resolve every body claim before changing any item to a record.
-  const folders = folderIndex(
-    items,
-    csvTables,
-    sourceUnion ? aliases : undefined
-  );
+  const folders = folderIndex(items, csvTables, aliases);
   const { bodies, references, differences, titled, notionBound } =
     selectRowBodies(
       items,
@@ -1413,7 +1493,7 @@ async function planWithDocument(
       folders,
       {
         pairByTitle: pairRowsByTitle,
-        pathAliases: sourceUnion ? aliases : undefined,
+        pathAliases: aliases,
         resolveApiRow: resolveHeldRow,
       }
     );
@@ -1927,8 +2007,8 @@ async function planWithDocument(
   for (const [notionId, item] of notionParents?.size ? parentNodes : []) {
     // A flat export's link-to-page inference is weaker than harvested ownership.
     // Multi-source folder contradictions were already held by source-union.
+    const linked = item.parent;
     if (
-      sourceUnion &&
       notionParents?.has(notionId) &&
       item.kind !== 'record' &&
       !archiveParents.has(item.path)
@@ -1980,8 +2060,11 @@ async function planWithDocument(
       seen.add(placed!.parent!);
       placed = notionParents!.get(placed!.parent!);
     }
-    if (owner?.path === item.path || (!owner && placed?.parent !== null))
+    if (owner?.path === item.path || (!owner && placed?.parent !== null)) {
+      // Notion did not say enough, so the link is still the best there is.
+      item.parent = linked;
       continue;
+    }
     if (known && (owner?.kind !== 'record' || inside(owner, item))) continue;
     let under: string | undefined = owner?.path;
     for (let step = absent.length - 1; step >= 0; step--) {
@@ -2074,8 +2157,24 @@ async function planWithDocument(
     if (owner && !inside(owner, item)) item.parent = owner.path;
   }
   // A row page without a row would be listed among the pages around its
-  // database. It is kept on a page of its own beside the database instead,
-  // which says what the pages on it are.
+  // database. Where it holds the text of a row, it is added as one more row
+  // and marked: a row that is there twice can be found and joined by hand,
+  // and a text that is somewhere else is taken for lost. Any other is kept on
+  // a page of its own beside the database, which says what the pages on it
+  // are.
+  const addedRowPages: AddedRowPage[] = [];
+  const added: [database: Item, row: Item][] = [];
+  const itemsById = new Map([...items.values()].map((item) => [item.id, item]));
+  const fitsRowWithoutPage = (database: Item, page: Item) =>
+    database.records?.some((id) => {
+      const row = itemsById.get(id);
+      return (
+        !!row &&
+        !row.html &&
+        !row.linkedBody &&
+        mayBeRow(page, database.columns ?? [], row.values ?? [])
+      );
+    }) ?? false;
   const looseRowPages: LooseRowPage[] = [];
   const templates: ImportedTemplate[] = [];
   // The end of the path keeps the ID of the database from being read as the
@@ -2107,10 +2206,31 @@ async function planWithDocument(
         ? 'no-values'
         : why;
     const database = table?.database;
+    let notAdded: NotAddedReason | undefined;
+    if (database && ROW_TEXT_REASONS.has(reason)) {
+      if (!item.hasContent) notAdded = 'empty';
+      else if (inside(database, item) || !fitsRowWithoutPage(database, item))
+        notAdded = 'fits-no-row';
+      else {
+        item.kind = 'record';
+        item.id = generateId(IdType.Record);
+        item.parent = database.path;
+        item.possibleDuplicate = true;
+        item.values = rowFromPage(item, database.columns ?? []).values;
+        added.push([database, item]);
+        addedRowPages.push({
+          path: item.path,
+          databasePath: database.path,
+          reason,
+        });
+        continue;
+      }
+    }
     looseRowPages.push({
       path: item.path,
       ...(database && { databasePath: database.path }),
       reason,
+      ...(notAdded && { notAdded }),
     });
     const beside = database?.parent ? items.get(database.parent) : undefined;
     if (!database || !beside || inside(beside, item)) continue;
@@ -2152,9 +2272,14 @@ async function planWithDocument(
     });
   }
   if (templates.length) totals.templates = templates;
+  for (const [database, row] of added) (database.records ??= []).push(row.id);
   totals.looseRowPages = looseRowPages.sort((a, b) =>
     a.path.localeCompare(b.path)
   );
+  if (addedRowPages.length)
+    totals.addedRowPages = addedRowPages.sort((a, b) =>
+      a.path.localeCompare(b.path)
+    );
   for (const item of items.values())
     if (item.row && item.kind === 'page' && !item.parent)
       totals.unclaimedRowPages++;
@@ -2184,6 +2309,35 @@ async function planWithDocument(
     unresolvedNotionParents(group, uncertain, confirmedRoots)
   );
   const unresolved = new Set(totals.unresolvedParents);
+  // A database has no document. What its page held besides the table stays on
+  // a page of the same name beside it.
+  for (const item of [...items.values()]) {
+    if (
+      item.kind !== 'database' ||
+      item.html !== item.path ||
+      !item.hasContent ||
+      nestingFailures.has(item.path)
+    )
+      continue;
+    const { fragment } = parseNotionDocument(
+      document,
+      item.path,
+      await documentText(archive.get(item.path)!)
+    );
+    if (!readDatabasePage(fragment, item)) continue;
+    // The end of the path keeps the page from getting the ID of the database.
+    const path = item.path + '#text';
+    items.set(path, {
+      id: generateId(IdType.Page),
+      path,
+      name: item.name,
+      kind: 'page',
+      html: item.path,
+      parent: item.parent,
+      textOf: { path: item.path, columns: item.columns },
+    });
+    if (unresolved.has(item.path)) unresolved.add(path);
+  }
   const unresolvedId = unresolved.size ? generateId(IdType.Page) : rootId;
   if (unresolved.size)
     warnings.add(
@@ -2392,6 +2546,13 @@ async function planWithDocument(
       rollupNames
     );
     databaseFields.set(item.path, columns);
+    if (rows.some((row) => row.possibleDuplicate)) {
+      const mark = addPossibleDuplicateColumn(columns, item.columns ?? []);
+      for (const row of rows)
+        if (row.possibleDuplicate) (row.values ??= [])[mark.column] = 'Yes';
+      for (const added of addedRowPages)
+        if (added.databasePath === item.path) added.markedBy = mark.name;
+    }
     plannedTables.set(item.id, {
       item,
       rows,
@@ -2646,6 +2807,17 @@ async function planWithDocument(
     );
   };
 
+  // A value its database has no column for stays with the text of an added
+  // row, because no other place would say that it was there.
+  const hasValueWithoutColumn = (item: Item) => {
+    if (!item.possibleDuplicate) return false;
+    const key = (name: string) => name.trim().normalize('NFC');
+    const columns = new Set(items.get(item.parent!)?.columns?.map(key));
+    return [...(item.properties ?? [])].some(
+      ([name, property]) => property?.text && !columns.has(key(name))
+    );
+  };
+
   async function visit(item: Item) {
     if (visited.has(item.path)) return;
     if (visiting.has(item.path))
@@ -2795,6 +2967,7 @@ async function planWithDocument(
               item.html,
               await documentText(archive.get(item.html)!)
             );
+            if (item.textOf) readDatabasePage(fragment, item.textOf);
             for (const [index, table] of Array.from(
               fragment.querySelectorAll('table.collection-content')
             ).entries()) {
@@ -2829,7 +3002,7 @@ async function planWithDocument(
               );
             // The text is read first, so a page it places stays there.
             const values =
-              item.kind === 'page' && item.row
+              (item.kind === 'page' && item.row) || hasValueWithoutColumn(item)
                 ? rowValuesTable(document, propertyTable, {
                     properties: item.properties,
                     hasPage: (href) => !!resolvePage(item.html!, href),

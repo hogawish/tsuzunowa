@@ -48,6 +48,7 @@ import {
   buildPlan,
   planDifferences,
   type DatabaseColumnTypes,
+  type NotAddedReason,
   type PlanSummary,
 } from './plan';
 import {
@@ -821,6 +822,9 @@ async function main() {
       const skippedChecks = unverifiedZipChecks(db);
       const skipped = await listSkipped();
       const source = splitReport();
+      const withoutRow = (reason: NotAddedReason) =>
+        plan.looseRowPages?.filter(({ notAdded }) => notAdded === reason)
+          .length ?? 0;
       const destinationVerification =
         verification && verificationReport(verification);
       return writeMigrationReport(output, {
@@ -910,6 +914,28 @@ async function main() {
             )
           ),
           rowsWithoutPage: plan.rowsWithoutPage ?? null,
+          // Rows that may be there twice, with the column that marks them.
+          addedAsRows: {
+            count: plan.addedRowPages?.length ?? 0,
+            databases: [
+              ...new Set(
+                plan.addedRowPages?.map(({ databasePath }) => databasePath)
+              ),
+            ].map((path) => {
+              const added = plan.addedRowPages!.filter(
+                ({ databasePath }) => databasePath === path
+              );
+              return {
+                path,
+                count: added.length,
+                markedBy: added[0]!.markedBy,
+              };
+            }),
+          },
+          notAddedAsRows: {
+            empty: withoutRow('empty'),
+            fitsNoRow: withoutRow('fits-no-row'),
+          },
         },
         ...(plan.templates && { templates: plan.templates }),
         differences: [

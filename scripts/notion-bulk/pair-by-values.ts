@@ -116,7 +116,9 @@ export function sameValue(
         bare(text) === bare(csv.replace(LINK, ''))
       )
         return true;
-      return /https?:|\.\.\/|\.html?\)|@/i.test(csv) ? undefined : false;
+      return /https?:|\.\.\/|\.(?:html?|csv)(?:\)|$)|@/i.test(csv)
+        ? undefined
+        : false;
     case 'number':
       return text === csv;
     case 'auto_increment_id':
@@ -168,6 +170,36 @@ function rowTitles(cell: string) {
   ]);
 }
 
+/** What a CSV writes in place of a link, whose text in the page is not known. */
+const REWORDED =
+  /Untitled \((?:[^()]|\([^()]*\))*\)|\((?:https?:\/\/|[^()]*\.html?)[^()]*\)|https?:\/\/[\x21-\x7e]*|\S*%[a-f\d]{2}\S*\.(?:html?|csv)\S*/gi;
+
+/**
+ * Whether a CSV may have written the title of a page so. It makes an address
+ * of a text that looks like one, writes a link as its address, and leaves a
+ * mention of a person out. Everything else in the two has to be the same.
+ */
+export function mayBeReworded(cell: string, name: string) {
+  const marked = plain(cell).replace(REWORDED, '\0');
+  const linked = marked.includes('\0');
+  // Without any text nothing tells a mention left out from another title.
+  if (!linked && (!marked || !name.includes('@'))) return false;
+  const mention = '(?:@.*)?';
+  const pattern = marked
+    .split(/(\0| )/)
+    .map((part) =>
+      part === '\0'
+        ? '.*'
+        : part === ' '
+          ? mention
+          : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    )
+    .join('');
+  return new RegExp(`^${mention}${pattern}${mention}$`, 'u').test(
+    bare(plain(name))
+  );
+}
+
 /** Why a page that lists the values of a row was joined to none. */
 export type LooseRowReason =
   /** Notion does not list it among the rows, and every row has its page. */
@@ -185,7 +217,10 @@ export type LooseRowReason =
   | 'no-table';
 
 /** What a CSV would say, from the values the page itself lists. */
-function rowFromPage(page: RowPage, columns: readonly string[]): CollectionRow {
+export function rowFromPage(
+  page: Pick<RowPage, 'name' | 'properties'>,
+  columns: readonly string[]
+): CollectionRow {
   const named = new Map(
     [...(page.properties ?? [])].map(([name, value]) => [plain(name), value])
   );
@@ -203,12 +238,41 @@ function rowFromPage(page: RowPage, columns: readonly string[]): CollectionRow {
 }
 
 /**
+ * Whether a page may be that of a row, going by its values alone. The title is
+ * no reason against it, because a CSV writes the links and mentions in one in
+ * its own way. Some value has to speak for it all the same: a box that is not
+ * ticked is what every new row has, so it does not.
+ */
+export function mayBeRow(
+  page: Pick<RowPage, 'name' | 'properties'>,
+  headings: readonly string[],
+  values: readonly string[]
+) {
+  let agreed = title(page.name) === title(values[0]);
+  for (const [name, property] of page.properties ?? []) {
+    const at = headings.findIndex((heading) => plain(heading) === plain(name));
+    if (at < 1 || !property) continue;
+    const cell = values[at] ?? '';
+    const same = sameValue(property, cell);
+    if (same === false) return false;
+    if (
+      same &&
+      plain(cell) &&
+      (property.type !== 'checkbox' || property.checked)
+    )
+      agreed = true;
+  }
+  return agreed;
+}
+
+/**
  * The CSV row of each row page, where the title and the values both sides show
  * leave only one. Rows that hold the very same values count as one, because
  * it makes no difference which of them a page is joined to. What is settled
  * leaves fewer rows for the pages that are left. A page lists every value its
  * row has, so a value it does not list speaks against the row. A title alone
- * is not enough: a value has to agree, or the row must hold no other.
+ * is not enough: a value has to agree, or the row must hold no other. Where a
+ * CSV may have worded the title another way, two values have to agree.
  */
 export function pairRowsByValues<T extends RowPage>(
   tables: readonly CsvTable<T>[],
@@ -423,6 +487,55 @@ export function pairRowsByValues<T extends RowPage>(
     return fits.size;
   });
   while (settle());
+  // A page of another title than any row. The values may still leave one row
+  // for it, as long as no other page may be of that row.
+  const reworded = new Map<T, Kind[]>();
+  for (const page of unfit) {
+    const fitting: Kind[] = [];
+    for (const table of placesOf.get(page)!) {
+      const { columns, kinds } = indexOf(table);
+      for (const kind of kinds) {
+        if (!kind.free || wanted.has(kind)) continue;
+        const { values } = kind.rows[0]!;
+        if (!mayBeReworded(values[0] ?? '', page.name)) continue;
+        const listed = new Set<number>();
+        let agreed = 0;
+        let refused = false;
+        for (const [name, property] of page.properties ?? []) {
+          const at = columns.get(plain(name)) ?? -1;
+          const cell = values[at];
+          if (at < 1 || !property || cell === undefined) continue;
+          listed.add(at);
+          const same = sameValue(property, cell);
+          refused ||= same === false;
+          // A box that is not ticked is what every new row has.
+          if (
+            same &&
+            plain(cell) &&
+            (property.type !== 'checkbox' || property.checked)
+          )
+            agreed++;
+        }
+        const unlisted = [...columns.values()].some(
+          (at) => at > 0 && !listed.has(at) && plain(values[at])
+        );
+        if (!refused && !unlisted && agreed > 1) fitting.push(kind);
+      }
+    }
+    if (fitting.length) reworded.set(page, fitting);
+  }
+  for (const [page, [kind, another]] of reworded) {
+    // Of rows that read the same, none is told from the others.
+    if (another || kind!.rows.length > 1) continue;
+    if (
+      [...reworded].some(
+        ([other, kinds]) => other !== page && kinds.includes(kind!)
+      )
+    )
+      continue;
+    kind!.free--;
+    paired.set(page, { row: kind!.rows[0]!, table: kind!.table });
+  }
   const everyRowHasPage = (page: T) => {
     const places = placesOf.get(page)!;
     return (
@@ -439,6 +552,7 @@ export function pairRowsByValues<T extends RowPage>(
     if (!paired.has(page))
       leave(page, everyRowHasPage(page) ? 'template' : 'likely-template');
   for (const page of unfit) {
+    if (paired.has(page)) continue;
     const places = placesOf.get(page)!;
     const full = places.every((table) =>
       indexOf(table).kinds.every(({ free }) => !free)
