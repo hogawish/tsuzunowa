@@ -142,6 +142,9 @@ jobs:
       - name: Test paired backup and restore with synthetic Docker data
         run: python3 hosting/backup/test_backup.py
 
+      - name: Test the daily backup and a recovery on another server
+        run: python3 hosting/backup/test_daily.py
+
       # Use the release Dockerfiles and platform.
       # A compile or runtime-image build failure must block the merge.
       - name: Resolve source timestamp

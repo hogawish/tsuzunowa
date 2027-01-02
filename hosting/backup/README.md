@@ -1,5 +1,8 @@
 # Backing up the release deployment
 
+For a nightly backup to another place, without stopping the server and without a
+second copy on its disk, see [DAILY.md](DAILY.md).
+
 A recoverable generation contains the PostgreSQL dump **and the attachments
 from the same stopped-write window**. Dumping first while uploads are being
 deleted or replaced is not sufficient. These scripts never stop an application.
