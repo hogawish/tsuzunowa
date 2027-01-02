@@ -64,6 +64,7 @@ export async function assertSyncGrant(
 // No upstream network work inside this transaction. Lock the grant, account,
 // group ACL and ancestry before checking current record permissions and CAS.
 // Revocation either commits first (and is observed), or waits for this commit.
+// The same goes for a lock on the record, which leaves it as it is.
 export async function applySyncRecord(
   t: SyncTarget,
   cp: Checkpoint,
@@ -71,7 +72,7 @@ export async function applySyncRecord(
   recordId: string,
   assertLease: () => Promise<void>,
   updater: (current: RecordAttributes) => RecordAttributes | null
-) {
+): Promise<'written' | 'locked'> {
   const event = await database
     .transaction()
     .setIsolationLevel('read committed')
@@ -167,6 +168,7 @@ export async function applySyncRecord(
           (t.config as { targetSchema?: string }).targetSchema
       )
         throw Error('sync-destination-schema-changed');
+      if (item.node.locked) return null;
       const next = updater(item.node);
       if (
         !next ||
@@ -221,5 +223,7 @@ export async function applySyncRecord(
         fields: next.fields,
       } as RecordAttributes);
     });
+  if (!event) return 'locked';
   eventBus.publish(event);
+  return 'written';
 }

@@ -349,6 +349,12 @@ export async function executeNotionSync(runId: string) {
             );
             for (const c of plan.conflicts) await note('sync-' + c.code, c.key);
             const keys = Object.keys(plan.next);
+            // The baseline stays too, so that the row takes what Notion has by
+            // then once it is unlocked.
+            if (keys.length && item.record.locked) {
+              await note('sync-destination-locked');
+              return;
+            }
             if (cp.dryRun) {
               if (keys.length)
                 await saveEntry(
@@ -422,7 +428,7 @@ export async function executeNotionSync(runId: string) {
               binding.destination_id,
               'intent'
             );
-            await applySyncRecord(
+            const outcome = await applySyncRecord(
               t,
               cp,
               run.id,
@@ -456,6 +462,25 @@ export async function executeNotionSync(runId: string) {
                 };
               }
             );
+            if (outcome === 'locked') {
+              // Nothing was written. A write left pending would hold back what
+              // Notion changes until the row is unlocked.
+              await mutateNotionState(async (tx) => {
+                await tx
+                  .updateTable('notion_sync_rows')
+                  .set({ data: JSON.stringify(binding.data) })
+                  .where('database_id', '=', t.database_id)
+                  .where('source_id', '=', sourceId)
+                  .execute();
+                await tx
+                  .deleteFrom('notion_migration_entries')
+                  .where('run_id', '=', run.id)
+                  .where('key', '=', 'operation/' + sourceId)
+                  .execute();
+              });
+              await note('sync-destination-locked');
+              return;
+            }
             const verified = await editableRecord(
               (await check()).workspace,
               binding.destination_id
