@@ -442,9 +442,9 @@ export class AgentArchivedError extends Error {
 
 /** A lock is there against mistakes, and an agent hears of it at once too. */
 export class AgentLockedError extends Error {
-  constructor() {
+  constructor(type: 'page' | 'record') {
     super(
-      'Nothing was written. This page is locked. Ask someone who can edit it to unlock it in the app before writing to it.'
+      `Nothing was written. This ${type} is locked. Ask someone who can edit it to unlock it in the app before writing to it.`
     );
   }
 }
@@ -454,8 +454,11 @@ export class AgentLockedError extends Error {
  * it is, and has a lock of its own.
  */
 export const refuseLockedPage = (leaf: SelectNode) => {
-  if (leaf.attributes.type === 'page' && leaf.attributes.locked)
-    throw new AgentLockedError();
+  if (
+    (leaf.attributes.type === 'page' || leaf.attributes.type === 'record') &&
+    leaf.attributes.locked
+  )
+    throw new AgentLockedError(leaf.attributes.type);
 };
 
 export async function authorizedAgentTree(

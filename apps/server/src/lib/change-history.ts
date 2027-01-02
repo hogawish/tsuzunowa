@@ -791,7 +791,8 @@ const tryRestore = async (
   const editable = await readEditable(trx, workspace, nodeId);
   if (!editable) return null;
   const { node, rootId } = editable;
-  if (node.type === 'page' && node.locked) return 'locked';
+  if ((node.type === 'page' || node.type === 'record') && node.locked)
+    return 'locked';
   const document = await trx
     .selectFrom('documents')
     .select('revision')

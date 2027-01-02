@@ -29,6 +29,8 @@ spec = importlib.util.spec_from_file_location('daily', HERE / 'daily.py')
 daily = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(daily)
 
+UNFINISHED, SUSPENDED = 'tsuzunowa_restore_in_progress', 'suspended-accounts.txt'
+FROM_BACKUP = 'suspended-accounts.from-backup.txt'
 base = 'daily-test-' + uuid.uuid4().hex[:12]
 scratch = Path(tempfile.mkdtemp(prefix=base, dir=os.environ.get('BACKUP_TEST_DIR')))
 store = scratch / 'remote'
@@ -67,6 +69,27 @@ def docker(*args, **kwargs):
 def remove(*names, kind='container'):
     for name in names:
         docker(*(('rm', '-f', name) if kind == 'container' else ('volume', 'rm', name)))
+
+
+# Runs daily.py and kills it right after the n-th change to the databases, or after
+# the one that contains a text.
+KILL = '''
+import os, runpy, signal, subprocess, sys
+script, stop, sys.argv = sys.argv[1], sys.argv[2], sys.argv[1:2] + sys.argv[3:]
+original, seen = subprocess.run, 0
+def run(args, **kwargs):
+    global seen
+    result = original(args, **kwargs)
+    sql = (kwargs.get('input') or b'').decode(errors='replace')
+    if 'psql' in args and sql.startswith(('CREATE DATABASE', 'DROP DATABASE', 'ALTER DATABASE', 'COMMENT ON')):
+        seen += 1
+        if stop == str(seen) or not stop.isdigit() and stop in sql:
+            print('KILLED AFTER ' + sql, flush=True)
+            os.kill(os.getpid(), signal.SIGKILL)
+    return result
+subprocess.run = run
+runpy.run_path(script, run_name='__main__')
+'''
 
 
 class Stack:
@@ -128,6 +151,30 @@ class Stack:
         assert (result.returncode == 0) == ok, result.stdout + result.stderr
         assert docker('inspect', '-f', '{{.State.Paused}}', self.writer) == 'false'
         return result.stdout + result.stderr
+
+    def killed(self, stop, *args):
+        """Kills the tool after a change to the databases. None if it ended before."""
+        result = run(sys.executable, '-B', '-c', KILL, HERE / 'daily.py', stop, *args, env=self.env, ok=False)
+        found = [line for line in result.stdout.splitlines() if line.startswith('KILLED AFTER ')]
+        assert found or result.returncode == 0, result.stdout + result.stderr
+        return found[0] if found else None
+
+    def maintain(self, *statements):
+        for statement in statements:
+            docker('exec', self.pg, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-U', 'synthetic',
+                   '-d', 'postgres', '-c', statement)
+
+    def empty(self):
+        """As a new installation."""
+        self.maintain('DROP DATABASE IF EXISTS synthetic WITH (FORCE)',
+                      f'DROP DATABASE IF EXISTS {UNFINISHED} WITH (FORCE)', 'CREATE DATABASE synthetic')
+        self.inside('sh', '-c', 'rm -r /data/* 2>/dev/null; true')
+        for name in (SUSPENDED, FROM_BACKUP):
+            (self.backups / name).unlink(missing_ok=True)
+
+    def databases(self):
+        return set(docker('exec', self.pg, 'psql', '-XAtq', '-U', 'synthetic', '-d', 'postgres', '-c',
+                          'SELECT datname FROM pg_database WHERE NOT datistemplate').split())
 
     def backup(self, **extra):
         output = self.tool('run', **extra)
@@ -328,18 +375,121 @@ def recovery():
     assert three.contents() == first_state
 
 
+def restarts():
+    """A restore of an earlier day that stops anywhere is completed by the same command."""
+    one, first, first_state, _ = begin()
+    (one.backups / SUSPENDED).write_text('synthetic list\n')
+    one.put(('files/ws/later.bin', 0, 'later', True))
+    one.backup()
+    docker('stop', '-t', '0', one.writer)
+
+    def complete(output):
+        assert f'Restored {first}' in output, output
+        assert one.contents() == first_state
+        assert one.sql('SELECT count(*) FROM uploads') == str(len(first_state))
+        assert (one.backups / SUSPENDED).read_text() == 'synthetic list\n'
+        assert one.databases() == {'postgres', 'synthetic'}
+        assert 'already holds data' in one.tool('restore', first, ok=False)
+
+    print('== The list of suspended accounts cannot be fetched')
+    one.empty()
+    broken = scratch / 'no-list-rclone'
+    broken.write_text(f'#!/bin/sh\ncase "$*" in *{SUSPENDED}*) exit 1 ;; esac\nexec {scratch}/rclone "$@"\n')
+    broken.chmod(0o755)
+    one.tool('restore', first, ok=False, BACKUP_RCLONE=str(broken))
+    assert not (one.backups / SUSPENDED).exists()
+    complete(one.tool('restore', first))
+
+    print('== Killed when only the verified temporary database is left')
+    one.empty()
+    assert one.killed('DROP DATABASE "synthetic"', 'restore', first)
+    assert one.databases() == {'postgres', UNFINISHED}
+    # Another day does not replace it.
+    assert 'almost done' in one.tool('restore', one.latest(), ok=False)
+    complete(one.tool('restore', first))
+
+    print('== The same, as a version without marks left it')
+    one.empty()
+    assert one.killed('DROP DATABASE "synthetic"', 'restore', first)
+    one.maintain(f'COMMENT ON DATABASE {UNFINISHED} IS NULL')
+    assert one.databases() == {'postgres', UNFINISHED}
+    complete(one.tool('restore', first))
+
+    print('== A list of suspended accounts that is here already stays')
+    for stop in (None, 'RENAME TO', 'COMMENT ON DATABASE "synthetic" IS NULL'):
+        one.empty()
+        here, other = one.backups / SUSPENDED, one.backups / FROM_BACKUP
+        here.write_text('newer list\n')
+        here.chmod(0o640)
+        if stop:
+            assert one.killed(stop, 'restore', first)
+        if stop != 'COMMENT ON DATABASE "synthetic" IS NULL':
+            # Also when an earlier attempt had put it there before it stopped.
+            if stop:
+                other.write_text('synthetic list\n')
+            output = one.tool('restore', first)
+            assert 'two lists of suspended accounts' in output and f'Restored {first}' in output, output
+        assert here.read_text() == 'newer list\n' and other.read_text() == 'synthetic list\n'
+        assert [p.stat().st_mode & 0o777 for p in (here, other)] == [0o640, 0o640]
+        assert one.contents() == first_state
+    one.empty()
+    here.write_text('synthetic list\n')
+    assert 'two lists' not in one.tool('restore', first) and not other.exists()
+    assert here.read_text() == 'synthetic list\n'
+
+    print('== Killed after every other change to the databases')
+    for number in range(1, 30):
+        one.empty()
+        stopped = one.killed(str(number), 'restore', first)
+        if not stopped:
+            break
+        print('  ', stopped)
+        output = one.tool('restore', first, ok='COMMENT ON DATABASE "synthetic" IS NULL' not in stopped)
+        if 'already holds data' not in output:
+            complete(output)
+        assert (one.backups / SUSPENDED).is_file() and one.contents() == first_state
+    assert number > 6, number
+
+    print('== Without a day, it goes on with the one it began')
+    one.empty()
+    assert one.killed('RENAME TO', 'restore', first)
+    complete(one.tool('restore'))
+
+    print('== What is not from a restore stays')
+    one.empty()
+    one.maintain(f'CREATE DATABASE {UNFINISHED}')
+    docker('exec', one.pg, 'psql', '-U', 'synthetic', '-d', UNFINISHED, '-c', 'CREATE TABLE someone(id int)')
+    assert 'nothing tells' in one.tool('restore', first, ok=False)
+    one.maintain('DROP DATABASE synthetic')
+    assert 'already holds data' in one.tool('restore', first, ok=False)
+    assert one.databases() == {'postgres', UNFINISHED} and not one.contents()
+    # A server that was started in between.
+    one.empty()
+    assert one.killed('RENAME TO', 'restore', first)
+    one.sql("INSERT INTO uploads VALUES ('new', now(), 'primary')")
+    assert 'already holds data' in one.tool('restore', first, ok=False)
+    assert one.sql("SELECT count(*) FROM uploads WHERE path = 'new'") == '1'
+    # An attachment with a name from the backup. The second attempt is no less careful.
+    one.empty()
+    one.inside('python', '-c', WRITE, input=json.dumps([('files/ws/file1.bin', 0, 'of someone', False)]))
+    before = one.contents()
+    for _ in range(2):
+        assert 'differ from the backup' in one.tool('restore', first, ok=False)
+        assert one.contents() == before
+
+
 if len(sys.argv) == 1:
     check_retention()
-    halves = [subprocess.Popen([sys.executable, '-u', __file__, name]) for name in ('faults', 'recovery')]
+    parts = [subprocess.Popen([sys.executable, '-u', __file__, name]) for name in ('faults', 'recovery', 'restarts')]
     shutil.rmtree(scratch)
-    if any([half.wait() for half in halves]):
+    if any([part.wait() for part in parts]):
         sys.exit('FAILED')
     print('PASS: unchanged, deleted and damaged attachments, two at once, no space, interruption, '
-          'damaged pack, recovery on another server and of an earlier day')
+          'damaged pack, recovery on another server and of an earlier day, and a restore that stops anywhere')
     sys.exit()
 
 try:
-    {'faults': faults, 'recovery': recovery}[sys.argv[1]]()
+    {'faults': faults, 'recovery': recovery, 'restarts': restarts}[sys.argv[1]]()
 finally:
     for name in containers:
         run('docker', 'rm', '-f', name, ok=False)

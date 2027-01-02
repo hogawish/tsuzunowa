@@ -83,12 +83,13 @@ export const TableBulkActions = ({
     ('fields' in record
       ? extractNodeRole(record, workspace.userId, workspace.groupRoles)
       : null) ?? database.role;
-  const canEdit = records.every(
+  const writable = records.filter((record) => !record.locked);
+  const canEdit = writable.every(
     (record) =>
       record.createdBy === workspace.userId ||
       hasNodeRole(readRole(record), 'editor')
   );
-  const canDelete = records.every(
+  const canDelete = writable.every(
     (record) =>
       record.createdBy === workspace.userId ||
       hasNodeRole(readRole(record), 'admin')
@@ -141,13 +142,15 @@ export const TableBulkActions = ({
     );
     try {
       const targets = refresh ? await refresh() : records;
-      const { completed, failures } = await change(targets, work);
+      const unlocked = targets.filter((row) => !row.locked);
+      const skipped = targets.length - unlocked.length;
+      const { completed, failures } = await change(unlocked, work);
       const id = work.end();
       clearSelection(completed);
       const result = {
         verb,
         done: completed.size,
-        total: targets.length,
+        total: unlocked.length,
         failures,
         isStopped: work.isStopped,
         notes:
@@ -157,12 +160,14 @@ export const TableBulkActions = ({
               ]
             : [],
       };
+      if (skipped) result.notes.push(`Skipped ${countRows(skipped)} (locked).`);
       if (!isUndoable || completed.size === 0) {
         reportRowWork({ id, ...result });
         return;
       }
       toast.dismiss(id);
-      if (failures.length > 0) reportRowWork({ id: undefined, ...result });
+      if (failures.length > 0 || skipped > 0)
+        reportRowWork({ id: undefined, ...result });
       offerUndo(`Deleted ${countRows(completed.size)}`, workspace.userId, [
         ...completed,
       ]);

@@ -934,6 +934,16 @@ export class NodeService {
     before: NodeAttributes,
     after: NodeAttributes
   ): boolean {
+    // Only new edits on this device. Sync still accepts work sent before a lock arrived.
+    if (
+      before.type === 'record' &&
+      before.locked &&
+      (after.type !== 'record' ||
+        before.name !== after.name ||
+        before.avatar !== after.avatar ||
+        !isEqual(before.fields, after.fields))
+    )
+      return false;
     if (
       ('parentId' in before ? before.parentId : null) !==
       ('parentId' in after ? after.parentId : null)
@@ -1214,6 +1224,8 @@ export class NodeService {
     }
 
     const model = getNodeModel(node.type);
+    if (node.type === 'record' && node.locked)
+      throw new Error('Unlock this page before deleting it.');
     const canDeleteNodeContext: CanDeleteNodeContext = {
       user: {
         id: this.workspace.userId,

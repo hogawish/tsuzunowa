@@ -353,6 +353,7 @@ export const collectTransfer = async (
       nodes.push({
         ...base,
         kind: 'record',
+        ...(transfer.locked && { locked: true }),
         ...(transfer.coverFileId &&
           transfer.files.some((file) => file.id === transfer.coverFileId) && {
             coverFileId: transfer.coverFileId,

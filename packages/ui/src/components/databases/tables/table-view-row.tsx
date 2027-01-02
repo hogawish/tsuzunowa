@@ -1,4 +1,5 @@
 // Modified in the Tsuzunowa fork.
+import { Lock } from 'lucide-react';
 import { type ComponentProps, type KeyboardEvent, useRef } from 'react';
 import { toast } from 'sonner';
 
@@ -178,6 +179,12 @@ export const TableViewRow = ({
               <div className="min-w-0 flex-1">
                 <TableViewNameCell record={record} />
               </div>
+              {record.locked && (
+                <Lock
+                  aria-label="Locked"
+                  className="mx-1 size-3.5 shrink-0 self-center text-muted-foreground"
+                />
+              )}
               {keptTitle && (
                 <RowKeptValueMark choice={keptTitle} className="mt-1.5 mr-1" />
               )}

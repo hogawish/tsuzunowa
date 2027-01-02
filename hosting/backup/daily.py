@@ -777,12 +777,66 @@ class Backup:
         if not complete:
             raise Failure(f'No complete backup in {self.remote()}')
 
+    # A restore goes on after any interruption, so each step leaves proof of how far
+    # it came. The database is filled under a name of its own. A comment on it says
+    # which day it is for, and whether it was compared with the backup. The comment
+    # stays when the database gets its real name, and goes when all is done. Without
+    # that proof, what is there is somebody's data and nothing is changed.
+    UNFINISHED = 'tsuzunowa_restore_in_progress'
+    MARK = re.compile(r'tsuzunowa-backup restore (started|verified) (\d{4}-\d{2}-\d{2}_\d{6})')
+
+    def mark(self, database, state):
+        text = f"'tsuzunowa-backup restore {state}'" if state else 'NULL'
+        self.psql(f'COMMENT ON DATABASE {self.identifier(database)} IS {text};', 'postgres')
+
+    @staticmethod
+    def identifier(name):
+        return '"' + name.replace('"', '""') + '"'
+
+    def databases(self):
+        """Name and comment of every database."""
+        rows = self.psql("SELECT json_build_array(datname, shobj_description(oid, 'pg_database')) "
+                         'FROM pg_database;', 'postgres')
+        return {name: comment or '' for name, comment in map(json.loads, rows.splitlines())}
+
+    def holds_tables(self, database):
+        return int(self.psql('SELECT count(*) FROM pg_tables '
+                             "WHERE schemaname NOT IN ('pg_catalog','information_schema')", database)) > 0
+
+    def unfinished_restore(self):
+        """How far an earlier attempt came, and for which day.
+
+        started: the attachments or the database are incomplete.
+        verified: the database is complete, under the temporary name.
+        renamed: the database has its real name. Only the last steps are missing.
+        """
+        found = self.databases()
+        present = self.database in found
+        if present:
+            mark = self.MARK.fullmatch(found[self.database])
+            if mark and mark[1] == 'verified':
+                return 'renamed', mark[2]
+            if self.holds_tables(self.database):
+                raise Failure('The database here already holds data. Restore only into a new, empty installation.')
+        if self.UNFINISHED in found:
+            mark = self.MARK.fullmatch(found[self.UNFINISHED])
+            if mark and (present or mark[1] == 'verified'):
+                return mark[1], mark[2]
+            if not mark and not present:
+                # It counts only if it turns out to equal the backup.
+                return 'verified', None
+            if not mark and self.holds_tables(self.UNFINISHED):
+                raise Failure(f'The database {self.UNFINISHED} holds data, and nothing tells that an earlier '
+                              'restore made it. Look at it, and rename or remove it.')
+        if not present:
+            raise Failure(f'There is no database {self.database}. Restore only into a new, empty installation.')
+        return None, None
+
     def restore(self, name):
         complete, _ = self.remote_generations()
         if not complete:
             raise Failure(f'No complete backup in {self.remote()}')
-        name = name or max(complete)
-        if name not in complete:
+        if name and name not in complete:
             raise Failure(f'{name} is not a complete backup. Use "list" to see them.')
         # Everything that could stand in the way is checked before a byte is written.
         postgres = self.check_containers()
@@ -793,25 +847,68 @@ class Backup:
         if not postgres['State']['Running']:
             docker('start', self.s.postgres)
         self.wait_for_postgres()
-        tables = "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema')"
-        if int(self.psql(tables)):
-            raise Failure('The database here already holds data. Restore only into a new, empty installation.')
-        say(f'Restoring {name}')
+        stage, unfinished = self.unfinished_restore()
+        interrupted = stage == 'started'
+        if stage and unfinished and name and name != unfinished:
+            if stage == 'renamed' or self.database not in self.databases():
+                raise Failure(f'The restore of {unfinished} is almost done. Finish it first: restore {unfinished}')
+            stage = None
+        name = name or unfinished or max(complete)
+        if name not in complete:
+            raise Failure(f'The restore of {name} was interrupted, and that day is no longer on the remote. '
+                          'Name another day.')
+        say(f'Going on with the restore of {name}' if stage else f'Restoring {name}')
         generation = self.generations / name
         self.rclone('copy', self.remote(f'days/{name}'), generation)
         run(sys.executable, HERE / 'files.py', 'verify', generation)
         if (generation / 'volumes.list').read_text().split() != self.s.volumes:
             raise Failure(f'The backup holds the volumes {(generation / "volumes.list").read_text().split()}. '
                           'Set BACKUP_VOLUMES to them.')
-        self.restore_files(generation)
-        self.restore_database(generation)
+        # The last thing that has to be fetched, so it is here before anything changes.
         newest = self.work / 'newest'
         self.rclone('copy', '--include', '/suspended-accounts.txt', self.remote(f'days/{max(complete)}'), newest)
-        suspended = newest / 'suspended-accounts.txt'
+        if stage in ('verified', 'renamed'):
+            database = self.database if stage == 'renamed' else self.UNFINISHED
+            if not self.matches(generation, database):
+                raise Failure(f'The database {database} already holds data that differs from {name}. '
+                              'Nothing was changed.')
+        else:
+            # Before the mark, which makes the next attempt trust what is there.
+            self.check_files(generation, interrupted)
+            self.begin_database(name)
+        self.restore_files(generation, interrupted)
+        if stage not in ('verified', 'renamed'):
+            self.fill_database(generation, name)
+        if stage != 'renamed':
+            self.switch_database(name)
+        self.place_suspended(newest / 'suspended-accounts.txt')
+        self.mark(self.database, None)
         say(f'Restored {name}: the database and every attachment match the backup.')
-        if suspended.is_file():
-            shutil.copyfile(suspended, self.s.top / suspended.name)
-            say(f'Before the server starts, apply {self.s.top / suspended.name}. See DAILY.md.')
+
+    def place_suspended(self, saved):
+        """A list that is here already stays: it can be newer than the one in the backup.
+
+        They are not merged. That would suspend people again who were resumed.
+        """
+        if not saved.is_file():
+            return
+        target = self.s.top / saved.name
+        other = target.with_name('suspended-accounts.from-backup.txt')
+        here = target.stat() if target.exists() else None
+        differs = here and target.read_bytes() != saved.read_bytes()
+        if differs or not here:
+            # Private until it has the owner and the mode of the list that is here.
+            part = target.with_name(target.name + '.part')
+            part.unlink(missing_ok=True)
+            shutil.copyfile(saved, part)
+            if here:
+                os.chown(part, here.st_uid, here.st_gid)
+                os.chmod(part, here.st_mode & 0o777)
+            os.replace(part, other if differs else target)
+        if differs:
+            say(f'ATTENTION: There are two lists of suspended accounts. {target} was here already and was kept. '
+                f'The one from the backup is {other}. Compare them, and bring the first one up to date.')
+        say(f'Before the server starts, apply {target}. See DAILY.md.')
 
     def wait_for_postgres(self):
         for _ in range(90):
@@ -823,7 +920,8 @@ class Backup:
             time.sleep(1)
         raise Failure(f'{self.s.postgres} did not become ready')
 
-    def restore_files(self, generation):
+    def check_files(self, generation, interrupted):
+        """What the volumes should hold and what they do. Refuses files of someone else."""
         lines = (generation / 'attachments.tsv').read_text(encoding='utf-8', errors='surrogateescape')
         wanted = {}
         for line in lines.split('\n')[1:]:
@@ -835,6 +933,15 @@ class Backup:
         if foreign:
             raise Failure(f'The volume already holds {len(foreign)} other files, such as {min(foreign)[1]}. '
                           'Restore only into a new, empty installation.')
+        # Only an interrupted restore leaves a file half written.
+        other = [key for key, info in present.items() if (info.size, info.mtime_ns) != wanted[key][:2]]
+        if other and not interrupted:
+            raise Failure(f'The volume already holds {len(other)} files that differ from the backup, such as '
+                          f'{min(other)[1]}. Restore only into a new, empty installation.')
+        return wanted, present
+
+    def restore_files(self, generation, interrupted):
+        wanted, present = self.check_files(generation, interrupted)
         # A file gets its time last, so size and time mean that it is complete.
         by_pack = {}
         for key, row in wanted.items():
@@ -850,7 +957,7 @@ class Backup:
         left = sum(row[2] for rows in by_pack.values() for row in rows)
         needed = left + max((packs[p + '.tar'] for p in by_pack), default=0) + self.s.min_free
         free = min(shutil.disk_usage(self.root).free, state['free'])
-        if free < needed:
+        if by_pack and free < needed:
             raise Failure(f'Not enough disk space: {size_text(free)} free, {size_text(needed)} needed')
         owners = [line.split('\t') for line in (generation / 'volumes.tsv').read_text().splitlines()]
         self.helper('own', owners=[[volume, *map(int, numbers)] for volume, *numbers in owners])
@@ -869,20 +976,36 @@ class Backup:
             raise Failure('The restored attachments differ from the list')
         say(f'{len(wanted)} attachments are in place')
 
-    def restore_database(self, generation):
+    def matches(self, generation, database):
+        return self.psql((HERE / 'counts.sql').read_text(), database) == (generation / 'counts').read_text()
+
+    def begin_database(self, name):
+        """A database that says what it is for, before the first attachment arrives."""
+        if self.UNFINISHED not in self.databases():
+            self.psql(f'CREATE DATABASE {self.UNFINISHED};', 'postgres')
+        self.mark(self.UNFINISHED, f'started {name}')
+
+    def fill_database(self, generation, name):
         self.progress('Restoring the database')
-        # Under another name until it is complete, so a second attempt starts clean.
-        temporary = 'tsuzunowa_restore_in_progress'
-        self.psql(f'DROP DATABASE IF EXISTS {temporary};', 'postgres')
-        self.psql(f'CREATE DATABASE {temporary};', 'postgres')
+        # It is this command's own, see begin_database. Every attachment is complete by
+        # now, so nothing depends on the mark while it is gone. FORCE ends a pg_restore
+        # that an interrupted attempt left at work.
+        self.psql(f'DROP DATABASE {self.UNFINISHED} WITH (FORCE);', 'postgres')
+        self.begin_database(name)
         with open(generation / 'database.pgc', 'rb') as dump:
             run('docker', 'exec', '-i', self.s.postgres, 'pg_restore', '--exit-on-error', '--no-owner',
-                '--no-acl', '-U', self.role, '-d', temporary, stdin=dump)
-        if self.psql((HERE / 'counts.sql').read_text(), temporary) != (generation / 'counts').read_text():
+                '--no-acl', '-U', self.role, '-d', self.UNFINISHED, stdin=dump)
+        if not self.matches(generation, self.UNFINISHED):
             raise Failure('The restored tables have other row counts than the backup')
-        quoted = '"' + self.database.replace('"', '""') + '"'
-        self.psql(f'DROP DATABASE {quoted};', 'postgres')
-        self.psql(f'ALTER DATABASE {temporary} RENAME TO {quoted};', 'postgres')
+
+    def switch_database(self, name):
+        self.mark(self.UNFINISHED, f'verified {name}')
+        quoted = self.identifier(self.database)
+        if self.database in self.databases():
+            if self.holds_tables(self.database):
+                raise Failure('The database here already holds data. It was not replaced.')
+            self.psql(f'DROP DATABASE {quoted};', 'postgres')
+        self.psql(f'ALTER DATABASE {self.UNFINISHED} RENAME TO {quoted};', 'postgres')
 
 
 def main():
