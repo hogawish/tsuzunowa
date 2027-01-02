@@ -1135,13 +1135,29 @@ database, not among the other pages there.
   text. Its metadata names its database in Notion
   (`notion.template.database`) and here (`import.template.database`), and
   `templates` in the report lists them.
+- A CSV words some titles its own way: it makes an address of `notes.md`,
+  writes a link as its address and leaves out the mention of a person. A page
+  whose title differs only there is joined to a row when at least two other
+  values agree, none speaks against it, and no other page or row fits.
+- A page that holds the text of a row is added to the database as one more
+  row when only the row is not known. This takes a reason of `several-rows`,
+  `several-pages` or `no-row`, some content, and a row without a page whose
+  values do not speak against it. The rows of the table stay as they are, so
+  the database may hold that row twice. The checkbox
+  `移行時に重複の可能性あり` is ticked on every added row, and only a database
+  with such a row has it. Filter a view by it to find these rows and join them
+  by hand. If the export has a column of that name, the checkbox has `(2)`
+  after its name.
 - Any other page goes on a page for those whose row could not be told.
 
 A page counts as a template only if the `rows` file has the rows of its
 database and does not list it, and every row has its page. The report
 lists each as `row-page-kept-as-page` with the reason, and `rowPages` gives
 the totals, also when they are zero: `keptAsPages`, and `rowsWithoutPage` for
-the rows no page was joined to. Check both before `apply`. `verify` compares
+the rows no page was joined to. `addedAsRows` counts the pages added as rows,
+in all and for each database, and each is listed as `row-page-added-as-row`.
+`notAddedAsRows` counts those that were left as pages because they are empty or
+because no row without a page could be theirs. Check both before `apply`. `verify` compares
 the server with the plan, so it cannot find a page that the plan misplaced.
 
 | Reason            | Meaning                                                                     |

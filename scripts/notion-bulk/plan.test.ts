@@ -552,13 +552,14 @@ test('a second plan on one checkpoint replaces the first, once it is cleared', a
             }
           ).n;
 
-        // Nothing says which row either body belongs to, so both are kept
-        // as pages beside the database.
+        // Nothing says which row either body belongs to, so both are added
+        // as rows of their own.
         const first = await draw();
         const before = count();
         const firstIds = paths.map((path) => fetch(path)!.id);
         for (const path of paths)
-          assert.equal(attributes(fetch(path)!).type, 'page', path);
+          assert.equal(attributes(fetch(path)!).type, 'record', path);
+        assert.equal(first.addedRowPages!.length, 2);
         assert.equal(first.notionBoundRows, 0);
 
         // Drawing again over the first plan cannot work: a path belongs to
@@ -571,8 +572,8 @@ test('a second plan on one checkpoint replaces the first, once it is cleared', a
         assert.equal(meta(db, 'database-column-types'), undefined);
         const second = await draw(answered);
         assert.equal(second.notionBoundRows, 2);
-        // The bodies are the records now, so the rows the first plan gave
-        // them beside the database are gone rather than left behind.
+        // The bodies are on the rows of the table now, so the rows the first
+        // plan added for them are gone rather than left behind.
         assert(count() < before, `${count()} < ${before}`);
         const survivor = db
           .prepare('SELECT id FROM nodes WHERE id IN (?, ?)')
@@ -1114,14 +1115,10 @@ test('keeps pages without a row on a page beside their database', async () => {
           reason: 'no-values',
         },
         {
-          path: inTasks('Twin', '1'),
-          databasePath: tasks,
-          reason: 'several-rows',
-        },
-        {
           path: inTasks('Unknown', '4'),
           databasePath: tasks,
           reason: 'no-row',
+          notAdded: 'fits-no-row',
         },
       ]);
       assert.equal(summary.rowsWithoutPage, 2);
@@ -1132,7 +1129,6 @@ test('keeps pages without a row on a page beside their database', async () => {
       // It is not the database, so it does not carry its ID.
       assert.equal(attributes(holder).metadata, undefined);
       for (const [name, digit] of [
-        ['Twin', '1'],
         ['Unknown', '4'],
         ['Bare', '6'],
       ] as const)
@@ -1141,7 +1137,159 @@ test('keeps pages without a row on a page beside their database', async () => {
         planDifferences(summary).filter(
           ({ code }) => code === 'row-page-kept-as-page'
         ).length,
-        4
+        3
+      );
+    }
+  );
+});
+
+test('adds the text of a row that is not known as a marked row', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const tasks = csvFile('Home/Tasks', id('a'));
+  const home = rowFile('Home', id('9'));
+  const mark = '移行時に重複の可能性あり';
+  const row = (title: string, state: string, note: string, text = '') =>
+    propertyRows([
+      ['text', 'State', state],
+      ['text', 'Note', note],
+    ]).replace('>Row<', '>' + title + '<') + page(text);
+  const inTasks = (name: string, digit: string) =>
+    'Home/Tasks/' + rowFile(name, id(digit));
+  const twin = inTasks('Twin', '1');
+  const reworded = inTasks('Shot 12', '2');
+  const form = inTasks('Form', '4');
+  const bare = inTasks('Twin', '5');
+  const sub = 'Home/Tasks/Shot 12/' + rowFile('Steps', id('6'));
+  await planZipRows(
+    {
+      [home]: page(
+        `<p><a href="${encodeURI(twin.slice('Home/'.length))}">Twin</a></p>`
+      ),
+      // Two pages fit the second row, because a web address in a cell is not
+      // told from another one. The third has another title on its page, and
+      // one value is too little to join it by.
+      [tasks]: `Name,State,Note,${mark}\nTwin,Open,https://example.com/1,kept\nTwin,Open,https://example.com/2,\nhttps://example.com/12,Shut,,\nDone,Shut,,`,
+      [twin]: row('Twin', 'Open', 'a link', '<p>text of a twin</p>'),
+      [sub]: page('<p>steps</p>'),
+      [reworded]: row('Shot 12', 'Shut', '', '<p>text of a shot</p>'),
+      [inTasks('Done', '3')]: row('Done', 'Shut', '', '<p>done</p>'),
+      // Its values are those of no row that is left.
+      [form]: row('Form', 'New', '', '<p>fill in</p>'),
+      // It has nothing that its row does not have.
+      [bare]: row('Twin', 'Open', 'another link'),
+    },
+    (summary, fetch, body) => {
+      const database = fetch(tasks)!;
+      const table = attributes(database);
+      assert(table.type === 'database');
+      const { fields } = table;
+      const marks = Object.values(fields).filter(({ name }) =>
+        name.startsWith(mark)
+      );
+      const recordAt = (path: string) => {
+        const record = attributes(fetch(path)!);
+        assert(record.type === 'record');
+        return record;
+      };
+      // The column of that name in the export is left as it is.
+      assert.deepEqual(
+        marks.map(({ name, type }) => [name, type]),
+        [
+          [mark, 'text'],
+          [mark + ' (2)', 'boolean'],
+        ]
+      );
+      const added = [twin, reworded].map((path) => fetch(path)!);
+      for (const [index, record] of added.entries()) {
+        const { fields, metadata } = recordAt(record.path);
+        assert.equal(record.parent_id, database.id);
+        assert.match(record.id, /rc$/);
+        assert.deepEqual(fields[marks[1]!.id], {
+          type: 'boolean',
+          value: true,
+        });
+        assert.equal(metadata?.['notion.id'], id(String(index + 1)));
+      }
+      assert.equal(recordAt(reworded).name, 'Shot 12');
+      assert.match(body(added[0]!), /text of a twin/);
+      assert.match(body(added[1]!), /text of a shot/);
+      const valuesAt = (path: string) =>
+        Object.fromEntries(
+          Object.entries(recordAt(path).fields).map(([field, { value }]) => [
+            fields[field]!.name,
+            value,
+          ])
+        );
+      assert.equal(valuesAt(reworded).State, 'Shut');
+      assert.equal(valuesAt(twin).Note, 'a link');
+      // The rows of the table are as they were, and none has the mark.
+      for (const [index, note] of [
+        'https://example.com/1',
+        'https://example.com/2',
+        '',
+      ].entries()) {
+        const kept = tasks + '#row-' + index;
+        assert.equal(valuesAt(kept).Note, note);
+        assert.equal(marks[1]!.id in recordAt(kept).fields, false);
+      }
+      // What was in the page is in the row, and a link to it leads there.
+      assert.equal(fetch(sub)!.parent_id, added[1]!.id);
+      assert(body(fetch(home)!).includes(added[0]!.id));
+      assert.deepEqual(
+        summary.addedRowPages!.map(({ path, reason, markedBy }) => [
+          path,
+          reason,
+          markedBy,
+        ]),
+        [
+          [reworded, 'no-row', mark + ' (2)'],
+          [twin, 'several-pages', mark + ' (2)'],
+        ]
+      );
+      assert.deepEqual(
+        summary.looseRowPages!.map(({ path, notAdded }) => [path, notAdded]),
+        [
+          [form, 'fits-no-row'],
+          [bare, 'empty'],
+        ]
+      );
+      const holder = fetch('#pages-without-row/' + tasks + '#')!;
+      assert.equal(fetch(form)!.parent_id, holder.id);
+      assert.equal(fetch(bare)!.parent_id, holder.id);
+      assert.equal(summary.rowsWithoutPage, 3);
+      const listed = planDifferences(summary).filter(
+        ({ code }) => code === 'row-page-added-as-row'
+      );
+      assert.equal(listed.length, 2);
+      assert.match(listed[0]!.message!, /may hold that row twice/);
+    }
+  );
+});
+
+test('makes no column of marks where no row was added', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const tasks = csvFile('Tasks', id('a'));
+  await planZipRows(
+    {
+      [tasks]: 'Name,State\nRow,Open',
+      ['Tasks/' + rowFile('Row', id('1'))]:
+        propertyRows([['text', 'State', 'Open']]) + page('<p>text</p>'),
+      // Every row has its page, so this one is most likely a template.
+      ['Tasks/' + rowFile('Form', id('2'))]:
+        propertyRows([['text', 'State', '']]).replace('>Row<', '>Form<') +
+        page('<p>fill in</p>'),
+    },
+    (summary, fetch) => {
+      const table = attributes(fetch(tasks)!);
+      assert(table.type === 'database');
+      assert.deepEqual(
+        Object.values(table.fields).map(({ name }) => name),
+        ['State']
+      );
+      assert.equal(summary.addedRowPages, undefined);
+      assert.equal(
+        attributes(fetch('Tasks/' + rowFile('Form', id('2')))!).type,
+        'page'
       );
     }
   );

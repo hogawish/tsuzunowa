@@ -3,7 +3,12 @@ import test from 'node:test';
 
 import { JSDOM } from 'jsdom';
 
-import { namedTimes, pairRowsByValues, sameValue } from './pair-by-values';
+import {
+  mayBeReworded,
+  namedTimes,
+  pairRowsByValues,
+  sameValue,
+} from './pair-by-values';
 import { rowFolderOwners } from './row-folders';
 import { parseNotionDocument } from '../../packages/ui/src/lib/notion-import-html';
 
@@ -120,6 +125,71 @@ test('a page takes the one row its title and values fit', () => {
       ]
     ),
     [2, 1, 3, undefined, 6, undefined]
+  );
+});
+
+test('a title may differ only where a CSV words it another way', () => {
+  for (const [cell, name] of [
+    ['Move http://notes.md/ here', 'Move notes.md here'],
+    ['Report by  ', 'Report by @Person A'],
+    ['Report (by  ) sent', 'Report (by @Person A ) sent'],
+    ['https://example.com/doc', 'Read me'],
+    ['Untitled (https://example.com/p/1) again', '@Other page again'],
+    ['Plan%20B%20aa.html', 'Plan B'],
+  ] as const)
+    assert.equal(mayBeReworded(cell, name), true, cell);
+  for (const [cell, name] of [
+    ['Move the notes', 'Move notes.md here'],
+    ['Move http://notes.md/ there', 'Move notes.md here'],
+    ['Report by  ', 'Report of @Person A'],
+    ['', '@Person A'],
+    ['Report', 'Report 2'],
+  ] as const)
+    assert.equal(mayBeReworded(cell, name), false, cell);
+});
+
+test('a page of a reworded title takes the one row its values fit', () => {
+  const link = (name: string) => `http://${name}/`;
+  const tasks = table(
+    CSV,
+    ['Name', 'State', 'Size'],
+    ['Read ' + link('one.md'), 'Red', '1'],
+    // The values of these two are the same.
+    [link('two.md'), 'Red', '2'],
+    [link('three.md'), 'Red', '2'],
+    // And these two are the same in full.
+    ['Read ' + link('four.md'), 'Red', '4'],
+    ['Read ' + link('four.md'), 'Red', '4'],
+    // Two pages fit this one.
+    ['Read ' + link('five.md'), 'Red', '5'],
+    // One value is too little to go by.
+    ['Read ' + link('six.md'), 'Red', ''],
+    // Its page does not show one of its values.
+    ['Read ' + link('seven.md'), 'Red', '7'],
+    ['Plain', 'Red', '8']
+  );
+  const page = (path: string, title: string, size: string) =>
+    rowPage(
+      `Tasks/${path}.html`,
+      title,
+      cell('select', 'State', choice('Red')),
+      ...(size ? [cell('number', 'Size', size)] : [])
+    );
+  assert.deepEqual(
+    pair(
+      [tasks],
+      [
+        page('One', 'Read one.md', '1'),
+        page('Two', 'two.md', '2'),
+        page('Four', 'Read four.md', '4'),
+        page('Five', 'Read five.md', '5'),
+        page('Five 2', 'Read five.md', '5'),
+        page('Six', 'Read six.md', ''),
+        page('Seven', 'Read seven.md', ''),
+        page('Other', 'Another title', '8'),
+      ]
+    ),
+    [1, ...Array(7).fill(undefined)]
   );
 });
 
